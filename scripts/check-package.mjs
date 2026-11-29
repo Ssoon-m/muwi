@@ -145,7 +145,7 @@ function onlyAllowedTs(pkg) {
   assert.equal(JSON.parse(run(wrapper, ['board'])).selected.work, 'w');
   // 훅: 모든 도구가 들어오는 입구(tool.sh <도구>)가 지침을 돌려준다 (Windows는 Git Bash의 sh로)
   const start = run(SH, [path.join(core, 'hooks', 'tool.sh'), 'claude'], JSON.stringify({ session_id: 'c1', hook_event_name: 'SessionStart', source: 'startup' }));
-  assert.match(JSON.parse(start).hookSpecificOutput.additionalContext, /작업 진행 방식 \(muwi\)/);
+  assert.match(JSON.parse(start).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);
 
   // 커넥터 하나를 넣어 본다 (Claude Code: settings.json에 훅, ~/.claude/skills에 사용법). 넣은 훅 명령을 그대로 실행해 본다
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
@@ -154,7 +154,7 @@ function onlyAllowedTs(pkg) {
   const command = settings.hooks.SessionStart[0].hooks[0].command;
   assert.match(command, /node_modules[\\/]@muwi[\\/]core[\\/]hooks[\\/]tool\.sh" claude$/);
   const viaClaude = run(SH, ['-c', command], JSON.stringify({ session_id: 'c2', hook_event_name: 'SessionStart', source: 'startup' }));
-  assert.match(JSON.parse(viaClaude).hookSpecificOutput.additionalContext, /작업 진행 방식 \(muwi\)/);
+  assert.match(JSON.parse(viaClaude).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);
   assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'muwi', 'SKILL.md')));
 
   // 새 판 알림: 캐시에 더 새 판이 있으면 보기가 읽는 board에 싣고, 세션 시작 훅이 Claude Code 화면에 알린다 (npm에 묻지 않는다).
