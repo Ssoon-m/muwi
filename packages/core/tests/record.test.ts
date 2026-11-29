@@ -279,7 +279,7 @@ test('업데이트: 세션이 시작된 뒤에 지침이 바뀌면, 그 세션�
   // 사람이 말할 때의 훅으로는 넣지 않는다 (말할 때 문맥을 넣을 수 없는 도구가 있다)
   assert.deepEqual(handleHook('claude', { session_id: 's1', hook_event_name: 'UserPromptSubmit', prompt: '다음 일' }, dir, 'record', ENV, root), {});
   const text = guideUpdate(dir, 's1', ENV, root)!;
-  assert.match(text, /muwi가 업데이트됐다 \(9\.9\.9\)\. 작업 진행 방식이 바뀌었으니/);
+  assert.match(text, /muwi가 업데이트됐다 \(9\.9\.9\)\. 기록 방법이 바뀌었으니/);
   assert.match(text, /새로 생긴 규칙/);
   // 한 번만 전한다
   assert.equal(guideUpdate(dir, 's1', ENV, root), null);

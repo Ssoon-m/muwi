@@ -127,7 +127,7 @@ export function needPlan(dir: string, work: string): Plan {
 /**
  * 이 명령을 실행한 세션을 그 작업에 붙인다 (그 뒤의 명령과 훅이 그 작업에 적는다).
  * 그 작업에서 일을 시작하는 명령(계획 적기, 노드 시작)만 부른다. 끝내기·빼기·넣기 같은 명령은 --work로 다른 작업에 적어도
- * 붙은 작업을 바꾸지 않는다. 넘어간 뒤 하던 작업을 정리하다가 지금 작업의 훅 기록이 하던 작업으로 가지 않게
+ * 붙은 작업을 바꾸지 않는다. 넘어간 뒤 하던 작업에 적다가 지금 작업의 훅 기록이 하던 작업으로 가지 않게
  */
 export function join(dir: string, work: string) {
   const key = sessionKey();
@@ -143,12 +143,13 @@ export function join(dir: string, work: string) {
 
 /**
  * 세션이 다른 작업으로 옮겨 붙었다. 하던 작업에 끝나지 않은 노드가 남았고 그 작업에 붙은 다른 (살아 있는) 세션이 없으면,
- * 남은 노드를 정리하는 방법을 알린다. 남긴 노드는 적어 줄 세션이 없어 그대로 남는다 (그래프에는 "다른 작업으로 감")
+ * 남은 노드가 무엇인지와 그 작업에 적는 방법(--work)만 알린다. 그 노드를 어떻게 할지(끝낼지, 뺄지, 둘지)는 말하지 않는다.
+ * 남긴 노드는 적어 줄 세션이 없어 그대로 남는다 (그래프에는 "다른 작업으로 감")
  */
 function leftBehind(dir: string, work: string, key: string): string | null {
   const v = loadView(dir, work);
   if (!v || v.state === 'done') return null;
-  // 이 세션의 서브에이전트가 시작한 노드는 맡은 쪽이 있다: 정리하라고 하지 않는다 (끝내거나 빼라는 안내가 하는 일을 지우지 않게).
+  // 이 세션의 서브에이전트가 시작한 노드는 맡은 쪽이 있다: 남은 노드로 꼽지 않는다.
   // 세션이 시작해 두고 서브에이전트를 띄워 도운 노드는 세션이 남긴 것이다. 그래프의 "다른 작업으로 감"(moved)과 같은 기준이다
   const left = v.nodes.filter(n => n.status !== 'done' && !(n.status !== 'todo' && n.agent));
   if (!left.length) return null;
@@ -160,8 +161,8 @@ function leftBehind(dir: string, work: string, key: string): string | null {
   const name = (n: (typeof left)[number]) =>
     n.status === 'todo' ? (n.paused ? '잠시 멈춤' : '시작 전') : ({ doing: '작업 중', waiting: '응답 대기', blocked: '막힘' } as Record<string, string>)[n.status];
   return [
-    `※ 이 세션이 하던 작업 ${work}에 끝나지 않은 노드가 남았어요: ${left.map(n => `${n.id}(${name(n)})`).join(', ')}. 이 작업을 맡은 세션이 없어 그래프에 그대로 남아요.`,
-    `  이미 끝낸 일이면 muwi node <id> done "<결과>" --work ${work}, 하지 않을 일이면 muwi remove <id> --why "<이유>" --work ${work}로 맞춰요 (이 세션은 지금 작업에 그대로 붙어 있어요). 나중에 이어 할 일이면 그대로 둬요.`,
+    `※ 이 세션이 하던 작업 ${work}에 끝나지 않은 노드가 남았어요: ${left.map(n => `${n.id}(${name(n)})`).join(', ')}. 이 노드들은 그 작업에 지금 상태 그대로 남아요.`,
+    `  그 작업에 적을 때는 --work를 붙여요: muwi <명령> … --work ${work} (이 세션은 지금 작업에 그대로 붙어 있어요).`,
   ].join('\n');
 }
 

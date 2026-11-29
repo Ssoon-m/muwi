@@ -26,7 +26,7 @@ function need<K extends keyof Terminals>(what: K, doing: string): NonNullable<Te
   const f = t[what];
   if (typeof f === 'function') return (f as Function).bind(t) as NonNullable<Terminals[K]>;
   if (!hasTerminals()) {
-    throw new Fail(`${doing} 터미널 연결이 필요한데, 붙은 연결이 없어요. 쓰는 멀티플렉서에 맞는 muwi 패키지로 muwi setup을 하면 생겨요. 여기서는 서브에이전트에 맡기거나 직접 해요.`);
+    throw new Fail(`${doing} 터미널 연결이 필요한데, 붙은 연결이 없어요. 쓰는 멀티플렉서에 맞는 muwi 패키지로 muwi setup을 하면 생겨요. 그때까지는 새 세션에 맡길 수 없어요.`);
   }
   throw new Fail(`${t.name} 연결은 ${doing.replace(/려면$/, '')} 수 없어요.`);
 }
@@ -123,7 +123,7 @@ export function cmdRun(a: Args, dir: string) {
   if (!id || !task?.trim()) throw new Fail('사용법: muwi run <노드 id> "<맡길 일>" [--show pane|tab] [--down] [--name <이름>] [--agent "<도구나 명령>"] [--cwd <폴더>]');
   need('launch', '새 세션을 띄우려면');
   const lead = here();
-  if (!lead) throw new Fail(`새 세션은 ${terminals().name} 터미널 안에서 띄워요 (이 명령은 ${terminals().name} 밖에서 돌고 있어요). 여기서는 서브에이전트에 맡기거나 직접 해요.`);
+  if (!lead) throw new Fail(`새 세션은 ${terminals().name} 터미널 안에서 띄워요 (이 명령은 ${terminals().name} 밖에서 돌고 있어요). 여기서는 새 세션에 맡길 수 없어요.`);
   const work = resolveWork(a, dir);
   const plan = needPlan(dir, work);
   const node = plan.nodes.find(n => n.id === id);
@@ -321,7 +321,7 @@ export function cmdResume(a: Args, dir: string) {
     out(`하던 대화를 다시 열었어요: ${r.name ?? id} (${r.terminal}) → ${again.join(' ')}`);
     return;
   }
-  const brief = `${work} 작업의 ${id} 노드 이어서 해줘. muwi show ${work}로 계획과 지금까지의 기록을 먼저 본다.`;
+  const brief = `${work} 작업의 ${id} 노드 이어서 해줘. 계획과 지금까지의 기록은 muwi show ${work}로 볼 수 있다.`;
   const template = (key && facts.launch[key]) || facts.launcher;
   if (!template) throw new Fail(`어느 AI 도구로 새 대화를 띄울지 몰라요 (이 작업을 한 세션의 도구를 알 수 없어요). muwi run ${id} "<맡길 일>" --agent <도구>로 맡기세요.`);
   const argv = template.map(part => (part === '{prompt}' ? brief : part));
