@@ -65,7 +65,7 @@ muwi가 남기는 파일의 위치와 형식을 정리했습니다. 기록을 �
 | `join` | 띄운 세션이 맡은 노드에 붙을 때 | `node`, `spawn`(붙은 `spawn`의 `id`), `terminal` |
 | `tell` | `muwi tell`로 말을 보낼 때 | `node`, `text`, `to`(보낸 터미널), `sent` |
 | `flag` | `muwi flag`를 실행할 때 | `node`, `text` |
-| `session` | 대화가 요약될 때 | `what`: `compact` |
+| `session` | 대화가 요약될 때, 세션이 다른 작업으로 옮겨 붙을 때 (떠난 작업에 적습니다) | `what`(`compact` 또는 `left`), `to`(`left`일 때 옮겨 간 작업) |
 | `viewed` | 끝난 작업을 사람이 처음 볼 때 (그래프 칸이 사람이 고른 그 작업을 보여 줄 때, 그 작업을 한 대화의 터미널에 키보드가 있을 때, 또는 `muwi viewed`) | 없음 |
 | `archive`, `unarchive` | 사람이 작업을 보관하거나 꺼낼 때 (`muwi archive`, `muwi unarchive`, 그래프 칸의 보관 버튼) | 없음 |
 
@@ -109,7 +109,7 @@ muwi가 남기는 파일의 위치와 형식을 정리했습니다. 기록을 �
 | `pane` | 그 터미널을 담은 칸 (멀티플렉서가 칸과 터미널을 따로 다룰 때) |
 | `turn` | 훅이 알려 준 지금 차례: `working`(사람이 말을 걸어 일하는 중), `done`(말을 끝내고 다음 말을 기다림) |
 | `endedAt` | 훅이 세션이 끝났다고 알린 시각 |
-| `work` | 붙어 있는 작업 |
+| `work` | 붙어 있는 작업. 계획을 적거나 노드를 시작할 때 바뀝니다 (`muwi run`으로 뜬 세션은 뜰 때) |
 | `loaded` | 이 세션이 읽은 skill과 처음 읽은 시각 |
 | `hooked` | 훅이 이 세션을 마지막으로 본 시각 |
 | `seenAt` | 이 세션이 마지막으로 기록한 시각 |
