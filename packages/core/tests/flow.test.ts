@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { addedOf, redosOf, timelineOf } from '../src/flow.ts';
 import type { Event, NodeStatus, Plan } from '../src/store.ts';
+import { buildView, type SessionInfo } from '../src/view.ts';
 
 // 계획: [id, 앞 노드들]. 기록: 한 줄에 1분씩 (줄 순서가 일어난 순서다)
 const plan = (nodes: [string, string[]][]): Plan =>
@@ -69,6 +70,51 @@ test('타임라인: 계획이 바뀐 때(첫 계획 빼고). 빠진 노드의 �
   assert.deepEqual(t.segments.map(s => [s.node, s.title, s.end, s.gone]), [['b', '뺀 일', at(2), true], ['a', 'A', null, undefined]]);
 });
 
+test('타임라인: 응답 대기·막힘 바로 뒤에 끝내면 질문(막힌 이유)은 그대로 두고 결과는 따로(result). 작업 중 구간만 결과가 note이고 done', () => {
+  const p = plan([['a', []], ['b', []]]);
+  const t = timelineOf(p, events([
+    ['a', 'doing'], ['a', 'waiting', { note: '어느 쪽으로?' }], ['a', 'done', { note: '왼쪽으로 함' }],
+    ['b', 'doing'], ['b', 'blocked', { note: '권한 없음' }], ['b', 'done'],
+  ]));
+  assert.deepEqual(t.segments.map(s => [s.node, s.kind, s.end, s.note, s.result, s.done]), [
+    ['a', 'doing', at(1), undefined, undefined, undefined],
+    ['a', 'waiting', at(2), '어느 쪽으로?', '왼쪽으로 함', undefined],
+    ['b', 'doing', at(4), undefined, undefined, undefined],
+    ['b', 'blocked', at(5), '권한 없음', undefined, undefined],
+  ]);
+});
+
+test('타임라인: 열린 구간은 그 세션이 닫혔으면 닫힌 때에, 다른 작업으로 갔으면 이 작업의 마지막 기록에서 끝낸다(cut). 살아 있는 세션의 구간은 열어 둔다', () => {
+  const p = plan([['a', []], ['b', []], ['c', []]]);
+  const evs = events([
+    ['a', 'doing', { session: 's1' }], ['b', 'doing', { session: 's2', agent: 'x1' }], ['c', 'doing', { session: 's3' }],
+    ['b', 'waiting', { session: 's2', note: '물어봄' }], ['a', 'todo', { session: 's9' }], ['a', 'doing', { session: 's1' }],
+    ['c', 'doing', { session: 's3', why: '다시 봄' }],
+  ]);
+  const closedAt = Date.parse(at(10));
+  const t = timelineOf(p, evs, { closed: new Map([['s2', closedAt]]), moved: new Set(['a']) });
+  assert.deepEqual(t.segments.map(s => [s.node, s.kind, s.lane, s.end, s.cut]), [
+    ['a', 'doing', 's1', at(4), undefined],
+    ['b', 'doing', 'x1', at(3), undefined],
+    ['c', 'doing', 's3', null, undefined],
+    ['b', 'waiting', 'x1', at(10), 'closed'],
+    // a는 다른 작업으로 간 세션(s1)이 하던 노드다: s1이 이 작업에 마지막으로 적은 때(5)에 끝낸다
+    ['a', 'doing', 's1', at(5), 'moved'],
+  ]);
+});
+
+test('타임라인: buildView는 닫힌 세션과 다른 작업으로 간 세션의 열린 구간을 끝낸다', () => {
+  const p = plan([['a', []], ['b', []]]);
+  p.nodes[0].status = 'doing';
+  p.nodes[1].status = 'waiting';
+  const evs = events([['a', 'doing', { session: 's1' }], ['b', 'doing', { session: 's2' }], ['b', 'waiting', { session: 's2', note: '물어봄' }]]);
+  const info = (work: string) => ({ label: '', tool: 'claude', work }) as SessionInfo;
+  const v = buildView(p, evs, { s1: info('other'), s2: info('w') }, Date.parse(at(30)), new Map([['s2', Date.parse(at(20))]]));
+  assert.deepEqual(v.timeline.segments.map(s => [s.node, s.kind, s.end, s.cut]), [
+    ['a', 'doing', at(0), 'moved'], ['b', 'doing', at(2), undefined], ['b', 'waiting', at(20), 'closed'],
+  ]);
+});
+
 test('다시 한 회차: 계획상 뒤 노드를 끝내자마자 다시 시작했으면 그 노드에서 돌아왔다. 근거가 없으면 돌아온 노드의 결과', () => {
   const p = plan([['impl', []], ['review', ['impl']], ['pr', ['review']]]);
   const r = redosOf(p, events([
@@ -91,6 +137,24 @@ test('다시 한 회차: 바로 다시 했거나 계획상 뒤가 아닌 노드 
   const p = plan([['a', []], ['b', []]]);
   const r = redosOf(p, events([['a', 'doing'], ['a', 'blocked', { note: '권한 없음' }], ['b', 'doing'], ['b', 'done'], ['a', 'doing', { attempt: 2 }]]));
   assert.deepEqual(r.get('a'), [{ attempt: 2, prev: '권한 없음' }]);
+});
+
+test('다시 한 회차: 다시 시작하기 바로 전의 노드 기록만 본다. 그것이 계획상 뒤 노드의 끝·막힘·응답 대기면 거기서 돌아왔다', () => {
+  // a 뒤에 b와 c. b는 끝났지만 a로 돌아온 까닭은 바로 전에 막힌 c다
+  const p = plan([['a', []], ['b', ['a']], ['c', ['a']]]);
+  const r = redosOf(p, events([
+    ['a', 'doing'], ['a', 'done'], ['b', 'doing'], ['b', 'done', { note: 'docs' }], ['c', 'doing'], ['c', 'blocked', { note: 'a is wrong' }],
+    ['a', 'doing', { attempt: 2 }],
+  ]));
+  assert.deepEqual(r.get('a'), [{ attempt: 2, from: 'c', fromTitle: 'C', reason: 'a is wrong' }]);
+  // 바로 전 기록이 뒤 노드의 시작이면 돌아온 것이 아니다 (앞서 끝낸 뒤 노드를 탓하지 않는다)
+  const q = redosOf(p, events([
+    ['a', 'doing'], ['a', 'done', { note: '처음 것' }], ['b', 'doing'], ['b', 'done'], ['c', 'doing'], ['a', 'doing', { attempt: 2 }],
+  ]));
+  assert.deepEqual(q.get('a'), [{ attempt: 2, prev: '처음 것' }]);
+  // 응답 대기에서 돌아와도 그 노드에서 돌아온 것이다
+  const w = redosOf(p, events([['a', 'doing'], ['a', 'done'], ['b', 'doing'], ['b', 'waiting', { note: 'a를 다시 할까요?' }], ['a', 'doing', { attempt: 2 }]]));
+  assert.deepEqual(w.get('a'), [{ attempt: 2, from: 'b', fromTitle: 'B', reason: 'a를 다시 할까요?' }]);
 });
 
 test('나중에 넣은 노드: 첫 계획 뒤에 생겨 지금도 계획에 있는 노드', () => {

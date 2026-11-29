@@ -1,7 +1,8 @@
 // 실제로 일어난 일. 그래프는 계획 그대로 그린다 (카드는 노드 하나에 하나, 선은 계획의 after).
 // 실제로 일한 순서와 다시 한 일은 여기서 따로 만들어 카드의 표시와 타임라인으로 잇는다.
-//   타임라인: 노드마다 작업 중·응답 대기·막힘이 이어진 구간, 그 구간을 한 쪽(세션이나 서브에이전트)의 줄, 계획이 바뀐 때
-//   다시 한 회차: 계획상 뒤 노드를 끝내자마자 다시 시작했으면 그 노드에서 돌아온 것이고, 아니면 앞 회차의 결과를 보여 준다
+//   타임라인: 노드마다 작업 중·응답 대기·막힘이 이어진 구간, 그 구간을 한 쪽(세션이나 서브에이전트)의 줄, 계획이 바뀐 때.
+//     열린 구간은 그 세션이 닫혔거나 다른 작업으로 갔으면 거기서 끝낸다 (지금까지 늘리지 않는다)
+//   다시 한 회차: 바로 전의 노드 기록이 계획상 뒤 노드의 끝·막힘·응답 대기면 그 노드에서 돌아온 것이고, 아니면 앞 회차의 결과를 보여 준다
 //   나중에 넣은 노드: 첫 계획 뒤에 생겨 지금도 계획에 있는 노드
 // 기록에 적힌 대로 모으기만 한다. 시각을 맞춰 짐작하지 않는다.
 import type { Event, Plan } from './store.ts';
@@ -18,8 +19,10 @@ export type Segment = {
   start: string;
   /** 아직 이어지고 있으면 null */
   end: string | null;
-  /** 응답 대기·막힘은 그때 남긴 말, 끝내며 닫힌 구간은 결과 */
+  /** 응답 대기·막힘은 그때 남긴 말(질문, 막힌 이유), 끝내며 닫힌 작업 중 구간은 결과 */
   note?: string;
+  /** 응답 대기·막힘 바로 뒤에 노드를 끝냈을 때의 결과 (note는 질문 그대로 둔다) */
+  result?: string;
   /** 시작할 때 남긴 근거 (muwi node --why) */
   why?: string;
   /** 노드를 끝내며 닫혔다 */
@@ -28,6 +31,8 @@ export type Segment = {
   gone?: true;
   /** 시작을 적지 않고 끝을 적었다. 하는 동안의 기록이 없다 (start와 end가 같다) */
   instant?: true;
+  /** 열린 채 끝낸 구간: 그 세션이 닫혔다(closed. 닫힌 때에 끝낸다), 그 세션이 다른 작업으로 갔다(moved. 이 작업에 마지막으로 적은 때에 끝낸다) */
+  cut?: 'closed' | 'moved';
 };
 /** 타임라인의 한 줄: 일한 쪽. 세션 먼저, 처음 나온 순서로 */
 export type Lane = { key: string; sub: boolean; name: string };
@@ -36,8 +41,8 @@ export type PlanMark = { at: string; by: 'ai' | 'human'; why?: string; added: st
 export type Timeline = { segments: Segment[]; lanes: Lane[]; marks: PlanMark[] };
 
 /**
- * 다시 한 회차 (2회차부터). 그 회차를 시작하기 바로 전에 끝난 노드가 계획상 이 노드 뒤에 있으면 거기서 돌아온 것이다:
- * from, fromTitle, reason(그 회차의 근거, 없으면 돌아온 노드의 결과). 아니면 prev(앞 회차의 결과)
+ * 다시 한 회차 (2회차부터). 그 회차를 시작하기 바로 전의 (다른 노드의) 노드 기록이 계획상 이 노드 뒤 노드의 끝·막힘·응답 대기면 거기서 돌아온 것이다:
+ * from, fromTitle, reason(그 회차의 근거, 없으면 돌아온 노드가 남긴 말). 아니면 prev(앞 회차의 결과)
  */
 export type Redo = { attempt: number; from: string; fromTitle: string; reason?: string } | { attempt: number; prev?: string };
 
@@ -54,12 +59,20 @@ function titlesOf(plan: Plan, events: Event[]): Map<string, string> {
 
 const laneOf = (e: Event) => e.agent ?? e.session ?? '';
 
-export function timelineOf(plan: Plan, events: Event[]): Timeline {
+/**
+ * 세션이 지금 어떤지 (buildView가 준다). closed: 닫힌 세션과 닫힌 때(ms), moved: 하던 세션이 다른 작업으로 간 노드.
+ * 주지 않으면 모두 살아 있는 것으로 보고 열린 구간을 열어 둔다
+ */
+export type TimelineLive = { closed?: Map<string, number>; moved?: Set<string> };
+
+export function timelineOf(plan: Plan, events: Event[], live: TimelineLive = {}): Timeline {
   const titles = titlesOf(plan, events);
   const present = new Set(plan.nodes.map(n => n.id));
   const segments: Segment[] = [];
   const marks: PlanMark[] = [];
   const open = new Map<string, Segment>();
+  /** 구간을 연 기록의 세션 (서브에이전트의 줄도 그 서브에이전트를 띄운 세션이 있다) */
+  const owner = new Map<Segment, string>();
   const attempts = new Map<string, number>();
   /** 회차마다 시작한 쪽의 줄. 서브에이전트 표시는 시작 줄에만 붙으므로 응답 대기·막힘·끝 줄은 이것으로 줄을 정한다 */
   const starter = new Map<string, string>();
@@ -92,16 +105,19 @@ export function timelineOf(plan: Plan, events: Event[]): Timeline {
         continue;
       }
       close(e.node, e.at);
-      open.set(e.node, {
+      const seg: Segment = {
         node: e.node, title: '', attempt, lane, kind: e.status, start: e.at, end: null,
         ...(e.status !== 'doing' && e.note ? { note: e.note } : {}),
         ...(e.why ? { why: e.why } : {}),
-      });
+      };
+      open.set(e.node, seg);
+      if (e.session) owner.set(seg, e.session);
     } else if (cur) {
-      if (e.status === 'done') {
+      // 작업 중 구간만 결과를 note로 받고 끝낸 구간이 된다. 응답 대기·막힘은 질문을 남기고 결과를 따로 붙인다
+      if (e.status === 'done' && cur.kind === 'doing') {
         if (e.note) cur.note = e.note;
         cur.done = true;
-      }
+      } else if (e.status === 'done' && e.note) cur.result = e.note;
       close(e.node, e.at);
     } else if (e.status === 'done') {
       segments.push({
@@ -110,7 +126,20 @@ export function timelineOf(plan: Plan, events: Event[]): Timeline {
       });
     }
   }
-  segments.push(...open.values());
+  // 아직 열린 구간: 그 세션이 닫혔으면 닫힌 때에, 다른 작업으로 갔으면 이 작업에 마지막으로 적은 때에 끝낸다
+  for (const s of open.values()) {
+    const session = owner.get(s);
+    const shut = session ? live.closed?.get(session) : undefined;
+    if (shut !== undefined) {
+      s.end = new Date(Math.max(Date.parse(s.start), shut)).toISOString();
+      s.cut = 'closed';
+    } else if (session && live.moved?.has(s.node)) {
+      const last = events.filter(e => e.session === session).at(-1)?.at;
+      s.end = last && last > s.start ? last : s.start;
+      s.cut = 'moved';
+    }
+    segments.push(s);
+  }
   segments.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   const subs = new Set(events.filter(e => e.type === 'node' && e.agent).map(e => e.agent!));
   const mains: string[] = [], helpers: string[] = [];
@@ -149,14 +178,20 @@ export function redosOf(plan: Plan, events: Event[]): Map<string, Redo[]> {
   const whys = new Map<string, string>();
   const latest = new Map<string, number>();
   const starts: { node: string; attempt: number; back?: { node: string; note?: string } }[] = [];
-  let lastDone: { node: string; note?: string } | null = null;
+  /** 바로 전의 노드 기록과, 그와 다른 노드의 마지막 기록 */
+  type NodeEvent = Event & { type: 'node' };
+  let last: NodeEvent | null = null, other: NodeEvent | null = null;
   for (const e of events) {
     if (e.type !== 'node') continue;
     const n = e.attempt ?? latest.get(e.node) ?? 1;
     if (n > (latest.get(e.node) ?? 0)) {
       latest.set(e.node, n);
       if (n >= 2 && after.has(e.node)) {
-        const back = lastDone && lastDone.node !== e.node && below(e.node, lastDone.node) ? lastDone : undefined;
+        // 바로 전의 (다른 노드의) 노드 기록만 본다: 계획상 뒤 노드가 끝났거나 막혔거나 물었으면 거기서 돌아왔다.
+        // 더 앞에서 끝난 뒤 노드는 탓하지 않는다 (그 사이 다른 노드를 했다)
+        const p = last?.node !== e.node ? last : other;
+        const back = p && p.node !== e.node && (p.status === 'done' || p.status === 'blocked' || p.status === 'waiting') && below(e.node, p.node)
+          ? { node: p.node, ...(p.note ? { note: p.note } : {}) } : undefined;
         starts.push({ node: e.node, attempt: n, ...(back ? { back } : {}) });
       }
     }
@@ -164,7 +199,8 @@ export function redosOf(plan: Plan, events: Event[]): Map<string, Redo[]> {
     if (e.note) notes.set(key, e.note);
     else if (e.status === 'doing' || e.status === 'todo') notes.delete(key);
     if (e.why) whys.set(key, e.why);
-    if (e.status === 'done') lastDone = { node: e.node, note: e.note };
+    if (last && last.node !== e.node) other = last;
+    last = e;
   }
   const out = new Map<string, Redo[]>();
   for (const s of starts) {

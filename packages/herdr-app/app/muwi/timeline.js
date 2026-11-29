@@ -7,10 +7,33 @@ export const circled = (n) => CIRCLED[n] ?? `(${n})`;
 /** 이보다 짧은 막대(전체 시간에 대한 비율)는 얇은 선으로 그린다 */
 const THIN = 0.004;
 
+/** 줄의 높이: 막대 한 층(BAR)과 층 사이(STEP). 한 줄은 위아래로 4씩 띄운다 */
+export const BAR = 24, STEP = 28;
+/** 일한 쪽 한 줄의 높이: 층 수만큼 */
+export const laneHeight = (rows) => 8 + Math.max(1, rows) * STEP - (STEP - BAR);
+
+/**
+ * 한 줄 안에서 시간이 겹치는 막대를 층으로 나눈다 (시작 순서로, 앞 막대가 이미 끝난 첫 층에 놓는다).
+ * 막대마다 row(0부터)를 붙이고 층 수를 준다. 한 쪽이 노드 하나를 기다리면서 다른 노드를 하면 두 막대가 겹친다
+ */
+export function stackRows(bars) {
+  const ends = [];
+  const rowOf = new Map();
+  for (const x of [...bars].sort((a, b) => a.from - b.from)) {
+    let row = ends.findIndex((end) => end <= x.from);
+    if (row < 0) row = ends.length;
+    ends[row] = Math.max(x.to, x.from);
+    rowOf.set(x, row);
+  }
+  return { bars: bars.map((x) => ({ ...x, row: rowOf.get(x) })), rows: Math.max(1, ends.length) };
+}
+
 /**
  * 시간 축에 놓을 막대와 계획이 바뀐 표시. now: 아직 이어지는 구간을 늘릴 지금 (ms). 일어난 일이 없으면 null.
  * left·width는 전체 시간에 대한 백분율 문자열이다.
- * 막대: tone(그릴 색: done·doing·waiting·blocked), label(막대에 쓸 글), thin(얇은 선으로 그린다), i(구간의 순번), 그 구간(segment)의 값
+ * 줄(lanes): rows(층 수), height(줄 높이). 겹치는 막대는 층을 나눠 쌓는다 (stackRows)
+ * 막대: tone(그릴 색: done·doing·waiting·blocked), label(막대에 쓸 글), thin(얇은 선으로 그린다), i(구간의 순번), row(층), 그 구간(segment)의 값.
+ * 닫힌 세션이나 다른 작업으로 간 세션의 구간(cut)은 core가 끝낸 때까지만 그린다
  */
 export function timelineLayout(timeline, now) {
   const segs = (timeline?.segments ?? []).map((x, i) => ({ ...x, i, from: Date.parse(x.start), to: x.end ? Date.parse(x.end) : now }));
@@ -35,7 +58,10 @@ export function timelineLayout(timeline, now) {
   return {
     start: t0,
     span,
-    lanes: (timeline.lanes ?? []).map((l) => ({ ...l, bars: segs.filter((x) => x.lane === l.key).map(bar) })),
+    lanes: (timeline.lanes ?? []).map((l) => {
+      const { bars, rows } = stackRows(segs.filter((x) => x.lane === l.key).map(bar));
+      return { ...l, bars, rows, height: laneHeight(rows) };
+    }),
     marks: marks.map((m) => ({ ...m, left: share(m.from - t0) })),
     ticks: [0, 0.25, 0.5, 0.75].map((f) => ({ at: t0 + span * f, left: share(span * f) })),
   };

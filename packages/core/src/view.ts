@@ -504,7 +504,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     spentMs: unionMs(spans),
     nodes,
     edges: plan.nodes.flatMap(n => n.after.filter(a => byId.has(a)).map(a => ({ from: a, to: n.id }))),
-    timeline: timelineOf(plan, events),
+    // 닫힌 세션과 다른 작업으로 간 세션이 남긴 열린 구간은 거기서 끝낸다 (타임라인에서 지금까지 늘어나지 않게)
+    timeline: timelineOf(plan, events, { closed, moved: new Set(nodes.filter(n => n.moved).map(n => n.id)) }),
     changes: planEvents.map(e => ({ at: e.at, by: e.by, why: e.why, first: Boolean(e.first), added: e.added, removed: e.removed, changed: e.changed, shapes: e.shapes ?? [], edits: e.edits ?? [] })),
     // 뺀 노드의 id는 다시 쓰지 않는다 (muwi add·plan이 받지 않는다). 그래서 빠진 노드는 계획에 다시 나오지 않는다
     // 지금 계획에 있는 노드는 빼지 않는다 (같은 id를 다시 쓰는 것을 막기 전에 만든 작업)
