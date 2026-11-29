@@ -10,7 +10,7 @@ import { markNode } from '../src/node.ts';
 import { parsePlan, diffPlan, carryStatus, addNode } from '../src/plan.ts';
 import { attach, readSession, touchSession } from '../src/session.ts';
 import { modelIn } from '../src/connectors/tools.ts';
-import { appendEvent, clock, readEvents, readPlan, writePlan, type NodeStatus, type Plan, type RunBy } from '../src/store.ts';
+import { SCHEMA, appendEvent, clock, readEvents, readPlan, writePlan, type NodeStatus, type Plan, type RunBy } from '../src/store.ts';
 import { PAST_DAYS, loadBoard, loadView } from '../src/view.ts';
 
 /** sh 스크립트(tool.sh, find-node.sh, bin/muwi)를 직접 시험하는 테스트. Windows에서는 CI가 Git Bash로 따로 확인한다 */
@@ -119,6 +119,30 @@ test('서브에이전트가 노드를 직접 시작하면 그 노드에 묶인�
   assert.deepEqual(s.of('main').who, { kind: 'me', session: 'lead', agents: [] });
   // 리드가 읽은 것은 리드가 하던 노드에 붙는다. 서브에이전트가 시작한 노드는 세션 id가 같아도 리드의 것이 아니다
   assert.deepEqual(s.skillsOf('main'), ['skill-lead:read']);
+});
+
+test('같은 회차를 이어 하는 서브에이전트는 하나로 남는다: 훅이 알아본 서브에이전트가 --why로 다시 적어도, --sub로 밝힌 서브에이전트가 기다렸다 이어 해도', () => {
+  const s = setup([{ id: 'main' }, { id: 'ra' }, { id: 'rb' }]);
+  at(1); s.node('main', 'doing', 'lead');
+  at(2); s.sub.start('ag1'); s.sub.runs('ag1', 'muwi node ra start'); s.node('ra', 'doing', 'lead');
+  // 근거를 붙여 다시 적는다 (훅이 이 명령은 알려 주지 않았다): 새 이름을 짓지 않고 훅이 알아본 서브에이전트로 적는다
+  at(3); assert.ok(markNode(s.dir, s.work, 'ra', 'doing', undefined, 'lead', ENV, { sub: true, why: '맡긴 대로' }));
+  // --sub로 밝힌 서브에이전트가 묻고 기다렸다가 이어 한다
+  at(4); assert.ok(markNode(s.dir, s.work, 'rb', 'doing', undefined, 'lead', ENV, { sub: true }));
+  at(5); assert.ok(markNode(s.dir, s.work, 'rb', 'waiting', 'A안?', 'lead', ENV));
+  at(6); assert.ok(markNode(s.dir, s.work, 'rb', 'doing', undefined, 'lead', ENV, { sub: true }));
+  const starts = (id: string) => readEvents(s.dir, s.work).filter(e => e.type === 'node' && e.node === id && e.status === 'doing').map(e => (e as any).agent);
+  assert.deepEqual(starts('ra'), ['ag1', 'ag1']);
+  const rb = starts('rb');
+  assert.equal(rb.length, 2);
+  assert.match(rb[0], /^sub-/);
+  assert.equal(rb[1], rb[0]);
+  assert.deepEqual(s.of('ra').who!.agents.map(a => a.id), ['ag1']);
+  assert.deepEqual(s.of('rb').who!.agents.map(a => a.id), [rb[0]]);
+  // 같은 세션이 --sub 없이 이어 하면 세션이 넘겨받은 것이다
+  at(7); assert.ok(markNode(s.dir, s.work, 'rb', 'waiting', 'B안?', 'lead', ENV));
+  at(8); assert.ok(markNode(s.dir, s.work, 'rb', 'doing', undefined, 'lead', ENV));
+  assert.equal(starts('rb')[2], undefined);
 });
 
 test('세션이 직접 하는 노드에서 서브에이전트가 잠깐 떠도 노드의 주인은 바뀌지 않는다', () => {
@@ -421,7 +445,7 @@ test('계획을 통째로 다시 낼 때 이미 시작했거나 끝난 노드가
   const plan = readPlan(dir, 'shop-1')!;
   assert.deepEqual(plan.nodes.map(n => n.id), ['read', 'impl', 'impl-api', 'lint']);
   assert.deepEqual([plan.nodes[2].attempt, plan.nodes[2].by?.session], [1, 'child']);
-  assert.equal(plan.schema, 2);
+  assert.equal(plan.schema, SCHEMA);
 });
 
 test('뺀 노드의 기록은 남는다. 하던 노드를 빼면 알려 주고, 그 노드에 남긴 표시도 보인다', () => {

@@ -2,7 +2,7 @@
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
 import { readSession, touchSession } from './session.ts';
-import { appendEvent, clock, nowIso, readPlan, withLock, workDir, writePlan } from './store.ts';
+import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
 /** 서브에이전트가 "곧 시작한다"고 훅이 적어 둔 것을 얼마 동안 믿을지 */
@@ -44,7 +44,7 @@ export function earlyStart(nodes: PlanNode[], id: string): string | null {
   const byId = new Map(nodes.map(n => [n.id, n]));
   const node = byId.get(id);
   if (!node) return null;
-  const open = (node.after ?? []).filter(p => byId.has(p) && byId.get(p)!.status !== 'done');
+  const open = openBefore(nodes, id);
   if (!open.length) return null;
   const running = open.filter(p => byId.get(p)!.status === 'doing');
   const idle = open.filter(p => !running.includes(p));
@@ -62,7 +62,43 @@ export function earlyStart(nodes: PlanNode[], id: string): string | null {
   return lines.join('\n');
 }
 
-export function markNode(dir: string, work: string, id: string, status: NodeStatus, note: string | undefined, key: string | null, env: NodeJS.ProcessEnv = process.env, o: { sub?: boolean } = {}): Plan | null {
+/** 계획에서 이 노드보다 먼저 하는 노드 중 아직 끝나지 않은 것 */
+function openBefore(nodes: PlanNode[], id: string): string[] {
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  return (byId.get(id)?.after ?? []).filter(p => byId.has(p) && byId.get(p)!.status !== 'done');
+}
+
+/**
+ * 시작한 것이 계획과 다른 점들. 막지 않는다. 판단의 근거(--why)를 남기라고 알릴 때 쓴다.
+ * nodes: 시작한 뒤의 계획, was: 시작하기 전 그 노드의 상태, sub: 서브에이전트가 시작했다
+ *   다시 하기: 끝냈거나 막혔던 노드를 다시 시작했다 (새 회차)
+ *   순서: 계획의 앞 노드가 끝나기 전에 시작했다 (o.open이 false면 뺀다: earlyStart가 이미 알렸다)
+ *   맡는 쪽: 계획(run)은 직접인데 서브에이전트가 시작했다. 계획은 서브에이전트인데 세션이 시작하는 것은 계획대로다
+ *     (세션이 시작해 두고 서브에이전트에 넘긴다)
+ */
+export function offPlanStart(nodes: PlanNode[], id: string, was: NodeStatus | undefined, sub: boolean, o: { open?: boolean } = {}): string[] {
+  const node = nodes.find(n => n.id === id);
+  if (!node) return [];
+  const out: string[] = [];
+  if (was === 'done' || was === 'blocked') out.push(`${was === 'done' ? '끝낸' : '막혔던'} 노드를 ${node.attempt ?? 2}회차로 다시 함`);
+  const open = o.open === false ? [] : openBefore(nodes, id);
+  if (open.length) out.push(`${open.join(', ')}가 아직 안 끝남`);
+  if (node.run === 'me' && sub) out.push('계획은 직접인데 서브에이전트가 시작함');
+  return out;
+}
+
+/**
+ * 지금 회차를 시작한 이 세션의 서브에이전트. 하는 중이면 계획에 적혀 있고(by), 기다리거나 멈춘 뒤에는 지워졌으므로
+ * 이 회차의 마지막 시작 기록에서 읽는다. 세션이 직접 시작했거나 다른 세션이 시작했으면 없다
+ */
+function attemptAgent(dir: string, work: string, node: PlanNode, key: string | null): string | undefined {
+  if (node.by) return node.by.session === key ? node.by.agent : undefined;
+  const attempt = node.attempt ?? 1;
+  const last = readEvents(dir, work).findLast(e => e.type === 'node' && e.node === node.id && e.status === 'doing');
+  return last?.type === 'node' && last.session === key && (last.attempt ?? 1) === attempt ? last.agent : undefined;
+}
+
+export function markNode(dir: string, work: string, id: string, status: NodeStatus, note: string | undefined, key: string | null, env: NodeJS.ProcessEnv = process.env, o: { sub?: boolean; why?: string } = {}): Plan | null {
   // 서브에이전트가 시작하는 것이면 훅이 방금 그 서브에이전트를 적어 뒀다 (명령에서는 세션 id가 같아 구분할 수 없다).
   // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다
   const session = key ? readSession(dir, key) : null;
@@ -76,16 +112,17 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     if (!plan || !node) return null;
     const at = nowIso();
     const before = node.status;
-    // 스스로 밝힌 서브에이전트가 같은 노드를 이어 시작하면(기다리다 다시 등) 앞에서 지은 이름을 그대로 쓴다
-    const agent = hooked ?? (declared ? (node.by?.session === key && node.by.agent?.startsWith('sub-') ? node.by.agent : `sub-${crypto.randomBytes(4).toString('hex')}`) : undefined);
+    // 기다리다 이어 하거나, 잠시 멈췄던 노드(시작한 적이 있는데 아직으로 돌아간 노드)를 다시 하거나, 하는 중에 다시 적는 것은 같은 회차다
+    const resume = status === 'doing' && (before === 'waiting' || before === 'doing' || (before === 'todo' && (node.attempt ?? 0) > 0));
+    // 서브에이전트가 같은 회차를 이어 시작하면(근거를 붙여 다시 적기, 기다리다 이어 하기) 그 회차를 시작한 서브에이전트로 적는다. 새 이름을 짓지 않는다
+    const previous = declared && resume ? attemptAgent(dir, work, node, key) : undefined;
+    const agent = hooked ?? (declared ? previous ?? `sub-${crypto.randomBytes(4).toString('hex')}` : undefined);
     const same = before === status && (node.note ?? undefined) === (status === 'doing' ? undefined : note);
     node.status = status;
     if (status === 'doing' || status === 'todo') delete node.note;
     else if (note) node.note = note;
     else delete node.note;
     if (status === 'doing') {
-      // 기다리다 이어 하거나, 잠시 멈췄던 노드(시작한 적이 있는데 아직으로 돌아간 노드)를 다시 하는 것은 같은 회차다
-      const resume = before === 'waiting' || before === 'doing' || (before === 'todo' && (node.attempt ?? 0) > 0);
       // 시작을 적지 않고 끝냈거나 막혔던 노드는 회차가 적혀 있지 않지만 한 번 한 것이다 (그 기록은 1회차로 읽는다). 다시 하면 2회차다
       const done = node.attempt ?? (before === 'done' || before === 'blocked' ? 1 : 0);
       node.attempt = resume ? (node.attempt ?? 1) : done + 1;
@@ -93,12 +130,13 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     } else delete node.by;
     plan.updatedAt = at;
     writePlan(dir, plan);
-    // 같은 상태를 다시 적어도 사건은 남긴다. 다른 쪽이 이어받은 것일 수 있다
-    if (!same || status === 'doing') {
+    // 같은 상태를 다시 적어도 사건은 남긴다. 다른 쪽이 이어받은 것일 수 있고, 판단의 근거(why)를 덧붙인 것일 수 있다
+    if (!same || status === 'doing' || o.why) {
       appendEvent(dir, work, {
         type: 'node', node: id, status,
         ...(node.note ? { note: node.note } : {}),
         ...(node.attempt ? { attempt: node.attempt } : {}),
+        ...(o.why ? { why: o.why } : {}),
         // 시작할 때의 모델을 노드에 적어 둔다. 세션이 도중에 모델을 바꿔도 앞에서 한 노드의 기록은 그대로 남는다.
         // 서브에이전트는 세션과 다른 모델을 쓸 수 있어서 세션의 모델로 적지 않는다
         ...(status === 'doing' ? { ...(agent ? { agent } : {}), ...(declared ? { declared: true } : {}), seen: Boolean(session?.hooked), ...(!agent && session?.model ? { model: session.model } : {}) } : {}),
