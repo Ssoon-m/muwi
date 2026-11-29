@@ -28,65 +28,6 @@ export function fromSubagent(dir: string, work: string, id: string, key: string 
 }
 
 /**
- * 노드의 상태를 바꾸고 사건 기록에 한 줄 남긴다. 작업이나 노드가 없으면 null.
- * 순서는 보지 않는다. 앞 노드가 끝나지 않아도 시작할 수 있다.
- *
- * 회차: 처음 시작하거나, 끝냈거나 막혔던 노드를 다시 시작하면 새 회차다.
- * 기다리다 이어 하거나, 잠시 멈췄다(pause) 다시 하거나, 하는 중에 다른 쪽이 이어받는 것은 같은 회차다.
- */
-/**
- * 앞 노드가 끝나기 전에 시작한 노드에 붙일 말 (막지는 않는다).
- * 그래프는 계획 그대로 그리고 실제로 한 순서는 타임라인에 나온다. 앞 노드를 하고 있으면 같이 하는 것일 수 있으니 계획에서 나란히 두는 법을 알린다
- * (나란히 = 안 끝난 앞 노드 대신 그 노드의 앞 노드들 뒤)
- */
-export function earlyStart(nodes: PlanNode[], id: string): string | null {
-  const byId = new Map(nodes.map(n => [n.id, n]));
-  const node = byId.get(id);
-  if (!node) return null;
-  const open = openBefore(nodes, id);
-  if (!open.length) return null;
-  const running = open.filter(p => byId.get(p)!.status === 'doing');
-  const idle = open.filter(p => !running.includes(p));
-  const side = [...new Set([...(node.after ?? []).filter(p => byId.has(p) && !running.includes(p)), ...running.flatMap(p => byId.get(p)!.after ?? [])])];
-  const lines: string[] = [];
-  if (running.length) {
-    const names = running.join(', ');
-    lines.push(
-      `앞 노드 ${names}를 아직 하고 있어요. 그래프에는 계획대로 ${names} 다음에 그려져요.`,
-      `같이 하는 거면 계획에서 나란히 두세요: muwi show로 지금 계획을 보고 ${id}의 after를 ${side.length ? `[${side.map(s => `"${s}"`).join(', ')}]` : '빈 목록(맨 앞)'}으로 바꿔 muwi plan --why "<같이 하는 이유>" '<계획 JSON>'으로 다시 적어요.`,
-    );
-  }
-  if (idle.length) lines.push(`앞 노드 ${idle.join(', ')}를 아직 하고 있지 않아요(시작 전·잠시 멈춤·응답 대기·막힘). 그래프에는 계획대로 그려지고, 실제로 한 순서는 타임라인에 나와요.`);
-  lines.push(`순서대로 하려던 거면 muwi node ${id} pause로 멈추고 ${open.join(', ')}를 먼저 끝내요.`);
-  return lines.join('\n');
-}
-
-/** 계획에서 이 노드보다 먼저 하는 노드 중 아직 끝나지 않은 것 */
-function openBefore(nodes: PlanNode[], id: string): string[] {
-  const byId = new Map(nodes.map(n => [n.id, n]));
-  return (byId.get(id)?.after ?? []).filter(p => byId.has(p) && byId.get(p)!.status !== 'done');
-}
-
-/**
- * 시작한 것이 계획과 다른 점들. 막지 않는다. 판단의 근거(--why)를 남기라고 알릴 때 쓴다.
- * nodes: 시작한 뒤의 계획, was: 시작하기 전 그 노드의 상태, sub: 서브에이전트가 시작했다
- *   다시 하기: 끝냈거나 막혔던 노드를 다시 시작했다 (새 회차)
- *   순서: 계획의 앞 노드가 끝나기 전에 시작했다 (o.open이 false면 뺀다: earlyStart가 이미 알렸다)
- *   맡는 쪽: 계획(run)은 직접인데 서브에이전트가 시작했다. 계획은 서브에이전트인데 세션이 시작하는 것은 계획대로다
- *     (세션이 시작해 두고 서브에이전트에 넘긴다)
- */
-export function offPlanStart(nodes: PlanNode[], id: string, was: NodeStatus | undefined, sub: boolean, o: { open?: boolean } = {}): string[] {
-  const node = nodes.find(n => n.id === id);
-  if (!node) return [];
-  const out: string[] = [];
-  if (was === 'done' || was === 'blocked') out.push(`${was === 'done' ? '끝낸' : '막혔던'} 노드를 ${node.attempt ?? 2}회차로 다시 함`);
-  const open = o.open === false ? [] : openBefore(nodes, id);
-  if (open.length) out.push(`${open.join(', ')}가 아직 안 끝남`);
-  if (node.run === 'me' && sub) out.push('계획은 직접인데 서브에이전트가 시작함');
-  return out;
-}
-
-/**
  * 지금 회차를 시작한 이 세션의 서브에이전트. 하는 중이면 계획에 적혀 있고(by), 기다리거나 멈춘 뒤에는 지워졌으므로
  * 이 회차의 마지막 시작 기록에서 읽는다. 세션이 직접 시작했거나 다른 세션이 시작했으면 없다
  */
@@ -97,6 +38,14 @@ function attemptAgent(dir: string, work: string, node: PlanNode, key: string | n
   return last?.type === 'node' && last.session === key && (last.attempt ?? 1) === attempt ? last.agent : undefined;
 }
 
+/**
+ * 노드의 상태를 바꾸고 사건 기록에 한 줄 남긴다. 작업이나 노드가 없으면 null.
+ * 순서는 보지 않는다. 앞 노드가 끝나지 않아도 시작할 수 있고, 그렇게 시작했다고 따로 말하지 않는다
+ * (그래프는 계획 그대로, 실제로 한 순서는 타임라인에 나온다).
+ *
+ * 회차: 처음 시작하거나, 끝냈거나 막혔던 노드를 다시 시작하면 새 회차다.
+ * 기다리다 이어 하거나, 잠시 멈췄다(pause) 다시 하거나, 하는 중에 다른 쪽이 이어받는 것은 같은 회차다.
+ */
 export function markNode(dir: string, work: string, id: string, status: NodeStatus, note: string | undefined, key: string | null, env: NodeJS.ProcessEnv = process.env, o: { sub?: boolean; why?: string } = {}): Plan | null {
   // 서브에이전트가 시작하는 것이면 훅이 방금 그 서브에이전트를 적어 뒀다 (명령에서는 세션 id가 같아 구분할 수 없다).
   // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다

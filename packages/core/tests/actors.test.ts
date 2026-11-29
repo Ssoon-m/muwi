@@ -357,7 +357,7 @@ test('Node가 낮으면 무엇이 필요한지 알린다 (조용히 실패하지
   assert.equal(told.stdout, '');
   assert.match(told.stderr, /muwi: Node 24 이상이 필요해요 \(지금: v22\.14\.0\)/);
   const fine = spawnSync('sh', [sh, 'claude'], { input: start, encoding: 'utf8', env: env(`${path.dirname(process.execPath)}:/usr/bin:/bin`) });
-  assert.match(JSON.parse(fine.stdout).hookSpecificOutput.additionalContext, /작업 진행 방식 \(muwi\)/);
+  assert.match(JSON.parse(fine.stdout).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);
 });
 
 test('셸 설정 없이 실행되면 로그인 셸의 PATH에서 Node를 찾고 캐시해 둔다 (Herdr가 띄운 세션, 그래프 칸)', SH, () => {
@@ -416,7 +416,7 @@ test('셸 설정 없이 실행되면 로그인 셸의 PATH에서 Node를 찾고 
   assert.match(ran.stdout, /^\d+\.\d+\.\d+/);
   const start = JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's1' });
   const hook = spawnSync('sh', [path.resolve(import.meta.dirname, '../hooks/tool.sh'), 'claude'], { input: start, encoding: 'utf8', env: env('/usr/bin:/bin') });
-  assert.match(JSON.parse(hook.stdout).hookSpecificOutput.additionalContext, /작업 진행 방식 \(muwi\)/);
+  assert.match(JSON.parse(hook.stdout).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);
 });
 
 

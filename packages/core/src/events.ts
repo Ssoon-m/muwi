@@ -72,7 +72,7 @@ export function guideUpdate(dir: string, key: string, env: NodeJS.ProcessEnv = p
   }
   touchSession(dir, key, { instructions: hash }, env);
   if (!seen) return null;
-  return `muwi가 업데이트됐다${versionOf(root) ? ` (${versionOf(root)})` : ''}. 작업 진행 방식이 바뀌었으니 앞에서 받은 muwi 지침 대신 아래 지침을 따른다.\n\n${guide}`;
+  return `muwi가 업데이트됐다${versionOf(root) ? ` (${versionOf(root)})` : ''}. 기록 방법이 바뀌었으니 앞에서 받은 muwi 지침 대신 아래 지침을 따른다.\n\n${guide}`;
 }
 
 /**

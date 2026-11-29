@@ -93,13 +93,10 @@ test('muwi plan: 새 작업인데 이름이 없으면 알려 주고, 틀린 계�
 test('진행: 노드 상태를 적는다. 순서는 막지 않고, 없는 노드와 빠진 설명만 알려 준다', () => {
   const { dir, muwi } = bench();
   muwi(['plan', '--work', 'w', PLAN]);
-  // 앞 노드가 끝나지 않아도 시작할 수 있다 (기록일 뿐이다). 앞 노드를 아직 하고 있지 않으면 그래프는 그 노드를 건너뛰어 그리므로 계획을 고치라고 하지 않는다
+  // 앞 노드가 끝나지 않아도 시작할 수 있다 (기록일 뿐이다). 일하는 순서는 AI가 정하므로 적었다는 것 말고는 아무 말도 하지 않는다
   const early = muwi(['node', 'check', 'start']);
   assert.equal(early.code, 0);
-  assert.match(early.out, /앞 노드 impl를 아직 하고 있지 않아요/);
-  assert.doesNotMatch(early.out, /나란히 두세요/);
-  assert.match(early.out, /muwi node check pause로 멈추고 impl를 먼저 끝내요/);
-  // 맡은 서브에이전트는 계획을 고치지 않으므로 알리지 않는다
+  assert.equal(early.out.trim(), '● check 시작 (w, 0/3 끝)');
   assert.doesNotMatch(muwi(['node', 'check', 'start', '--sub']).out, /앞 노드/);
   // 앞 노드가 없거나 다 끝났으면 알리지 않는다
   const first = muwi(['node', 'read', 'start']).out;
@@ -197,18 +194,26 @@ test('계획이 바뀐 기록에 노드의 모양이 남는다: 생긴 노드의
   assert.match(show, /-lint ~check\(앞 lint → impl\)  이유: 필요 없어짐/);
 });
 
-test('앞 노드가 끝나기 전에 시작하면 앞당김 안내 하나에 근거를 남기는 법만 붙인다 (같은 말을 두 번 하지 않는다)', () => {
+/** 일하는 방식에 말을 거는 말: 순서를 바꾸라거나, 멈추라거나, 먼저 끝내라거나, 계획을 고치라거나, 근거를 남기라는 것 */
+const STEER = /나란히|pause|먼저 끝내|계획에서|muwi plan --why|근거를 남기|계획과 다르게 시작|--why/;
+
+test('앞 노드가 끝나기 전에 시작해도 시작했다는 것만 말한다: 순서·멈춤·계획 고치기·근거를 말하지 않는다', () => {
   const { muwi } = bench();
-  muwi(['plan', '--work', 'w', JSON.stringify({ nodes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B', after: ['a'] }] })]);
+  muwi(['plan', '--work', 'w', JSON.stringify({ nodes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B', after: ['a'] }, { id: 'c', title: 'C', after: ['b'] }] })]);
   muwi(['node', 'a', 'start']);
+  // 앞 노드를 하는 중에 시작
   const b = muwi(['node', 'b', 'start']);
-  assert.match(b.out, /앞 노드 a를 아직 하고 있어요/);
-  assert.doesNotMatch(b.out, /계획과 다르게 시작했어요/);
-  assert.match(b.out, /근거를 남기려면 muwi node b start --why "<근거>"로 다시 적어요/);
-  assert.doesNotMatch(muwi(['node', 'b', 'start', '--why', '다른 파일이라']).out, /근거를 남기려면/);
+  assert.equal(b.code, 0);
+  assert.equal(b.out.trim(), '● b 시작 (w, 0/3 끝)');
+  assert.doesNotMatch(b.out + b.err, STEER);
+  // 앞 노드를 아직 하지 않는데 시작 (b는 잠시 멈춤)
+  muwi(['node', 'b', 'pause']);
+  const c = muwi(['node', 'c', 'start']);
+  assert.equal(c.out.trim(), '● c 시작 (w, 0/3 끝)');
+  assert.doesNotMatch(c.out + c.err, STEER);
 });
 
-test('계획과 다르게 시작한 판단의 근거(--why): 회차에 적히고 muwi show에 나온다. 근거 없이 다르게 시작하면 막지 않고 한 줄 알린다', () => {
+test('계획과 다르게 시작한 판단의 근거(--why): 회차에 적히고 muwi show에 나온다. 근거 없이 다르게 시작해도 막지 않고 근거를 남기라고 하지 않는다', () => {
   const { dir, muwi } = bench();
   const plan = JSON.stringify({ nodes: [
     { id: 'read', title: '티켓 읽기' },
@@ -217,32 +222,28 @@ test('계획과 다르게 시작한 판단의 근거(--why): 회차에 적히고
     { id: 'lint', title: 'lint', after: ['read'], run: 'subagent' },
   ] });
   muwi(['plan', '--work', 'w', plan]);
-  const hint = /계획과 다르게 시작했어요/;
-  // 계획대로면 알리지 않는다
+  const hint = STEER;
   const first = muwi(['node', 'read', 'start']);
   assert.equal(first.code, 0);
   assert.doesNotMatch(first.out, hint);
   muwi(['node', 'read', 'done', '요구사항 2건']);
-  // 끝낸 노드를 다시 하기: 알리고(종료 코드 0), 같은 회차에 근거를 붙이는 법을 알려 준다
+  // 끝낸 노드를 다시 하기: 막지 않고(종료 코드 0), 근거를 남기라고 하지 않는다
   const redo = muwi(['node', 'read', 'start']);
   assert.equal(redo.code, 0);
-  assert.match(redo.out, /계획과 다르게 시작했어요 \(끝낸 노드를 2회차로 다시 함\)\. 판단의 근거를 남기려면 muwi node read start --why "<근거>"로 다시 적어요/);
+  assert.equal(redo.out.trim(), '● read 시작 (w, 0/4 끝)');
   // 하는 중에 --why를 붙여 다시 start하면 같은 회차에 붙고, 마지막 근거를 쓴다
   assert.doesNotMatch(muwi(['node', 'read', 'start', '--why', '첫 근거']).out, hint);
   muwi(['node', 'read', 'start', '--why', '리뷰 댓글에 빠진 요구사항이 있어서']);
   muwi(['node', 'read', 'done', '요구사항 3건']);
   // 계획은 서브에이전트인 노드를 세션이 시작하는 것은 계획대로다: 세션이 시작해 두고 서브에이전트에 넘기는 방법이 있다
-  assert.doesNotMatch(muwi(['node', 'lint', 'start']).out, /근거를 남기려면/);
+  assert.doesNotMatch(muwi(['node', 'lint', 'start']).out, hint);
   // 앞 노드가 끝나기 전에 시작
   const early = muwi(['node', 'review', 'start']);
-  // 앞 노드가 안 끝난 것은 앞당김 안내가 이미 말하므로 근거 안내에는 다시 적지 않는다
   assert.doesNotMatch(early.out, hint);
-  assert.match(early.out, /근거를 남기려면 muwi node review start --why "<근거>"로 다시 적어요/);
-  assert.equal(early.out.match(/--why/g)?.length, 1);
   assert.doesNotMatch(muwi(['node', 'review', 'start', '--why', '바뀐 파일이 하나뿐이라']).out, hint);
-  // 계획은 직접인데 서브에이전트가 시작: 서브에이전트가 다시 적을 명령으로 알려 준다
+  // 계획은 직접인데 서브에이전트가 시작
   const sub = muwi(['node', 'impl', 'start', '--sub', '--work', 'w']);
-  assert.match(sub.out, /계획은 직접인데 서브에이전트가 시작함\)\. 판단의 근거를 남기려면 muwi node impl start --sub --work w --why "<근거>"/);
+  assert.doesNotMatch(sub.out, hint);
   assert.doesNotMatch(muwi(['node', 'impl', 'start', '--sub', '--work', 'w', '--why', '맡긴 세션이 다른 일을 하고 있어서']).out, hint);
 
   const events = fs.readFileSync(path.join(dir, 'w', 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.type === 'node' && e.why);
@@ -324,12 +325,13 @@ test('세션은 일을 시작하는 명령(plan, node start)으로만 작업에 
   const attached = () => JSON.parse(fs.readFileSync(path.join(dir, '.sessions', 'lead.json'), 'utf8')).work;
   muwi(['plan', '--work', 'a', PLAN]);
   muwi(['node', 'read', 'start']);
-  // 다른 작업으로 넘어가면 하던 작업의 남은 노드와 정리하는 방법을 알린다. 명령의 출력과 섞이지 않게 표준 오류로
+  // 다른 작업으로 넘어가면 하던 작업의 남은 노드(사실)와 그 작업에 적는 법(--work)만 알린다. 명령의 출력과 섞이지 않게 표준 오류로
   const moved = muwi(['plan', '--work', 'b', PLAN]);
   assert.equal(moved.code, 0, moved.err);
-  assert.match(moved.err, /※ 이 세션이 하던 작업 a에 끝나지 않은 노드가 남았어요: read\(작업 중\), impl\(시작 전\), check\(시작 전\)/);
-  assert.match(moved.err, /muwi node <id> done "<결과>" --work a/);
-  assert.match(moved.err, /muwi remove <id> --why "<이유>" --work a/);
+  assert.match(moved.err, /※ 이 세션이 하던 작업 a에 끝나지 않은 노드가 남았어요: read\(작업 중\), impl\(시작 전\), check\(시작 전\)\. 이 노드들은 그 작업에 지금 상태 그대로 남아요/);
+  assert.match(moved.err, /그 작업에 적을 때는 --work를 붙여요: muwi <명령> … --work a/);
+  // 남은 노드를 어떻게 할지(끝내라, 빼라, 맞춰라, 둬라)는 말하지 않는다
+  assert.doesNotMatch(moved.err, /done|remove|맞춰요|정리|그대로 둬요|이어 할/);
   assert.doesNotMatch(moved.out, /※/);
   assert.equal(attached(), 'b');
   // 정리하는 명령은 붙은 작업을 바꾸지 않으므로 알림도 다시 나오지 않는다
@@ -530,6 +532,8 @@ test('훅이 돌지 않는 Claude Code 세션이 계획을 적으면 무엇이 �
   const plain = muwi(['plan', '--work', 'w1', '--request', '작업해줘', PLAN], { session: null, env: { CLAUDE_CODE_SESSION_ID: 'old-1', CLAUDECODE: '1' } });
   assert.equal(plain.code, 0, plain.err);
   assert.match(plain.out, /이 세션에서는 muwi 훅이 돌지 않아요[\s\S]*읽은 skill과 서브에이전트가 한 일은 기록되지 않아요/);
+  // 무엇이 적히지 않는지(사실)만 말하고, 사용자에게 무엇을 하라고 하라는 말은 하지 않는다
+  assert.doesNotMatch(plain.out, /사용자에게|달라고/);
   // 훅이 보고 있는 세션은 알리지 않는다
   muwi(['hook', '--from', 'claude'], { session: null, env: { CLAUDE_CODE_SESSION_ID: 'new-1', CLAUDECODE: '1' }, input: JSON.stringify({ session_id: 'new-1', hook_event_name: 'SessionStart', source: 'startup' }) });
   const hooked = muwi(['plan', '--work', 'w2', '--request', '작업해줘', PLAN], { session: null, env: { CLAUDE_CODE_SESSION_ID: 'new-1', CLAUDECODE: '1' } });
@@ -629,7 +633,8 @@ test('그래프 흐름: 하던 노드 앞에 먼저 할 노드가 끼어들면 �
   // 사람이 새 일을 시켜서 마무리 노드 앞에 먼저 할 노드를 넣었다
   const added = muwi(['add', 'fix', '리뷰 반영', '--after', 'impl', '--before', 'check', '--why', '새 요청']);
   assert.equal(added.code, 0, added.err);
-  assert.match(added.out, /⏸ check는 앞에 끝나지 않은 노드\(fix\)가 생겨서 잠시 멈췄어요/);
+  assert.match(added.out, /⏸ check를 잠시 멈춤으로 적었어요 \(앞에 끝나지 않은 노드 fix가 생겼어요\)\. 다시 할 때 muwi node check start로 적으면 같은 회차로 이어져요/);
+  assert.doesNotMatch(added.out, /끝나면/);
   assert.match(added.out, /⏸ check/);
   const plan = JSON.parse(fs.readFileSync(path.join(dir, 'w', 'plan.json'), 'utf8'));
   assert.equal(plan.nodes.find((n: any) => n.id === 'check').status, 'todo');
@@ -672,9 +677,22 @@ test('서브에이전트가 스스로 밝힌다 (--sub): 그 노드는 서브에
   assert.equal(attached(), 'a');
 });
 
+test('지침과 사용법 skill은 기록하는 방법만 말한다: 하던 작업을 정리하라거나, 멈추라거나, 근거를 꼭 남기라고 하지 않는다', () => {
+  const { muwi } = bench();
+  const guide = muwi(['guide']).out;
+  const skill = fs.readFileSync(path.join(import.meta.dirname, '..', 'skills', 'muwi', 'SKILL.md'), 'utf8');
+  for (const text of [guide, skill]) {
+    assert.doesNotMatch(text, /남은 노드를 정리한다|넘어가기 전이나 뒤에|서브에이전트에 맡기거나 직접 한다|빼먹었으면 muwi가 알려 준다/);
+    // --why는 기록할 수 있다는 것으로만 말한다
+    assert.match(text, /근거를 남기고 싶으면 `muwi node <id> start --why "<근거>"`로 적을 수 있다/);
+    // 기록하려고 도구 호출을 따로 하지 않게, 하던 명령에 이어 붙여 적는다
+    assert.match(text, /muwi 명령은 어차피 실행하는 명령에 이어 붙여 적는다/);
+  }
+});
+
 test('지침: muwi guide가 원본을 보여 주고, muwi가 업데이트되면 부모 세션의 다음 적는 명령 끝에 새 지침이 한 번 붙는다', () => {
   const { dir, muwi } = bench();
-  assert.match(muwi(['guide']).out, /## 작업 진행 방식 \(muwi\)/);
+  assert.match(muwi(['guide']).out, /## 작업 기록 \(muwi\)/);
   muwi(['plan', '--work', 'a', PLAN]);
   // 지침이 그대로면 아무것도 붙지 않는다
   assert.doesNotMatch(muwi(['node', 'read', 'start']).out, /업데이트됐다/);
@@ -688,7 +706,7 @@ test('지침: muwi guide가 원본을 보여 주고, muwi가 업데이트되면 
   assert.doesNotMatch(muwi(['node', 'impl', 'start', '--sub']).out, /업데이트됐다/);
   // 부모 세션의 다음 적는 명령에 붙는다. 한 번만
   const told = muwi(['node', 'read', 'done', '읽음']).out;
-  assert.match(told, /✓ read 끝[\s\S]*muwi가 업데이트됐다 \(\d+\.\d+\.\d+\)[\s\S]*## 작업 진행 방식 \(muwi\)/);
+  assert.match(told, /✓ read 끝[\s\S]*muwi가 업데이트됐다 \(\d+\.\d+\.\d+\)[\s\S]*## 작업 기록 \(muwi\)/);
   assert.doesNotMatch(muwi(['node', 'check', 'start']).out, /업데이트됐다/);
 });
 
@@ -738,15 +756,16 @@ test('계획은 선으로 이어진 그래프다: muwi add는 자리를 꼭 받�
   assert.doesNotMatch(muwi(['plan', '--work', 'd', JSON.stringify({ title: 't', nodes: [{ id: 'x', title: 'X' }] })]).out, /선이 없어요/);
 });
 
-test('앞 노드를 하는 중에 다음 노드를 시작하면, 같이 하는 거면 계획에서 나란히 두라고 알린다', () => {
+test('앞 노드를 하는 중에 다음 노드를 시작해도 계획을 고치라고 하지 않는다. 앞당긴 것은 muwi show(사람이 보는 기록)에 나온다', () => {
   const { muwi } = bench();
   muwi(['plan', '--work', 'w', PLAN]);
   muwi(['node', 'read', 'start']);
   muwi(['node', 'read', 'done', '읽음']);
   muwi(['node', 'impl', 'start']);
-  const early = muwi(['node', 'check', 'start']).out;
-  assert.match(early, /앞 노드 impl를 아직 하고 있어요. 그래프에는 계획대로 impl 다음에 그려져요/);
-  assert.match(early, /check의 after를 \["read"\]으로 바꿔 muwi plan --why/);
+  const early = muwi(['node', 'check', 'start']);
+  assert.equal(early.out.trim(), '● check 시작 (w, 1/3 끝)');
+  assert.doesNotMatch(early.out + early.err, STEER);
+  assert.match(muwi(['show', 'w']).out, /check .*순서 앞당김 \(앞 노드가 끝나기 전에 시작\)/);
 });
 
 test('시작을 적지 않고 끝낸 노드를 다시 시작하면 2회차다', () => {
@@ -798,7 +817,7 @@ test('터미널 연결과 보기 없이: 기록과 보기는 되고, 새 세션 
   assert.match(muwi(['hello']).err, /모르는 명령: hello\. 적어 둔 모듈을 불러오지 못했어요: .*no.such.view\.ts/);
   const hook = muwi(['hook', '--from', 'claude'], { session: null, input: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart', source: 'startup' }) });
   assert.equal(hook.code, 0);
-  assert.match(JSON.parse(hook.out).hookSpecificOutput.additionalContext, /작업 진행 방식 \(muwi\)/);
+  assert.match(JSON.parse(hook.out).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);
 });
 
 test('적어 둔 보기를 불러오지 못할 때: 업데이트 뒤에 다시 맞춰도 기록을 잃지 않고, 까닭을 남기고, 뺄 때 알린다', () => {
@@ -829,7 +848,7 @@ test('setup.json이 깨져도 명령과 훅은 돈다 (훅은 지침을 준다).
   assert.equal(muwi(['status']).code, 0);
   const hook = muwi(['hook', '--from', 'claude'], { session: null, input: JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart', source: 'startup' }) });
   assert.equal(hook.code, 0);
-  assert.match(JSON.parse(hook.out).hookSpecificOutput.additionalContext, /작업 진행 방식 \(muwi\)/);
+  assert.match(JSON.parse(hook.out).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);
   assert.match(fs.readFileSync(path.join(dir, '.hook-errors.log'), 'utf8'), /setup\.json \(JSON이 아니에요\)/);
   const setup = muwi(['setup']);
   assert.equal(setup.code, 0, setup.err);

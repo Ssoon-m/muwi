@@ -1,6 +1,7 @@
 // muwi: 작업 계획과 진행을 기록하는 명령.
 // AI가 이번 작업의 계획을 스스로 짜서 여기에 적고, 사람은 그 기록을 그래프로 본다.
 // 이 명령은 적어 두기만 한다. 순서를 막거나 다음에 할 일을 정하지 않는다.
+// AI에게 내는 말(출력, 오류)은 무엇이 적혔는지와 맞게 적는 방법만 말한다. 일하는 순서나 방법, 계획을 어떻게 짤지는 말하지 않는다.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { cmdBoard } from './board.ts';
 import { cmdPeek, cmdResume, cmdRun, cmdTell, cmdTidy, cmdWait } from './delegate.ts';
 import { Fail, dur, join, needPlan, out, parseArgs, resolveWork, str, type Args } from './kit.ts';
 import { hasTerminals, loadPlugins, pluginFailures, terminals, views } from './plugins.ts';
-import { earlyStart, fromSubagent, markNode, offPlanStart } from './node.ts';
+import { fromSubagent, markNode } from './node.ts';
 import { addNode, carryStatus, diffPlan, editsOf, isEmptyDiff, parsePlan, removeNode, shape, type NodeInput, type PlanInput } from './plan.ts';
 import { readSession, sessionKey, sessionLabel } from './session.ts';
 import { installedTools, newerElsewhere, olderThan, readInstall, refreshSetup, removeSetup, runSetup } from './setup.ts';
@@ -41,11 +42,11 @@ const HELP = `사용법: muwi <명령>
 
   진행
   muwi node <id> start [--sub]         노드를 시작한다. 서브에이전트가 맡은 노드를 시작할 때는 --sub를 붙인다 (서브에이전트가 한 것으로 적힌다)
-      [--why "<근거>"]                 계획과 다르게 진행할 때(다시 하기, 앞 노드보다 먼저, 계획과 다른 쪽이 함) 그 판단의 근거
+      [--why "<근거>"]                 계획과 다르게 진행한 판단의 근거를 남길 때 (다시 하기, 앞 노드보다 먼저, 계획과 다른 쪽이 함)
   muwi node <id> done ["<결과 한 줄>"]   노드를 끝낸다
   muwi node <id> wait "<물어볼 것>"     사람의 결정을 기다린다
   muwi node <id> block "<이유>"         막혔다
-  muwi node <id> pause                 하던 노드를 잠시 멈춘다 (다른 노드를 먼저 할 때). 다시 start하면 같은 회차로 이어진다
+  muwi node <id> pause                 하던 노드를 잠시 멈췄다고 적는다. 다시 start하면 같은 회차로 이어진다
   muwi flag [<id>] "<메모>"             문제 지점을 표시한다
   muwi viewed [--work <작업>]          끝난 작업을 본 것으로 적는다 (새 결과에서 뺀다. 보기가 그 작업을 보여 주거나 그 작업의 터미널에 사람이 있을 때 적는다)
 
@@ -69,7 +70,7 @@ const HELP = `사용법: muwi <명령>
   muwi restore [<작업>…]               지운 작업을 휴지통에서 되살린다 (보관함으로 돌아온다). 작업 없이 부르면 휴지통 목록
   muwi show [<작업>] [--json]           작업 하나의 기록: 노드, 읽은 skill, 계획이 바뀐 이유, 문제 표시
   muwi session                         이 세션이 붙어 있는 작업과 읽은 skill
-  muwi guide                           작업 진행 방식(지침)을 보여 준다. muwi가 업데이트되면 muwi 명령의 출력 끝에도 한 번 나온다
+  muwi guide                           기록 방법(지침)을 보여 준다. muwi가 업데이트되면 muwi 명령의 출력 끝에도 한 번 나온다
   muwi board [--work <작업>] [--down] [--fit WxH]   보기가 읽는 기록 (JSON)
 
   설치와 설정
@@ -256,7 +257,7 @@ function removedBefore(dir: string, work: string): { id: string; title: string }
 function pausePlanned(dir: string, work: string, paused: Paused[], say: (line: string) => void = out) {
   for (const p of paused) {
     if (!markNode(dir, work, p.id, 'todo', undefined, sessionKey())) continue;
-    say(`⏸ ${p.id}는 앞에 끝나지 않은 노드(${p.by.join(', ')})가 생겨서 잠시 멈췄어요. 그 노드가 끝나면 muwi node ${p.id} start로 이어서 해요 (같은 회차로 이어져요).`);
+    say(`⏸ ${p.id}를 잠시 멈춤으로 적었어요 (앞에 끝나지 않은 노드 ${p.by.join(', ')}가 생겼어요). 다시 할 때 muwi node ${p.id} start로 적으면 같은 회차로 이어져요.`);
   }
 }
 
@@ -330,7 +331,7 @@ function warnUnhooked(dir: string) {
   const session = key ? readSession(dir, key) : null;
   // 훅이 있는 도구인데 이 세션에서는 돌지 않았다
   if (!session || !adapterOf(session.tool) || session.hooked) return;
-  out('※ 이 세션에서는 muwi 훅이 돌지 않아요 (muwi를 설치하기 전에 연 세션일 수 있어요). 계획과 진행은 적히지만 읽은 skill과 서브에이전트가 한 일은 기록되지 않아요. 사용자에게 알리고, 기록이 필요하면 세션을 새로 열어 달라고 해요.');
+  out('※ 이 세션에서는 muwi 훅이 돌지 않아요 (muwi를 설치하기 전에 연 세션일 수 있어요). 계획과 진행은 적히지만 읽은 skill과 서브에이전트가 한 일은 기록되지 않아요. 새로 연 세션부터 기록돼요.');
 }
 
 function cmdAdd(a: Args, dir: string) {
@@ -403,8 +404,6 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   // 서브에이전트가 실행한 명령이면 부모 세션이 붙은 작업을 바꾸지 않는다 (--work를 붙여 적어도). 부모에게 갈 말도 받지 않는다
   const sub = fromSubagent(dir, work, id, key, Boolean(a.flags.sub));
   const why = str(a, 'why')?.trim() || undefined;
-  // 계획과 다르게 시작했는지 보려고 시작하기 전의 상태를 읽어 둔다 (알리기만 한다)
-  const was = readPlan(dir, work)?.nodes.find(n => n.id === id)?.status;
   const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), ...(why ? { why } : {}) });
   if (!result) {
     const plan = needPlan(dir, work);
@@ -417,15 +416,8 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   const label = { doing: '시작', done: '끝', waiting: '응답 대기', blocked: '막힘', todo: '잠시 멈춤 (다시 start하면 같은 회차로 이어져요)' }[status];
   out(`${status === 'todo' ? '⏸' : MARK[status]} ${id} ${label} (${work}, ${done}/${result.nodes.length} 끝)`);
   if (status === 'done' && done === result.nodes.length) out('모든 노드가 끝났어요.');
-  // 앞 노드가 끝나기 전에 시작했다: 같이 하는 거면 계획을 고치라고 알린다. 맡은 서브에이전트는 계획을 고치지 않으므로 알리지 않는다
-  const early = status === 'doing' && !sub ? earlyStart(result.nodes, id) : null;
-  if (early) out(early);
-  // 계획과 다르게 시작했는데 근거가 없으면 근거를 남기는 법을 알린다 (막지 않는다). 다시 start하면 같은 회차에 붙는다
-  // 앞 노드가 안 끝난 것은 위의 안내가 이미 말했다: 같은 말을 두 번 하지 않고 근거를 남기는 법만 붙인다
-  const off = status === 'doing' && !why ? offPlanStart(result.nodes, id, was, sub, { open: !early }) : [];
-  const again = `muwi node ${id} start${sub ? ` --sub --work ${work}` : ''} --why "<근거>"`;
-  if (off.length) out(`계획과 다르게 시작했어요 (${off.join(', ')}). 판단의 근거를 남기려면 ${again}로 다시 적어요.`);
-  else if (early && !why) out(`같이 하기로 판단한 거면 그 근거를 남기려면 ${again}로 다시 적어요.`);
+  // 앞 노드가 끝나기 전에 시작했거나 계획과 다르게 시작해도 따로 말하지 않는다. 일하는 순서는 AI가 정하고,
+  // 그래프는 계획 그대로, 실제로 한 순서는 타임라인과 muwi show(순서 앞당김)에 나온다
 }
 
 function cmdFlag(a: Args, dir: string) {

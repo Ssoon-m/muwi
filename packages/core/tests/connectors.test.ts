@@ -87,9 +87,9 @@ test('세션: 셸 명령에 세션 id를 넘겨주지 않는 도구는 훅도 �
 test('세션이 시작될 때: 지침 파일이 없는 도구에는 훅이 지침을 넣고, 있는 도구에는 두 번 넣지 않는다', () => {
   const start = (id: string, payload: any) => handleHook(id, payload, tmp('rec'), 'record', ENV(tmp('home')), ROOT);
   // Claude Code, Cursor, Letta Code: 지침 파일이 없다
-  assert.match(JSON.parse(start('claude', { hook_event_name: 'SessionStart', session_id: 's1' }).stdout!).hookSpecificOutput.additionalContext, /작업 진행 방식 \(muwi\)/);
-  assert.match(JSON.parse(start('cursor', { hook_event_name: 'sessionStart', conversation_id: 's1' }).stdout!).additional_context, /작업 진행 방식 \(muwi\)/);
-  assert.match(start('letta', { event_type: 'SessionStart', conversation_id: 's1' }).stdout!, /^## 작업 진행 방식 \(muwi\)/);
+  assert.match(JSON.parse(start('claude', { hook_event_name: 'SessionStart', session_id: 's1' }).stdout!).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);
+  assert.match(JSON.parse(start('cursor', { hook_event_name: 'sessionStart', conversation_id: 's1' }).stdout!).additional_context, /작업 기록 \(muwi\)/);
+  assert.match(start('letta', { event_type: 'SessionStart', conversation_id: 's1' }).stdout!, /^## 작업 기록 \(muwi\)/);
   // AGENTS.md 같은 지침 파일이 있는 도구: 훅은 조용하다
   assert.deepEqual(start('codex', { hook_event_name: 'SessionStart', session_id: 's1' }), {});
   assert.deepEqual(start('qwen', { hook_event_name: 'SessionStart', session_id: 's1' }), {});
@@ -180,7 +180,7 @@ test('muwi hook --from <도구>: 그 도구의 형식으로 읽고 답한다 (�
     return spawnSync(process.execPath, [CLI, 'hook', ...args], { input: JSON.stringify(payload), encoding: 'utf8', env: { HOME: home, PATH: process.env.PATH, MUWI_DIR: path.join(home, '.muwi') } });
   };
   // Letta Code: AI에게 줄 말을 표준 출력 그대로 낸다
-  assert.match(run(['--from', 'letta'], { event_type: 'SessionStart', conversation_id: 'c1' }).stdout, /^## 작업 진행 방식 \(muwi\)/);
+  assert.match(run(['--from', 'letta'], { event_type: 'SessionStart', conversation_id: 'c1' }).stdout, /^## 작업 기록 \(muwi\)/);
   // Antigravity CLI: 입력에 사건 이름이 없어 명령이 알려 준다. 볼 일이 없어도 빈 JSON을 낸다
   assert.equal(run(['--from', 'antigravity-cli', '--event', 'SessionStart'], { conversationId: 'c' }).stdout.trim(), '{}');
   assert.equal(run(['--from', 'antigravity-cli', '--event', 'PostToolUse'], { conversationId: 'c', toolCall: { name: 'view_file', args: { AbsolutePath: '/x/a.md' } } }).stdout.trim(), '{}');
