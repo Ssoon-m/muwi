@@ -214,6 +214,7 @@ test('계획과 다르게 시작한 판단의 근거(--why): 회차에 적히고
     { id: 'read', title: '티켓 읽기' },
     { id: 'impl', title: '구현', after: ['read'], run: 'me' },
     { id: 'review', title: '리뷰', after: ['impl'], run: 'subagent' },
+    { id: 'lint', title: 'lint', after: ['read'], run: 'subagent' },
   ] });
   muwi(['plan', '--work', 'w', plan]);
   const hint = /계획과 다르게 시작했어요/;
@@ -230,11 +231,13 @@ test('계획과 다르게 시작한 판단의 근거(--why): 회차에 적히고
   assert.doesNotMatch(muwi(['node', 'read', 'start', '--why', '첫 근거']).out, hint);
   muwi(['node', 'read', 'start', '--why', '리뷰 댓글에 빠진 요구사항이 있어서']);
   muwi(['node', 'read', 'done', '요구사항 3건']);
-  // 앞 노드가 끝나기 전에 시작, 계획은 서브에이전트인데 이 세션이 시작
+  // 계획은 서브에이전트인 노드를 세션이 시작하는 것은 계획대로다: 세션이 시작해 두고 서브에이전트에 넘기는 방법이 있다
+  assert.doesNotMatch(muwi(['node', 'lint', 'start']).out, /근거를 남기려면/);
+  // 앞 노드가 끝나기 전에 시작
   const early = muwi(['node', 'review', 'start']);
   // 앞 노드가 안 끝난 것은 앞당김 안내가 이미 말하므로 근거 안내에는 다시 적지 않는다
-  assert.match(early.out, /계획과 다르게 시작했어요 \(계획은 서브에이전트인데 이 세션이 시작함\)/);
-  assert.doesNotMatch(early.out, /아직 안 끝남/);
+  assert.doesNotMatch(early.out, hint);
+  assert.match(early.out, /근거를 남기려면 muwi node review start --why "<근거>"로 다시 적어요/);
   assert.equal(early.out.match(/--why/g)?.length, 1);
   assert.doesNotMatch(muwi(['node', 'review', 'start', '--why', '바뀐 파일이 하나뿐이라']).out, hint);
   // 계획은 직접인데 서브에이전트가 시작: 서브에이전트가 다시 적을 명령으로 알려 준다
