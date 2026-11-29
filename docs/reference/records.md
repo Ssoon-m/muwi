@@ -65,7 +65,7 @@ muwi가 남기는 파일의 위치와 형식을 정리했습니다. 기록을 �
 | `join` | 띄운 세션이 맡은 노드에 붙을 때 | `node`, `spawn`(붙은 `spawn`의 `id`), `terminal` |
 | `tell` | `muwi tell`로 말을 보낼 때 | `node`, `text`, `to`(보낸 터미널), `sent` |
 | `flag` | `muwi flag`를 실행할 때 | `node`, `text` |
-| `session` | 대화가 요약될 때 | `what`: `compact` |
+| `session` | 대화가 요약될 때, 세션이 다른 작업으로 옮겨 붙을 때 (떠난 작업에 적습니다) | `what`(`compact` 또는 `left`), `to`(`left`일 때 옮겨 간 작업) |
 | `viewed` | 끝난 작업을 사람이 처음 볼 때 (그래프 칸이 사람이 고른 그 작업을 보여 줄 때, 그 작업을 한 대화의 터미널에 키보드가 있을 때, 또는 `muwi viewed`) | 없음 |
 | `archive`, `unarchive` | 사람이 작업을 보관하거나 꺼낼 때 (`muwi archive`, `muwi unarchive`, 그래프 칸의 보관 버튼) | 없음 |
 

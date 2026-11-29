@@ -410,6 +410,26 @@ test('다른 작업으로 옮길 때, 이 세션의 서브에이전트가 하고
   assert.doesNotMatch(moved.err, /끝나지 않은 노드가 남았어요/);
 });
 
+test('다른 작업으로 옮길 때의 안내와 그래프의 "다른 작업으로 감"은 같은 기준이다: 지금 회차를 마지막으로 시작한 쪽이 이 세션인가', () => {
+  const { muwi } = bench();
+  const one = JSON.stringify({ nodes: [{ id: 'x', title: 'X', run: 'subagent' }, { id: 'y', title: 'Y', after: ['x'] }] });
+  const work = (name: string) => JSON.parse(muwi(['board']).out).works.find((w: any) => w.work === name);
+  // 계획은 서브에이전트인 노드를 세션이 시작해 두고 서브에이전트를 띄워 도왔다: 세션이 남긴 노드다
+  muwi(['plan', '--work', 'a', one]);
+  muwi(['node', 'x', 'start']);
+  muwi(['hook', '--from', 'claude'], { input: JSON.stringify({ session_id: 'lead', hook_event_name: 'SubagentStart', agent_id: 'ag1', agent_type: 'Explore' }) });
+  assert.equal(JSON.parse(muwi(['show', 'a', '--json']).out).nodes[0].who.kind, 'subagent');
+  const moved = muwi(['plan', '--work', 'b', PLAN]);
+  assert.match(moved.err, /작업 a에 끝나지 않은 노드가 남았어요: x\(작업 중\), y\(시작 전\)/);
+  assert.deepEqual(work('a').active.map((n: any) => [n.id, n.moved]), [['x', 'b']]);
+  // 서브에이전트가 시작한 노드: 맡은 쪽이 있으므로 둘 다 이 세션이 남긴 것으로 보지 않는다
+  muwi(['plan', '--work', 'c', one]);
+  muwi(['node', 'x', 'start', '--sub', '--work', 'c']);
+  const kept = muwi(['plan', '--work', 'd', PLAN]);
+  assert.match(kept.err, /작업 c에 끝나지 않은 노드가 남았어요: y\(시작 전\)/);
+  assert.deepEqual(work('c').active.map((n: any) => [n.id, n.moved]), [['x', undefined]]);
+});
+
 test('다른 작업의 세션이 서브에이전트로 노드 하나를 도왔을 뿐이면, 하던 세션이 닫힌 작업을 그 세션의 작업으로 간 것으로 보지 않는다', () => {
   const { muwi } = bench();
   muwi(['plan', '--work', 'a', PLAN], { session: 's1' });

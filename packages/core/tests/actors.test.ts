@@ -145,6 +145,36 @@ test('같은 회차를 이어 하는 서브에이전트는 하나로 남는다: 
   assert.equal(starts('rb')[2], undefined);
 });
 
+test('다른 작업으로 간 세션이 남긴 노드는 떠난 때까지만 시간을 센다. 떠난 것은 떠난 작업에 그 순간 적는다', () => {
+  const s = setup([{ id: 'read' }, { id: 'impl', after: ['read'] }]);
+  writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'x', title: 'x', after: [], status: 'todo' }] });
+  at(1); s.node('read', 'doing', 'lead');
+  at(5); attach(s.dir, 'lead', 'w2', ENV);
+  const left = readEvents(s.dir, s.work).filter(e => e.type === 'session');
+  assert.deepEqual(left.map(e => [(e as any).what, (e as any).to, e.session, e.at]), [['left', 'w2', 'lead', new Date(T0 + 5 * 60_000).toISOString()]]);
+  // 옮겨 간 작업에는 적지 않는다
+  assert.equal(readEvents(s.dir, 'w2').filter(e => e.type === 'session').length, 0);
+  at(30);
+  const v = s.view();
+  const read = v.nodes.find(n => n.id === 'read')!;
+  assert.equal(read.moved, 'w2');
+  assert.equal(read.spentMs, 4 * 60_000);
+  assert.equal(read.tries[0].spentMs, 4 * 60_000);
+  assert.equal(v.spentMs, 4 * 60_000);
+  assert.equal(loadBoard(s.dir, ENV).works.find(w => w.work === s.work)!.spentMs, 4 * 60_000);
+  // 떠난 기록이 없으면(이 기록이 생기기 전) 그 세션이 이 작업에 마지막으로 적은 때까지
+  const file = path.join(s.dir, s.work, 'events.jsonl');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter(l => !l.includes('"left"')).join('\n'));
+  appendEvent(s.dir, s.work, { type: 'flag', node: 'read', text: '표시' }, 'lead', new Date(T0 + 3 * 60_000).toISOString());
+  assert.equal(s.of('read').spentMs, 2 * 60_000);
+  // 떠난 것은 작업에 일어난 일이 아니다: 보관한 작업을 꺼내지 않고, 작업이 바뀐 때로 치지 않는다
+  at(31); attach(s.dir, 'lead', s.work, ENV);
+  at(32); appendEvent(s.dir, s.work, { type: 'archive' }, null);
+  at(33); attach(s.dir, 'lead', 'w2', ENV);
+  assert.equal(s.view().archived, true);
+  assert.equal(s.view().updatedAt, new Date(T0 + 3 * 60_000).toISOString());
+});
+
 test('세션이 직접 하는 노드에서 서브에이전트가 잠깐 떠도 노드의 주인은 바뀌지 않는다', () => {
   const s = setup([{ id: 'branch', run: 'me' }]);
   at(1); s.reads('branch-rule');

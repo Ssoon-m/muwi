@@ -148,8 +148,9 @@ export function join(dir: string, work: string) {
 function leftBehind(dir: string, work: string, key: string): string | null {
   const v = loadView(dir, work);
   if (!v || v.state === 'done') return null;
-  // 이 세션의 서브에이전트가 하고 있는 노드는 맡은 쪽이 있다: 정리하라고 하지 않는다 (끝내거나 빼라는 안내가 하는 일을 지우지 않게)
-  const left = v.nodes.filter(n => n.status !== 'done' && !(n.status !== 'todo' && n.who?.kind === 'subagent'));
+  // 이 세션의 서브에이전트가 시작한 노드는 맡은 쪽이 있다: 정리하라고 하지 않는다 (끝내거나 빼라는 안내가 하는 일을 지우지 않게).
+  // 세션이 시작해 두고 서브에이전트를 띄워 도운 노드는 세션이 남긴 것이다. 그래프의 "다른 작업으로 감"(moved)과 같은 기준이다
+  const left = v.nodes.filter(n => n.status !== 'done' && !(n.status !== 'todo' && n.agent));
   if (!left.length) return null;
   const others = Object.entries(v.sessions).filter(([k, s]) => k !== key && s.work === work).map(([k]) => k);
   if (others.length) {

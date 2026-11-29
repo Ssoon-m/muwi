@@ -74,6 +74,11 @@ export type NodeView = PlanNode & {
   since?: string;
   /** 마지막으로 이 노드를 한 세션 */
   session?: string;
+  /**
+   * 지금 회차를 마지막으로 시작한 서브에이전트. 세션이 직접 시작했으면 없다 (서브에이전트가 도왔어도).
+   * 다른 작업으로 간 세션이 남긴 노드인지(moved, 옮길 때의 안내)는 이것으로 가른다
+   */
+  agent?: string;
   who?: Actor;
   /** 끝난 노드가 계획에 적은 것(run)과 다르게 진행됐다 */
   offPlan?: boolean;
@@ -240,10 +245,14 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
   const skillEvents = events.filter((e): e is Event & { type: 'skill' } => e.type === 'skill');
   /** 노드가 작업 중이던 구간들. 작업의 작업 시간은 이 구간들을 겹침 없이 더한 것이다 */
   const spans: [number, number][] = [];
+  /** 세션이 이 작업을 떠난 마지막 시각(session left), 이 작업에 마지막으로 적은 시각 */
+  const leftAt = new Map<string, number>();
+  const wroteAt = new Map<string, number>();
 
   const find = (node?: string, n?: number) => (node && n ? drafts.get(node)?.find(d => d.n === n) : undefined);
 
   for (const e of events) {
+    if (e.session) (e.type === 'session' && e.what === 'left' ? leftAt : wroteAt).set(e.session, ms(e.at));
     if (e.type === 'node') {
       if (!byId.has(e.node)) continue;
       const list = drafts.get(e.node) ?? [];
@@ -326,8 +335,14 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
       const owner: Doer | undefined = d.doers[d.doers.length - 1] ?? (d.closer ? { session: d.closer } : undefined);
       // 끝낸 세션이 시작한 세션과 다르다: 다른 세션이 끝을 적었다
       const closer = d.status === 'done' && d.closer && owner && d.closer !== owner.session ? d.closer : undefined;
-      // 하던 세션이 닫혔으면 시간은 그 세션을 마지막으로 본 때까지만 센다. 닫힌 뒤로도 계속 늘어나지 않게
-      const until = running && owner?.session && closed.has(owner.session) ? Math.min(now, Math.max(d.openFrom!, closed.get(owner.session)!)) : now;
+      // 하던 세션이 닫혔으면 시간은 그 세션을 마지막으로 본 때까지만 센다. 닫힌 뒤로도 계속 늘어나지 않게.
+      // 이 회차를 직접 시작한 세션이 다른 작업으로 갔으면(moved) 이 작업을 떠난 때까지만 센다 (떠난 기록이 없으면 이 작업에 마지막으로 적은 때)
+      const starter = d.doers[d.doers.length - 1];
+      const away = running && starter?.session && !starter.agent && !closed.has(starter.session) && sessions[starter.session]?.work && sessions[starter.session].work !== plan.work;
+      const until =
+        running && owner?.session && closed.has(owner.session) ? Math.min(now, Math.max(d.openFrom!, closed.get(owner.session)!))
+        : away ? Math.min(now, Math.max(d.openFrom!, leftAt.get(starter.session!) ?? wroteAt.get(starter.session!) ?? now))
+        : now;
       const spentMs = d.spent + (running ? Math.max(0, until - d.openFrom!) : 0);
       if (running) spans.push([d.openFrom!, Math.max(d.openFrom!, until)]);
       const own = [...new Set(d.doers.map(x => x.agent).filter((x): x is string => Boolean(x)))];
@@ -409,9 +424,10 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     }
     if ((n.status === 'doing' || n.status === 'waiting' || n.status === 'blocked') && last?.who?.session && closed.has(last.who.session)) view.closed = true;
     // 하는 중인데 이 노드를 직접 하던 세션이 다른 작업에 붙어 있다 (같은 대화에서 새 일로 넘어갔다).
-    // 서브에이전트가 시작한 노드는 보지 않는다 (서브에이전트의 명령은 세션이 붙은 작업을 바꾸지 않으므로 세션이 다른 작업에 있어도 서브에이전트는 이 노드를 하고 있을 수 있다).
-    // 기다리는 노드와 막힌 노드는 사람에게 묻는 것이라 그대로 둔다
+    // 지금 회차를 마지막으로 시작한 쪽이 서브에이전트면 보지 않는다 (서브에이전트의 명령은 세션이 붙은 작업을 바꾸지 않으므로 세션이 다른 작업에 있어도 서브에이전트는 이 노드를 하고 있을 수 있다).
+    // 세션이 시작해 두고 서브에이전트를 띄워 도운 노드는 세션의 것이다. 기다리는 노드와 막힌 노드는 사람에게 묻는 것이라 그대로 둔다
     const doer = list[list.length - 1]?.doers.at(-1);
+    if (doer?.agent) view.agent = doer.agent;
     const away = n.status === 'doing' && !view.closed && doer?.session && !doer.agent ? sessions[doer.session]?.work : undefined;
     if (away && away !== plan.work) view.moved = away;
     // 서브에이전트가 하는 노드도 그 세션의 상태로 본다. 뒤에서 도는 서브에이전트를 기다리는 세션은 터미널 연결이 일하는 중으로 알려 준다.
@@ -458,11 +474,11 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
 
   // 보관: 마지막 보관·꺼내기가 보관이고, 그 뒤로 작업에 일어난 일이 없다 (본 것과 문제 표시는 작업에 일어난 일이 아니다)
   const shelf = events.filter(e => SHELF.has(e.type)).at(-1);
-  const archived = shelf?.type === 'archive' && !events.some(e => e.at > shelf.at && !SHELF.has(e.type) && !NOTES.has(e.type));
+  const archived = shelf?.type === 'archive' && !events.some(e => e.at > shelf.at && !SHELF.has(e.type) && !NOTES.has(e.type) && !isLeft(e));
 
   const planEvents = events.filter((e): e is Event & { type: 'plan' } => e.type === 'plan');
   // 보관하고 꺼낸 것은 작업이 바뀐 때로 치지 않는다 (끝난 때와 오래된 작업 접기가 그대로다)
-  const real = events.filter(e => !SHELF.has(e.type));
+  const real = events.filter(e => !SHELF.has(e.type) && !isLeft(e));
   const lastAt = real.length ? real[real.length - 1].at : plan.updatedAt;
   return {
     work: plan.work,
@@ -487,7 +503,7 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     gone: planEvents.flatMap(e => (e.gone ?? []).filter(g => !byId.has(g.id)).map(g => ({ at: e.at, id: g.id, title: g.title, status: g.status, ...(e.why ? { why: e.why } : {}) }))),
     flags: flags.map(f => ({ at: f.at, node: f.node, text: f.text })),
     outside,
-    compacts: events.filter(e => e.type === 'session').map(e => ({ at: e.at, session: e.session })),
+    compacts: events.filter(e => e.type === 'session' && e.what === 'compact').map(e => ({ at: e.at, session: e.session })),
     sessions,
     lead: planEvents[0]?.session ?? null,
     helpers: {
@@ -602,6 +618,8 @@ const ORDER: Record<WorkState, number> = { waiting: 0, blocked: 1, doing: 2, sta
 const SHELF: ReadonlySet<string> = new Set(['archive', 'unarchive']);
 /** 사람이 남긴 표시: 작업에 일어난 일이 아니라서 보관한 작업을 목록으로 되돌리지 않는다 */
 const NOTES: ReadonlySet<string> = new Set(['viewed', 'flag']);
+/** 세션이 이 작업을 떠났다. 작업에 일어난 일이 아니다 (보관한 작업을 꺼내지 않고, 작업이 바뀐 때로 치지 않는다) */
+const isLeft = (e: Event) => e.type === 'session' && e.what === 'left';
 
 /** 이만큼 지나도록 바뀐 것이 없으면 "지난 작업"으로 접는다. 지우지는 않는다 */
 export const PAST_DAYS = 7;

@@ -113,12 +113,14 @@ export function touchSession(dir: string, key: string, patch: Partial<Session> =
 /**
  * 세션을 작업에 붙인다. 붙기 전에 이 세션이 읽어 둔 skill은 작업의 사건 기록에 옮겨 적는다(carried).
  * 그래야 "이 세션은 이미 그 skill을 읽은 상태"라는 걸 그 작업의 기록만 보고도 알 수 있다.
+ * 다른 작업에 붙어 있었으면 그 작업에 떠난 것을 적는다. 그 작업에 남겨 둔 노드를 이 세션이 그때부터 하지 않았다
  */
 export function attach(dir: string, key: string, work: string, env: NodeJS.ProcessEnv = process.env): Session {
   const session = touchSession(dir, key, {}, env);
   if (session.work === work) {
     return session;
   }
+  if (session.work && readPlan(dir, session.work)) appendEvent(dir, session.work, { type: 'session', what: 'left', to: work }, key);
   const known = new Set(
     readEvents(dir, work).filter(e => e.type === 'skill' && e.session === key).map(e => (e as { skill: string }).skill),
   );
