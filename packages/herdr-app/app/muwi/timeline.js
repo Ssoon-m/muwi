@@ -64,5 +64,7 @@ export function timelineLayout(timeline, now) {
     }),
     marks: marks.map((m) => ({ ...m, left: share(m.from - t0) })),
     ticks: [0, 0.25, 0.5, 0.75].map((f) => ({ at: t0 + span * f, left: share(span * f) })),
+    // 시간 축의 오른쪽 끝. open: 이어지는 구간이 있어 지금까지 늘어난다 (없으면 마지막 기록의 시각)
+    end: { at: t0 + span, open: segs.some((x) => !x.end) },
   };
 }

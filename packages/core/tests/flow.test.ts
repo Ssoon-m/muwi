@@ -103,6 +103,35 @@ test('타임라인: 열린 구간은 그 세션이 닫혔으면 닫힌 때에, �
   ]);
 });
 
+test('타임라인: 다른 작업으로 간 세션의 구간은 그 세션이 이 작업을 떠난 때에 끝낸다. 떠난 뒤에 --work로 정리한 기록까지 늘리지 않는다', () => {
+  const p = plan([['a', []], ['b', []], ['c', []]]);
+  const evs = events([
+    ['a', 'doing', { session: 's1' }], ['b', 'doing', { session: 's2' }],
+    { type: 'session', what: 'left', to: 'other', session: 's1' } as Event,
+    ['b', 'done', { session: 's2' }], ['c', 'done', { session: 's1', note: '정리' }],
+  ]);
+  const t = timelineOf(p, evs, { moved: new Set(['a']) });
+  assert.deepEqual(t.segments.filter(s => s.node === 'a').map(s => [s.end, s.cut]), [[at(2), 'moved']]);
+});
+
+test('타임라인: 끝낸 노드에 끝을 다시 적으면(결과·근거를 고침) 새 구간을 만들지 않고 앞 구간을 고친다', () => {
+  const p = plan([['a', []], ['b', []], ['c', []]]);
+  const t = timelineOf(p, events([
+    ['a', 'doing'], ['a', 'done', { note: '처음 결과' }], ['a', 'done', { note: '고친 결과' }], ['a', 'done', { why: '빠뜨린 근거' }],
+    ['b', 'doing'], ['b', 'waiting', { note: '물어봄' }], ['b', 'done', { note: '답대로' }], ['b', 'done', { note: '답대로 고침' }],
+    ['c', 'done', { note: '한꺼번에' }], ['c', 'done', { note: '한꺼번에 고침' }],
+  ]));
+  assert.deepEqual(t.segments.map(s => [s.node, s.kind, s.note, s.result, s.why, s.done]), [
+    ['a', 'doing', '고친 결과', undefined, '빠뜨린 근거', true],
+    ['b', 'doing', undefined, undefined, undefined, undefined],
+    ['b', 'waiting', '물어봄', '답대로 고침', undefined, undefined],
+    ['c', 'doing', '한꺼번에 고침', undefined, undefined, true],
+  ]);
+  // 다시 시작하면 새 구간이다
+  const again = timelineOf(p, events([['a', 'doing'], ['a', 'done', { note: '1' }], ['a', 'doing', { attempt: 2 }], ['a', 'done', { attempt: 2, note: '2' }]]));
+  assert.deepEqual(again.segments.map(s => [s.attempt, s.note]), [[1, '1'], [2, '2']]);
+});
+
 test('타임라인: buildView는 닫힌 세션과 다른 작업으로 간 세션의 열린 구간을 끝낸다', () => {
   const p = plan([['a', []], ['b', []]]);
   p.nodes[0].status = 'doing';
@@ -155,6 +184,15 @@ test('다시 한 회차: 다시 시작하기 바로 전의 노드 기록만 본�
   // 응답 대기에서 돌아와도 그 노드에서 돌아온 것이다
   const w = redosOf(p, events([['a', 'doing'], ['a', 'done'], ['b', 'doing'], ['b', 'waiting', { note: 'a를 다시 할까요?' }], ['a', 'doing', { attempt: 2 }]]));
   assert.deepEqual(w.get('a'), [{ attempt: 2, from: 'b', fromTitle: 'B', reason: 'a를 다시 할까요?' }]);
+});
+
+test('다시 한 회차: 이미 돌아온 까닭을 다음 회차에 다시 탓하지 않는다. 바로 전 기록이 이 노드의 것이면 앞 회차의 결과', () => {
+  const p = plan([['impl', []], ['review', ['impl']]]);
+  const r = redosOf(p, events([
+    ['impl', 'doing'], ['impl', 'done', { note: 'i1' }], ['review', 'doing'], ['review', 'blocked', { note: 'bug' }],
+    ['impl', 'doing', { attempt: 2 }], ['impl', 'done', { attempt: 2, note: 'i2' }], ['impl', 'doing', { attempt: 3 }],
+  ]));
+  assert.deepEqual(r.get('impl'), [{ attempt: 2, from: 'review', fromTitle: 'REVIEW', reason: 'bug' }, { attempt: 3, prev: 'i2' }]);
 });
 
 test('나중에 넣은 노드: 첫 계획 뒤에 생겨 지금도 계획에 있는 노드', () => {

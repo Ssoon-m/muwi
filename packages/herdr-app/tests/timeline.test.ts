@@ -52,6 +52,14 @@ test('한 줄 안에서 시간이 겹치는 막대는 층을 나눠 쌓는다. �
   assert.deepEqual([flat.bars.map((b: any) => b.row), flat.rows], [[0, 0, 0], 1]);
 });
 
+test('시간 축의 오른쪽 끝: 이어지는 구간이 있으면 지금까지(open), 없으면 마지막 기록의 시각', () => {
+  const lanes = [{ key: 's1', sub: false, name: '세션' }];
+  const going = timelineLayout({ segments: [seg('a', 1, 's1', 'doing', 0, 2), seg('a', 1, 's1', 'waiting', 2, null)], lanes, marks: [] }, Date.parse(at(9)));
+  assert.deepEqual(going.end, { at: Date.parse(at(9)), open: true });
+  const over = timelineLayout({ segments: [seg('a', 1, 's1', 'doing', 0, 3, { done: true }), seg('b', 1, 's1', 'doing', 3, 5, { cut: 'moved', end: at(5) })], lanes, marks: [] }, Date.parse(at(9)));
+  assert.deepEqual(over.end, { at: Date.parse(at(5)), open: false });
+});
+
 test('일어난 일이 없으면 null', () => {
   assert.equal(timelineLayout({ segments: [], lanes: [], marks: [] }, 0), null);
   assert.equal(timelineLayout(undefined, 0), null);

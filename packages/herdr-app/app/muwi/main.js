@@ -639,10 +639,14 @@ export default class Muwi extends View {
     return [`${w.counts.done}/${w.counts.total}`, time].filter(Boolean).join(" · ");
   }
 
-  /** 시간이 흐르는 노드가 있는가: 지금 보는 작업이나 목록의 작업에 (하던 세션이 닫힌 노드는 멈춰 있다) */
+  /**
+   * 시간이 흐르는 노드가 있는가: 지금 보는 작업이나 목록의 작업에 (하던 세션이 닫힌 노드는 멈춰 있다).
+   * 펼친 타임라인에 이어지는 구간(응답 대기·막힘도)이 있어도 그 막대가 초마다 늘어나야 한다
+   */
   ticking() {
     const going = (n) => n.status === "doing" && !n.closed && !n.moved;
-    return (this.data?.selected?.nodes ?? []).some(going) || (this.data?.works ?? []).some((w) => (w.active ?? []).some(going));
+    if ((this.data?.selected?.nodes ?? []).some(going) || (this.data?.works ?? []).some((w) => (w.active ?? []).some(going))) return true;
+    return [...this.timelineOpen].some((work) => (this.views.get(work)?.timeline?.segments ?? []).some((s) => s.end === null));
   }
 
   /**
@@ -735,11 +739,13 @@ export default class Muwi extends View {
    * 같은 터미널에 머무는 동안에는 사람이 고른 작업을 덮어쓰지 않는다
    */
   follow(links) {
-    if (this.pinned() || !this.data || checking()) return;
+    if (!this.data || checking()) return;
     const term = focused()?.terminal ?? null;
     if (!term) return; // 그래프 칸 같은 mod 칸에 키보드가 있다
-    // 보는 중을 정하는 터미널. 키보드가 그래프 칸으로 가도 보는 중이 남듯이 "같은 터미널"도 이 터미널로 정한다
+    // 보는 중을 정하는 터미널. 키보드가 그래프 칸으로 가도 보는 중이 남듯이 "같은 터미널"도 이 터미널로 정한다.
+    // 고정해 둬서 작업을 따라가지 않을 때도 "같은 터미널" 표시는 따라간다
     this.lastTerm = term;
+    if (this.pinned()) return;
     const work = links.get(term);
     const known = Boolean(work) && (this.data.works ?? []).some((w) => w.work === work);
     // 에이전트가 떴는지도 함께 본다. 새 탭은 셸로 시작해서 그 뒤에 claude가 뜨므로, 뜨는 순간 다시 따져야
@@ -2129,10 +2135,13 @@ export default class Muwi extends View {
           .tooltip(tip)
           .child(["◆", m.added.length ? `+${m.added.length}` : null, m.removed.length ? `−${m.removed.length}` : null].filter(Boolean).join(" "));
       })));
+    // 오른쪽 끝: 이어지는 구간이 있으면 지금, 없으면 마지막 기록의 시각
     const axis = h_flex().h(18).items_center().gap(8)
       .child(div().w(LABEL).flex_none().text_size(10).text_color(t.dim).child(dur(T.span)))
-      .child(div().relative().flex_1().min_w(0).h(18).children(T.ticks.map((k) =>
-        div().absolute().top(2).left(k.left).text_size(9.5).text_color(t.dim).child(clock(new Date(k.at).toISOString())))));
+      .child(div().relative().flex_1().min_w(0).h(18).children([
+        ...T.ticks.map((k) => div().absolute().top(2).left(k.left).text_size(9.5).text_color(t.dim).child(clock(new Date(k.at).toISOString()))),
+        div().absolute().top(2).right(0).text_size(9.5).text_color(t.dim).child(T.end.open ? "지금" : clock(new Date(T.end.at).toISOString())),
+      ]));
     // 펼친 타임라인의 높이를 막는다: 위아래 여백과 시간 축·계획 줄(56)을 뺀 만큼 일한 쪽 줄들을 보이고 나머지는 넘긴다
     const area = lane?.areaPx ? unzoom(lane.areaPx).height : null;
     const cap = Math.min(TIMELINE_MAX, area ? area * TIMELINE_SHARE : TIMELINE_MAX);
