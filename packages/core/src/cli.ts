@@ -869,7 +869,7 @@ const FLAGS: Record<string, string[]> = {
   viewed: ['work'],
   archive: ['work', 'done'],
   unarchive: ['work'],
-  delete: ['work', 'archived'],
+  delete: ['archived'],
   restore: [],
   show: ['work', 'json'],
   status: ['json', 'all'],
