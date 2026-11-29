@@ -402,6 +402,14 @@ test('다른 작업으로 간 세션이 남긴 작업: 멈춤이고 어디로 �
   assert.deepEqual([back.state, back.movedTo], ['doing', undefined]);
 });
 
+test('다른 작업으로 옮길 때, 이 세션의 서브에이전트가 하고 있는 노드는 정리하라고 하지 않는다', () => {
+  const { muwi } = bench();
+  muwi(['plan', '--work', 'a', JSON.stringify({ nodes: [{ id: 'x', title: 'X' }] })]);
+  muwi(['node', 'x', 'start', '--sub', '--work', 'a']);
+  const moved = muwi(['plan', '--work', 'b', PLAN]);
+  assert.doesNotMatch(moved.err, /끝나지 않은 노드가 남았어요/);
+});
+
 test('다른 작업의 세션이 서브에이전트로 노드 하나를 도왔을 뿐이면, 하던 세션이 닫힌 작업을 그 세션의 작업으로 간 것으로 보지 않는다', () => {
   const { muwi } = bench();
   muwi(['plan', '--work', 'a', PLAN], { session: 's1' });
