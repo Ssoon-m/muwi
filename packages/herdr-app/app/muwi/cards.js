@@ -50,10 +50,44 @@ export function earlyLine(n, byId) {
   return `앞 노드 ${names.join(", ")}${subjectOf(names[names.length - 1])} 끝나기 전에 시작했어요`;
 }
 
-/** 받침이 있으면 "이", 없으면 "가". 한글이 아니면 끝 글자를 읽는 소리로 (rr → 알 → 이, ci → 아이 → 가) */
-function subjectOf(word) {
-  const last = String(word).trim().slice(-1);
+/**
+ * 받침이 있으면 "이", 없으면 "가". 끝의 닫는 괄호·따옴표·마침표·공백은 떼고 본다 (e2e 확인 (rr) → rr).
+ * 한글이 아니면 끝 글자를 읽는 소리로 (rr → 알 → 이, ci → 아이 → 가). 읽을 글자가 없으면 "이(가)"
+ */
+export function subjectOf(word) {
+  const last = String(word).replace(/[\s)\]}>"'`.,!?·…」』〉》）]+$/u, "").slice(-1);
+  if (!last) return "이(가)";
   const code = last.charCodeAt(0);
   if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 ? "이" : "가";
+  if (!/[a-z0-9]/i.test(last)) return "이(가)";
   return /[lmnr013678]/i.test(last) ? "이" : "가";
+}
+
+// 카드 제목 줄의 칩. 칩은 줄지 않고 제목만 줄어서, 칩이 여럿이면 제목이 보이지 않을 수 있다.
+// 그래서 제목이 적어도 TITLE_MIN만큼 보이게 남기고, 칩은 중요한 순서로 들어가는 만큼 두고, 들어가지 않는 칩은 "+N" 하나로 합친다.
+// 합친 칩이 무엇인지는 "+N"에 마우스를 올리면 나온다. 폭은 확대 전 단위다 (카드와 칩이 같은 배율로 커진다)
+
+/** 제목 줄에서 제목이 적어도 차지할 폭 (제목 글자 12.5px로 다섯 글자 남짓) */
+export const TITLE_MIN = 64;
+/** 제목 줄 안의 간격 */
+const CHIP_GAP = 5;
+
+/** 칩 하나의 대강의 폭: 글자 9.5px에서 한글은 글자 크기만큼, 빈칸은 0.28배, 그 밖은 0.6배. 좌우 여백 9와 테두리 2를 더한다 */
+export function chipWidth(text) {
+  let w = 0;
+  for (const ch of String(text)) w += /[\u3131-\ud7a3]/.test(ch) ? 9.5 : ch === " " ? 2.7 : 5.7;
+  return Math.ceil(w + 11);
+}
+
+/**
+ * 제목 줄에 놓을 칩. chips는 중요한 순서이고 {text, …} 모양이다. row: 제목 줄의 폭 (상태 아이콘과 여백을 뺀 것).
+ * 모두 들어가면 그대로, 아니면 앞에서부터 들어가는 만큼 두고 나머지를 {text: "+N", more: true, hidden} 하나로 합친다
+ */
+export function fitChips(chips, row) {
+  const room = row - TITLE_MIN;
+  const widths = chips.map((c) => chipWidth(c.text) + CHIP_GAP);
+  if (widths.reduce((a, b) => a + b, 0) <= room) return chips;
+  let used = 0, n = 0;
+  while (n < chips.length && used + widths[n] + chipWidth(`+${chips.length - n - 1}`) + CHIP_GAP <= room) used += widths[n++];
+  return [...chips.slice(0, n), { text: `+${chips.length - n}`, more: true, hidden: chips.slice(n).map((c) => c.text) }];
 }

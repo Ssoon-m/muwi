@@ -134,10 +134,10 @@ function printPlan(plan: Plan) {
   const flat = flatNodes(plan);
   if (flat.length) {
     out(`⚠ 노드 사이에 선이 없어요: ${flat.join(', ')}. 그래프에 따로 떨어진 카드로 보여요.`);
-    out('  하는 순서가 있으면 계획을 다시 내서 뒤 노드의 after에 앞 노드를 적어요 (muwi plan --why "…"). 나란히 해도 되는 일이면 그대로 둬요.');
+    out('  하는 순서가 있으면 뒤 노드의 after에 앞 노드를 적어요 (노드마다 muwi move <id> --after <앞 노드> --why "…", 또는 계획을 다시 내서 muwi plan --why "…"). 나란히 해도 되는 일이면 그대로 둬요.');
   } else if (alone.length) {
     out(`⚠ 다른 노드와 이어지지 않은 노드가 있어요: ${alone.join(', ')}. 그래프에 선 없이 따로 떨어져 보여요.`);
-    out('  순서가 있으면 계획을 다시 내서 그 노드의 after에 앞 노드를 적어요 (muwi plan --why "…"). 일부러 따로 둔 것이면 그대로 둬요.');
+    out('  순서가 있으면 그 노드의 after에 앞 노드를 적어요 (muwi move <id> --after <앞 노드> --why "…"). 일부러 따로 둔 것이면 그대로 둬요.');
   }
 }
 
@@ -412,12 +412,14 @@ function cmdMove(a: Args, dir: string) {
     if (missing.length) throw new Fail(`--after의 ${missing.join(', ')}는 없는 노드예요. 있는 노드: ${have.join(', ')}`);
     const { plan: input, problems } = parsePlan(moveNode(old, id, after));
     if (!input) throw new Fail(`노드를 옮기지 못했어요:\n${problems.map(p => `  - ${p}`).join('\n')}`, 2);
-    // 옮겨서 선 없이 떨어지는 노드가 생기면 받지 않는다 (옮긴 노드가 그 노드의 하나뿐인 다음 노드였다)
-    const before = new Set(loneNodes(old));
+    // 옮겨서 선 없이 떨어지는 노드가 생기면 받지 않는다 (옮긴 노드가 그 노드의 하나뿐인 다음 노드였다).
+    // 원래 떨어져 있던 노드는 세지 않는다. 선이 하나도 없던 계획의 노드도 원래 떨어져 있던 것이다 (loneNodes는 선 없는 계획에서 비어 있다)
+    const before = new Set([...loneNodes(old), ...flatNodes(old)]);
     const lone = loneNodes(input).filter(x => !before.has(x));
     if (lone.length) {
+      const names = lone.join(', ');
       throw new Fail(
-        `옮기면 ${lone.join(', ')}가 어느 노드와도 이어지지 않아요 (그래프에 선 없이 떨어진 카드가 돼요). ${id}가 ${lone.join(', ')}의 하나뿐인 다음 노드예요. ${lone.join(', ')} 뒤에 오는 노드가 있으면 --after에 함께 적어요.`,
+        `옮기면 ${names}가 어느 노드와도 이어지지 않아요 (그래프에 선 없이 떨어진 카드가 돼요). ${id}가 ${names}의 하나뿐인 다음 노드예요. ${names}를 ${id} 앞에 두려면 --after ${[...after, ...lone].join(',')}처럼 함께 적어요.`,
         2,
       );
     }

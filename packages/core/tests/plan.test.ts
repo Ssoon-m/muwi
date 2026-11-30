@@ -103,3 +103,35 @@ test('노드 옮기기: 목록의 자리를 흐름대로 맞추고, 순환은 pa
   // 뒤 노드 뒤로 옮기면 선이 돌고 돈다
   assert.match(parsePlan(moveNode(old, 'c', ['d'])).problems[0], /돌고 돌아요/);
 });
+
+test('노드 옮기기: 뒤 노드가 서로 앞뒤면 앞의 것에만 선을 더한다 (목록이 흐름과 다르게 적혀 있어도 같다)', () => {
+  const nodes: Plan['nodes'] = [
+    { id: 'x', title: 'X', after: [], status: 'done' },
+    { id: 'b', title: 'B', after: [], status: 'done' },
+    { id: 'c', title: 'C', after: ['b'], status: 'todo' },
+    { id: 'd', title: 'D', after: ['c'], status: 'todo' },
+    { id: 'e', title: 'E', after: ['c', 'd'], status: 'todo' },
+  ];
+  const shapeOf = (p: ReturnType<typeof moveNode>) => Object.fromEntries(p.nodes.map(n => [n.id, n.after.join(',')]));
+  // c를 x 뒤로 옮기면 c에서 빠진 b는 d에만 더한다. e는 d를 거쳐 b 뒤에 있다
+  const flow = moveNode(plan(nodes), 'c', ['x']);
+  assert.deepEqual(shapeOf(flow), { x: '', b: '', c: 'x', d: 'b,c', e: 'c,d' });
+  // e를 d보다 먼저 적은 목록도 같은 선이 되고, 목록 순서는 그대로다
+  const shuffled = [nodes[0], nodes[1], nodes[2], nodes[4], nodes[3]];
+  const moved = moveNode(plan(shuffled), 'c', ['x']);
+  assert.deepEqual(shapeOf(moved), shapeOf(flow));
+  assert.deepEqual(moved.nodes.map(n => n.id), ['x', 'b', 'c', 'e', 'd']);
+});
+
+test('노드 옮기기: 앞 노드가 그대로면 계획을 그대로 돌려주고, 흐름과 다르게 적힌 목록의 순서는 바꾸지 않는다', () => {
+  const nodes: Plan['nodes'] = [
+    { id: 'b', title: 'B', after: ['a'], status: 'todo' },
+    { id: 'a', title: 'A', after: [], status: 'done' },
+    { id: 'c', title: 'C', after: ['b'], status: 'todo' },
+    { id: 'z', title: 'Z', after: ['a'], status: 'todo' },
+  ];
+  assert.deepEqual(moveNode(plan(nodes), 'b', ['a']).nodes.map(n => n.id), ['b', 'a', 'c', 'z']);
+  // 실제로 옮겨도 흐름과 다르게 적힌 목록은 순서를 그대로 둔다 (옮긴 노드와 상관없는 순서까지 바꾸지 않는다)
+  const moved = moveNode(plan(nodes), 'c', ['z']);
+  assert.deepEqual(moved.nodes.map(n => `${n.id}←${n.after.join(',')}`), ['b←a', 'a←', 'c←z', 'z←a']);
+});

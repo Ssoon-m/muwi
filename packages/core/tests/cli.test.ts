@@ -725,6 +725,63 @@ test('muwi move: 순환, 자기 자신, 없는 노드, 떨어진 노드가 생�
   assert.equal(readEvents(dir, 'two').filter(e => e.type === 'plan').length, 1);
 });
 
+test('muwi move: 선 없는 계획에서도 옮겨 잇고, 끝난 노드도 상태 그대로 옮긴다. 떨어지는 노드는 알려 준 대로 --after에 함께 적으면 받는다', () => {
+  const { dir, muwi } = bench();
+  // 선 없이 적은 계획 (muwi가 "하는 순서가 있으면 after를 적어요"라고 알리는 계획)
+  const FLAT = JSON.stringify({ nodes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'c', title: 'C' }] });
+  const flat = muwi(['plan', '--work', 'f', FLAT]);
+  assert.match(flat.out, /노드 사이에 선이 없어요: a, b, c/);
+  assert.match(flat.out, /muwi move <id> --after <앞 노드> --why/);
+  const moved = muwi(['move', 'b', '--after', 'a', '--why', '읽고 나서 구현', '--work', 'f']);
+  assert.equal(moved.code, 0, moved.err);
+  assert.deepEqual(readPlan(dir, 'f')!.nodes.map(n => `${n.id}←${n.after.join(',')}`), ['a←', 'b←a', 'c←']);
+  // 원래 떨어져 있던 c는 그대로 떨어져 있다고 알리고, 적는 방법으로 muwi move를 든다
+  assert.match(moved.out, /다른 노드와 이어지지 않은 노드가 있어요: c/);
+  assert.match(moved.out, /muwi move <id> --after <앞 노드> --why/);
+  assert.match(muwi(['move', 'c', '--after', 'b', '--why', '마지막에 확인', '--work', 'f']).out, /노드를 옮겼어요: c ← b/);
+
+  // 끝난 노드도 옮길 수 있고 상태·결과·회차는 그대로다
+  muwi(['plan', '--work', 'w', PLAN]);
+  muwi(['node', 'read', 'start']);
+  muwi(['node', 'read', 'done', '읽음']);
+  muwi(['node', 'impl', 'start']);
+  muwi(['node', 'impl', 'done', '구현함']);
+  assert.equal(muwi(['move', 'check', '--after', 'read', '--why', '화면 확인은 구현과 따로']).code, 0);
+  const impl = readPlan(dir, 'w')!.nodes.find(n => n.id === 'impl')!;
+  assert.deepEqual([impl.status, impl.note, impl.attempt, impl.after], ['done', '구현함', 1, ['read']]);
+  // 거절 문구가 알려 준 대로 떨어질 노드를 --after에 함께 적으면 받는다
+  const TWO = JSON.stringify({ nodes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B', after: ['a'] }, { id: 'c', title: 'C' }, { id: 'd', title: 'D', after: ['c'] }] });
+  muwi(['plan', '--work', 'two', TWO]);
+  const lone = muwi(['move', 'b', '--after', 'd', '--why', 'x', '--work', 'two']);
+  assert.match(lone.err, /a를 b 앞에 두려면 --after d,a처럼 함께 적어요/);
+  assert.equal(muwi(['move', 'b', '--after', 'd,a', '--why', 'x', '--work', 'two']).code, 0);
+  assert.deepEqual(readPlan(dir, 'two')!.nodes.find(n => n.id === 'b')!.after, ['d', 'a']);
+});
+
+test('muwi move: 앞 노드가 그대로면 흐름과 다르게 적힌 목록도 건드리지 않고 아무것도 적지 않는다. 뒤 노드가 서로 앞뒤면 군더더기 선을 더하지 않는다', () => {
+  const { dir, muwi } = bench();
+  const ODD = JSON.stringify({ nodes: [{ id: 'b', title: 'B', after: ['a'] }, { id: 'a', title: 'A' }, { id: 'c', title: 'C', after: ['b'] }] });
+  muwi(['plan', '--work', 'w', ODD]);
+  const count = readEvents(dir, 'w').length;
+  const same = muwi(['move', 'b', '--after', 'a']);
+  assert.equal(same.code, 0, same.err);
+  assert.match(same.out, /바뀐 것이 없어요: b의 앞 노드는 이미 a예요/);
+  assert.doesNotMatch(same.out, /옮겼어요/);
+  assert.deepEqual(readPlan(dir, 'w')!.nodes.map(n => n.id), ['b', 'a', 'c']);
+  assert.equal(readEvents(dir, 'w').length, count);
+  // 다이아몬드: c를 x 뒤로 옮기면 c에서 빠진 b는 d에만 더한다 (e는 d를 거쳐 b 뒤에 있다)
+  const DIAMOND = JSON.stringify({ nodes: [
+    { id: 'x', title: 'X' }, { id: 'b', title: 'B', after: ['x'] }, { id: 'c', title: 'C', after: ['b'] },
+    { id: 'e', title: 'E', after: ['c', 'd'] }, { id: 'd', title: 'D', after: ['c'] },
+  ] });
+  muwi(['plan', '--work', 'dia', DIAMOND]);
+  assert.equal(muwi(['move', 'c', '--after', 'x', '--why', 'b와 나란히', '--work', 'dia']).code, 0);
+  const after = Object.fromEntries(readPlan(dir, 'dia')!.nodes.map(n => [n.id, n.after.join(',')]));
+  assert.deepEqual(after, { x: '', b: 'x', c: 'x', e: 'c,d', d: 'b,c' });
+  const ev = readEvents(dir, 'dia').filter(e => e.type === 'plan').at(-1) as any;
+  assert.deepEqual(ev.changed, ['c', 'd']);
+});
+
 test('서브에이전트가 스스로 밝힌다 (--sub): 그 노드는 서브에이전트가 한 것으로 적히고, --work를 붙여도 부모 세션이 붙은 작업은 그대로다', () => {
   const { dir, muwi } = bench();
   // 부모 세션이 작업 둘을 적었다. 지금 붙어 있는 것은 나중에 적은 b다

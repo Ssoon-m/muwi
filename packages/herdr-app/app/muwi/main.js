@@ -9,7 +9,7 @@
 // 키보드가 있는 터미널이 바뀌면 그 터미널의 세션이 하는 작업이 보는 중이 된다 (나오는 작업은 그대로, 자리 순서만 바뀐다).
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { earlyChip, earlyLine, redoChip, redoLine, skippedEdge } from "./cards.js";
+import { earlyChip, earlyLine, fitChips, redoChip, redoLine, skippedEdge } from "./cards.js";
 import { LANE, justShelved, laneTargets, layoutLanes, togglePin } from "./lanes.js";
 import { claimSeen, seenWorks, talksOf } from "./seen.js";
 import { STEP, timelineLayout } from "./timeline.js";
@@ -2230,6 +2230,20 @@ export default class Muwi extends View {
       const again = redoChip(n);
       const third = redoLine(n);
       const early = earlyChip(n);
+      const made = madeBy(n);
+      // 제목 줄의 칩 (중요한 순서). 제목이 보일 만큼 남기고 들어가지 않는 칩은 "+N" 하나로 합친다 (cards.js의 fitChips).
+      // 제목 줄의 폭: 카드 폭에서 좌우 여백(22), 상태 아이콘(17), 아이콘 옆 간격(9)을 뺀 것
+      const chips = fitChips([
+        // 다시 한 노드는 눈에 띄게: 여기서 뭔가 걸렸다는 신호다 ("두 번 함", "다시 하는 중")
+        again && { text: again, tone: t.accent, faint: false },
+        // 앞 노드가 끝나기 전에 시작한 노드 (들어오는 점선과 함께 본다. 왜 그런지는 기록 칸에)
+        early && { text: early, tone: t.accent, faint: false },
+        tag && { text: tag.text, tone: t.muted, faint: tag.planned },
+        // 여러 도구가 같이 한 작업이면 이 노드를 어느 도구가 했는지 (리뷰는 Codex, 구현은 Claude처럼)
+        made && { text: made, tone: t.accent, faint: true },
+        // 첫 계획 뒤에 넣은 노드
+        n.added && { text: "추가됨", tone: t.accent, faint: true },
+      ].filter(Boolean), p.w - 48);
       const chip = (text, tone, faint) => div().flex_none().px(4.5 * z).rounded(4 * z).border(1).border_color(tint(tone, faint ? 0.3 : 0.6))
         .text_size(9.5 * z).text_color(faint ? tint(tone, 0.7) : tone).child(text);
       cards.push(h_flex().id(`node-${n.id}`).absolute().left(x).top(y).w(w).h(h).px(11 * z).gap(9 * z).items_center().rounded(8 * z)
@@ -2253,15 +2267,8 @@ export default class Muwi extends View {
           .child(h_flex().gap(5 * z).items_center()
             .child(div().flex_1().min_w(0).truncate().text_size(12.5 * z).text_color(n.status === "todo" ? t.muted : t.foreground)
               .when(active, (el) => el.font_semibold()).child(n.title))
-            // 다시 한 노드는 눈에 띄게: 여기서 뭔가 걸렸다는 신호다 ("두 번 함", "다시 하는 중")
-            .when(Boolean(again), (el) => el.child(chip(again, t.accent, false)))
-            // 앞 노드가 끝나기 전에 시작한 노드 (들어오는 점선과 함께 본다. 왜 그런지는 기록 칸에)
-            .when(Boolean(early), (el) => el.child(chip(early, t.accent, false)))
-            // 첫 계획 뒤에 넣은 노드
-            .when(Boolean(n.added), (el) => el.child(chip("추가됨", t.accent, true)))
-            .when(Boolean(tag), (el) => el.child(chip(tag.text, t.muted, tag.planned)))
-            // 여러 도구가 같이 한 작업이면 이 노드를 어느 도구가 했는지 (리뷰는 Codex, 구현은 Claude처럼)
-            .when(Boolean(madeBy(n)), (el) => el.child(chip(madeBy(n), t.accent, true))))
+            // 합친 칩("+N")은 마우스를 올리면 무엇을 합쳤는지 보여 준다
+            .children(chips.map((x) => (x.more ? chip(x.text, t.muted, true).id(`chips-${n.id}`).tooltip(x.hidden.join(" · ")) : chip(x.text, x.tone, x.faint)))))
           .child(h_flex().gap(6 * z).items_center().text_size(10.5 * z)
             .child(div().flex_1().min_w(0).truncate().text_color(active ? color : t.dim).child(meta || " "))
             .when(n.flags.length > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child("⚑")))
