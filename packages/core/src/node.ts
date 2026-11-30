@@ -67,6 +67,8 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     const agent = hooked ?? (declared ? previous ?? `sub-${crypto.randomBytes(4).toString('hex')}` : undefined);
     const same = before === status && (node.note ?? undefined) === (status === 'doing' ? undefined : note);
     node.status = status;
+    // 백그라운드 기다림은 그 노드의 다음 기록에서 풀린다 (이어 하든, 끝내든, 묻든)
+    delete node.bg;
     if (status === 'doing' || status === 'todo') delete node.note;
     else if (note) node.note = note;
     else delete node.note;
@@ -102,4 +104,24 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     touchSession(dir, key, { starting, ...(agents ? { agents } : {}) }, env);
   }
   return plan;
+}
+
+/**
+ * 하는 중인 노드에 "백그라운드에서 도는 일을 기다림"을 적는다 (muwi node <id> bg "<기다리는 것>").
+ * 세션이 백그라운드 작업(e2e, 빌드)을 띄워 두고 말을 마쳐도 그 노드는 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다.
+ * 그 노드에 다음 기록(start, done, wait, block, pause)이 오면 풀린다 (markNode). 노드가 없으면 'missing', 하는 중이 아니면 'idle'
+ */
+export function markBg(dir: string, work: string, id: string, note: string, key: string | null): Plan | 'missing' | 'idle' {
+  return withLock(workDir(dir, work), () => {
+    const plan = readPlan(dir, work);
+    const node = plan?.nodes.find(n => n.id === id);
+    if (!plan || !node) return 'missing';
+    if (node.status !== 'doing') return 'idle';
+    const at = nowIso();
+    node.bg = { note, at };
+    plan.updatedAt = at;
+    writePlan(dir, plan);
+    appendEvent(dir, work, { type: 'bg', node: id, note, ...(node.attempt ? { attempt: node.attempt } : {}) }, key, at);
+    return plan;
+  });
 }

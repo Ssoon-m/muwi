@@ -130,7 +130,8 @@ export function carryStatus(old: PlanNode[], next: NodeInput[]): PlanNode[] {
   return next.map(n => {
     const b = before.get(n.id);
     const status: NodeStatus = b?.status ?? 'todo';
-    return { ...shape(n), status, ...(b?.note ? { note: b.note } : {}), ...(b?.attempt ? { attempt: b.attempt } : {}), ...(b?.by ? { by: b.by } : {}) };
+    // 백그라운드 기다림도 잇는다. 그 노드의 다음 기록에서만 풀린다 (계획을 고쳐도 그 노드에 일어난 일이 아니다)
+    return { ...shape(n), status, ...(b?.note ? { note: b.note } : {}), ...(b?.attempt ? { attempt: b.attempt } : {}), ...(b?.by ? { by: b.by } : {}), ...(b?.bg && status === 'doing' ? { bg: b.bg } : {}) };
   });
 }
 
