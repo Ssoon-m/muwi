@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addNode, carryStatus, diffPlan, parsePlan, removeNode } from '../src/plan.ts';
+import { addNode, carryStatus, diffPlan, moveNode, parsePlan, removeNode } from '../src/plan.ts';
 import type { Plan } from '../src/store.ts';
 
 const plan = (nodes: Plan['nodes']): Plan => ({ work: 'w', createdAt: '', updatedAt: '', nodes });
@@ -67,4 +67,39 @@ test('노드 빼기: 다음 노드는 빠진 노드의 앞 노드로 잇는다',
   ]);
   const next = removeNode(old, 'check');
   assert.deepEqual(next.nodes, [{ id: 'impl', title: '구현', after: [] }, { id: 'pr', title: 'PR', after: ['impl'] }]);
+});
+
+test('노드 옮기기: 앞 노드를 바꾸고, 빠지는 앞 노드는 바로 뒤 노드들에 더해 순서를 지킨다', () => {
+  const old = plan([
+    { id: 'ci', title: 'CI', after: [], status: 'done' },
+    { id: 'rr', title: 'RR', after: ['ci'], status: 'doing' },
+    { id: 'tsr', title: 'TSR', after: ['rr'], status: 'doing', attempt: 2 },
+    { id: 'verify', title: '리뷰', after: ['tsr'], status: 'doing' },
+  ]);
+  // ci → rr → tsr → verify에서 tsr을 ci 뒤로: ci → rr, tsr (나란히) → verify
+  const next = moveNode(old, 'tsr', ['ci']);
+  assert.deepEqual(next.nodes.map(n => `${n.id}←${n.after.join(',')}`), ['ci←', 'rr←ci', 'tsr←ci', 'verify←rr,tsr']);
+  assert.deepEqual(parsePlan(next).problems, []);
+  // 상태·회차는 그대로 잇는다
+  assert.deepEqual(carryStatus(old.nodes, next.nodes).map(n => `${n.id}:${n.status}:${n.attempt ?? ''}`), ['ci:done:', 'rr:doing:', 'tsr:doing:2', 'verify:doing:']);
+  // 뒤 노드가 바뀐 계획에서 이미 다른 길로 빠진 앞 노드 뒤에 있으면 더하지 않는다: tsr을 rr 뒤의 lint 뒤로 옮기면 verify는 tsr을 거쳐 rr 뒤에 있다
+  const lint = plan([...old.nodes, { id: 'lint', title: 'lint', after: ['rr'], status: 'todo' }]);
+  assert.deepEqual(moveNode(lint, 'tsr', ['lint']).nodes.find(n => n.id === 'verify')!.after, ['tsr']);
+  // 빠지는 앞 노드가 없으면(앞 노드를 더하기만) 뒤 노드는 그대로다
+  assert.deepEqual(moveNode(old, 'verify', ['tsr', 'rr']).nodes.find(n => n.id === 'verify')!.after, ['tsr', 'rr']);
+});
+
+test('노드 옮기기: 목록의 자리를 흐름대로 맞추고, 순환은 parsePlan이 막는다', () => {
+  const old = plan([
+    { id: 'a', title: 'A', after: [], status: 'done' },
+    { id: 'b', title: 'B', after: ['a'], status: 'todo' },
+    { id: 'c', title: 'C', after: ['a'], status: 'todo' },
+    { id: 'd', title: 'D', after: ['c'], status: 'todo' },
+  ]);
+  // b를 d 뒤로 옮기면 목록에서도 d 뒤에 온다 (앞 노드가 늘 먼저)
+  assert.deepEqual(moveNode(old, 'b', ['d']).nodes.map(n => n.id), ['a', 'c', 'd', 'b']);
+  // 이미 흐름대로면 목록은 그대로다
+  assert.deepEqual(moveNode(old, 'd', ['a']).nodes.map(n => n.id), ['a', 'b', 'c', 'd']);
+  // 뒤 노드 뒤로 옮기면 선이 돌고 돈다
+  assert.match(parsePlan(moveNode(old, 'c', ['d'])).problems[0], /돌고 돌아요/);
 });

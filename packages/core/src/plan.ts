@@ -153,6 +153,57 @@ export function addNode(plan: Plan, node: NodeInput, before?: string): PlanInput
   return { title: plan.title, nodes };
 }
 
+/**
+ * 이미 있는 노드의 앞 노드를 바꾼다 (muwi move). 노드의 상태·회차는 carryStatus가 그대로 잇는다.
+ * 옮긴 노드에서 빠지는 앞 노드 p가 있으면, 옮긴 노드의 바로 뒤 노드들에 p를 앞 노드로 더해 p 다음에 오던 순서를 지킨다.
+ * 그 뒤 노드가 바뀐 계획에서 이미 다른 길로 p 뒤에 있으면 더하지 않는다.
+ *   예: ci → rr → tsr → verify에서 tsr을 ci 뒤로 옮기면 ci → rr, tsr (나란히) → verify (verify의 after = [tsr, rr])
+ * 목록의 자리는 흐름을 따라 잡는다 (앞 노드가 늘 먼저 나온다). 이미 흐름대로면 그대로 둔다.
+ * 순환, 없는 노드, 자기 자신은 여기서 막지 않는다 (parsePlan이 막는다)
+ */
+export function moveNode(plan: Plan, id: string, after: string[]): PlanInput {
+  const nodes = plan.nodes.map(shape);
+  const target = nodes.find(n => n.id === id);
+  if (!target) return { title: plan.title, nodes };
+  const next = [...new Set(after)];
+  const dropped = target.after.filter(p => !next.includes(p));
+  target.after = next;
+  const parents = new Map(nodes.map(n => [n.id, n.after]));
+  /** x에서 앞 노드 쪽으로 올라가 top에 닿는가 (바뀐 계획에서) */
+  const reaches = (x: string, top: string) => {
+    const seen = new Set<string>();
+    const stack = [...(parents.get(x) ?? [])];
+    while (stack.length) {
+      const y = stack.pop()!;
+      if (y === top) return true;
+      if (seen.has(y)) continue;
+      seen.add(y);
+      stack.push(...(parents.get(y) ?? []));
+    }
+    return false;
+  };
+  for (const s of nodes.filter(n => n.after.includes(id))) {
+    // 더하는 앞 노드는 옮긴 노드 바로 앞에 둔다 (← rr, tsr: 흐름에서 먼저 오던 것이 먼저)
+    const keep = dropped.filter(p => !reaches(s.id, p));
+    if (keep.length) s.after.splice(s.after.indexOf(id), 0, ...keep);
+  }
+  return { title: plan.title, nodes: flowOrder(nodes) };
+}
+
+/** 앞 노드가 늘 먼저 나오게 줄을 세운다. 그럴 수 있는 노드 중 원래 목록에서 앞에 있던 것을 먼저 둔다 (이미 흐름대로면 그대로). 순환이 있으면 그대로 둔다 */
+function flowOrder(nodes: NodeInput[]): NodeInput[] {
+  const ids = new Set(nodes.map(n => n.id));
+  const placed = new Set<string>();
+  const out: NodeInput[] = [];
+  while (out.length < nodes.length) {
+    const ready = nodes.find(n => !placed.has(n.id) && n.after.every(a => placed.has(a) || !ids.has(a)));
+    if (!ready) return nodes;
+    placed.add(ready.id);
+    out.push(ready);
+  }
+  return out;
+}
+
 /** 노드 하나를 뺀다. 그 노드 다음에 오던 노드는 빠진 노드의 앞 노드로 잇는다 */
 export function removeNode(plan: Plan, id: string): PlanInput {
   const gone = plan.nodes.find(n => n.id === id);

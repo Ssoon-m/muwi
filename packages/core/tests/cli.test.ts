@@ -652,6 +652,79 @@ test('그래프 흐름: 하던 노드 앞에 먼저 할 노드가 끼어들면 �
   assert.match(muwi(['node', 'check', 'pause']).out, /check 잠시 멈춤/);
 });
 
+test('muwi move: 이미 있는 노드의 앞 노드를 바꾼다. 끊기는 순서는 뒤 노드에 이어 지키고, 상태·회차는 그대로, 계획이 바뀐 기록을 남긴다', () => {
+  const { dir, muwi } = bench();
+  const SERIAL = JSON.stringify({ nodes: [
+    { id: 'ci', title: 'CI' }, { id: 'rr', title: 'RR', after: ['ci'] }, { id: 'tsr', title: 'TSR', after: ['rr'] }, { id: 'verify', title: '리뷰', after: ['tsr'] },
+  ] });
+  muwi(['plan', '--work', 'w', SERIAL]);
+  muwi(['node', 'ci', 'start']);
+  muwi(['node', 'ci', 'done', '통과']);
+  muwi(['node', 'rr', 'start']);
+  // rr이 끝나기 전에 tsr과 리뷰를 시작했다 (앞당김)
+  muwi(['node', 'tsr', 'start']);
+  muwi(['node', 'verify', 'start', '--sub']);
+  const statuses = () => JSON.parse(fs.readFileSync(path.join(dir, 'w', 'plan.json'), 'utf8')).nodes.map((n: any) => `${n.id}:${n.status}:${n.attempt ?? 0}`);
+  const was = statuses();
+  // 이유 없이는 바꾸지 않는다
+  assert.match(muwi(['move', 'tsr', '--after', 'ci']).err, /--why/);
+  const moved = muwi(['move', 'tsr', '--after', 'ci', '--why', 'rr e2e를 뒤에서 돌리는 동안 tsr을 함께 함']);
+  assert.equal(moved.code, 0, moved.err);
+  assert.match(moved.out, /노드를 옮겼어요: tsr ← ci \(w\)/);
+  assert.match(moved.out, /tsr +TSR {2}← ci/);
+  assert.match(moved.out, /verify +리뷰 {2}← rr, tsr/);
+  // 출력은 적힌 것만 말한다: 멈춤이나 순서 안내가 없다
+  assert.doesNotMatch(moved.out, /잠시 멈춤|앞당|먼저 끝내|⏸/);
+  // 노드의 상태·회차는 그대로다. 앞 노드(rr)가 끝나지 않은 verify도 잠시 멈춤으로 적지 않는다 (실제로 하고 있다)
+  assert.deepEqual(statuses(), was);
+  const plan = readPlan(dir, 'w')!;
+  assert.deepEqual(plan.nodes.map(n => `${n.id}←${n.after.join(',')}`), ['ci←', 'rr←ci', 'tsr←ci', 'verify←rr,tsr']);
+  // 계획이 바뀐 사건: 이유와 바꾼 노드, 바꾼 노드의 전과 뒤
+  const ev = readEvents(dir, 'w').filter(e => e.type === 'plan').at(-1) as any;
+  assert.deepEqual([ev.by, ev.why, ev.added, ev.removed, ev.changed], ['ai', 'rr e2e를 뒤에서 돌리는 동안 tsr을 함께 함', [], [], ['tsr', 'verify']]);
+  assert.deepEqual(ev.edits, [
+    { id: 'tsr', before: { after: ['rr'] }, after: { after: ['ci'] } },
+    { id: 'verify', before: { after: ['tsr'] }, after: { after: ['rr', 'tsr'] } },
+  ]);
+  // muwi show의 계획이 바뀐 기록과 타임라인의 계획 줄에 나온다
+  assert.match(muwi(['show', 'w']).out, /~tsr\(앞 rr → ci\) ~verify\(앞 tsr → rr,tsr\) {2}이유: rr e2e를 뒤에서 돌리는 동안 tsr을 함께 함/);
+  const view = JSON.parse(muwi(['show', 'w', '--json']).out);
+  assert.deepEqual(view.timeline.marks.map((m: any) => m.changed), [['tsr', 'verify']]);
+  // tsr은 이제 끝난 ci 뒤라 앞당긴 것이 아니다. 리뷰는 아직 끝나지 않은 rr 뒤라 앞당긴 것이다
+  assert.deepEqual(view.nodes.filter((n: any) => n.early).map((n: any) => n.id), ['verify']);
+  // 사람이 바꾸라고 했으면 --human
+  muwi(['move', 'verify', '--after', 'tsr', '--why', '리뷰는 tsr만 보면 된다고 함', '--human']);
+  assert.equal((readEvents(dir, 'w').filter(e => e.type === 'plan').at(-1) as any).by, 'human');
+  // 같은 자리로 옮기면 바뀐 것이 없다 (사건을 남기지 않는다)
+  const count = readEvents(dir, 'w').length;
+  assert.match(muwi(['move', 'tsr', '--after', 'ci', '--why', '다시']).out, /바뀐 것이 없어요/);
+  assert.equal(readEvents(dir, 'w').length, count);
+});
+
+test('muwi move: 순환, 자기 자신, 없는 노드, 떨어진 노드가 생기는 자리는 받지 않고 계획을 그대로 둔다', () => {
+  const { dir, muwi } = bench();
+  muwi(['plan', '--work', 'w', PLAN]);
+  const before = fs.readFileSync(path.join(dir, 'w', 'plan.json'), 'utf8');
+  const loop = muwi(['move', 'read', '--after', 'check', '--why', 'x']);
+  assert.equal(loop.code, 2);
+  assert.match(loop.err, /노드를 옮기지 못했어요:\n {2}- 선이 돌고 돌아요: /);
+  assert.match(muwi(['move', 'impl', '--after', 'impl', '--why', 'x']).err, /자기 자신 뒤에 둘 수 없어요/);
+  assert.match(muwi(['move', 'impl', '--after', 'nope', '--why', 'x']).err, /--after의 nope는 없는 노드예요\. 있는 노드: read, impl, check/);
+  assert.match(muwi(['move', 'nope', '--after', 'read', '--why', 'x']).err, /없는 노드예요: nope/);
+  // 자리 없이는 옮기지 않는다 (앞 노드를 모두 없애 선 없는 노드를 만들지 않게)
+  assert.match(muwi(['move', 'impl', '--why', 'x']).err, /사용법: muwi move <id> --after/);
+  assert.equal(muwi(['move', 'impl', '--after', 'read', '--before', 'check', '--why', 'x']).code, 2);
+  // 두 갈래 a → b, c → d에서 b를 d 뒤로 옮기면 a가 떨어진다
+  const TWO = JSON.stringify({ nodes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B', after: ['a'] }, { id: 'c', title: 'C' }, { id: 'd', title: 'D', after: ['c'] }] });
+  muwi(['plan', '--work', 'two', TWO]);
+  const lone = muwi(['move', 'b', '--after', 'd', '--why', 'x', '--work', 'two']);
+  assert.equal(lone.code, 2);
+  assert.match(lone.err, /옮기면 a가 어느 노드와도 이어지지 않아요/);
+  assert.equal(fs.readFileSync(path.join(dir, 'w', 'plan.json'), 'utf8'), before);
+  assert.equal(readEvents(dir, 'w').filter(e => e.type === 'plan').length, 1);
+  assert.equal(readEvents(dir, 'two').filter(e => e.type === 'plan').length, 1);
+});
+
 test('서브에이전트가 스스로 밝힌다 (--sub): 그 노드는 서브에이전트가 한 것으로 적히고, --work를 붙여도 부모 세션이 붙은 작업은 그대로다', () => {
   const { dir, muwi } = bench();
   // 부모 세션이 작업 둘을 적었다. 지금 붙어 있는 것은 나중에 적은 b다
@@ -687,6 +760,9 @@ test('지침과 사용법 skill은 기록하는 방법만 말한다: 하던 작�
     assert.match(text, /근거를 남기고 싶으면 `muwi node <id> start --why "<근거>"`로 적을 수 있다/);
     // 기록하려고 도구 호출을 따로 하지 않게, 하던 명령에 이어 붙여 적는다
     assert.match(text, /muwi 명령은 어차피 실행하는 명령에 이어 붙여 적는다/);
+    // 동시에 하기로 바꾼 것을 적는 방법만 말한다. 동시에 하라거나 하지 말라고 하지 않는다
+    assert.match(text, /직렬로 계획한 노드를 동시에 하기로 바꾸면 `muwi move <id> --after <앞 노드>`로 나란히 둔다/);
+    assert.doesNotMatch(text, /동시에 해도 되면 옮긴다|나란히 하는 게 낫|동시에 하지 않는다/);
   }
 });
 

@@ -9,7 +9,7 @@
 // 키보드가 있는 터미널이 바뀌면 그 터미널의 세션이 하는 작업이 보는 중이 된다 (나오는 작업은 그대로, 자리 순서만 바뀐다).
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { redoChip, redoLine } from "./cards.js";
+import { earlyChip, earlyLine, redoChip, redoLine, skippedEdge } from "./cards.js";
 import { LANE, justShelved, laneTargets, layoutLanes, togglePin } from "./lanes.js";
 import { claimSeen, seenWorks, talksOf } from "./seen.js";
 import { STEP, timelineLayout } from "./timeline.js";
@@ -218,7 +218,7 @@ const SAMPLE = (() => {
   });
   // 견본은 화면의 모든 갈래를 한 번씩 지나가게 만든다 (herdr-app check가 이걸로 그려 본다):
   // 다시 한 노드(뒤 노드에서 돌아온 것과 앞 회차의 결과), 나중에 넣은 노드, 서브에이전트가 도운 회차, 훅이 보지 못한 회차,
-  // 한꺼번에 적은 회차, 새 세션에 맡긴 노드, 빠진 노드, 타임라인
+  // 한꺼번에 적은 회차, 새 세션에 맡긴 노드, 빠진 노드, 타임라인, 앞 노드(spec)가 끝나기 전에 시작한 노드(impl)와 그 점선
   const who = { kind: "me", session: "s1", agents: [{ id: "a1", kind: "Explore" }] };
   const at = (m) => `2026-01-01T00:${String(m).padStart(2, "0")}:00.000Z`;
   const tries = [
@@ -230,7 +230,8 @@ const SAMPLE = (() => {
   const nodes = [
     node("read", "티켓·기획 읽기", "done", 28, { attempts: 2, note: "요구사항 2건", skills: [{ skill: "spec-reader", state: "read", count: 1, via: "tool" }],
       redo: [{ attempt: 2, prev: "요구사항 1건" }] }),
-    node("impl", "구현", "doing", 308, { after: ["read"], session: "s1", attempts: 3, who, tries, skills: tries[2].skills, run: "session", show: "pane", offPlan: true,
+    node("spec", "스펙 확인", "doing", 28, { session: "s1", who: { kind: "subagent", session: "s1", agents: [{ id: "a3", own: true }] } }),
+    node("impl", "구현", "doing", 308, { after: ["read", "spec"], early: true, session: "s1", attempts: 3, who, tries, skills: tries[2].skills, run: "session", show: "pane", offPlan: true,
       redo: [{ attempt: 2, prev: "처음 결과" }, { attempt: 3, from: "review", fromTitle: "검토", reason: "검토에서 걸림" }],
       spawn: { at: at(0), terminal: "t9", task: "견본으로 맡긴 말" }, spawns: [{ at: at(0), terminal: "t9", task: "견본으로 맡긴 말" }] }),
     node("review", "검토", "done", 588, { after: ["impl"], added: true, note: "꼭 고칠 것 1" }),
@@ -256,7 +257,7 @@ const SAMPLE = (() => {
   };
   const work = {
     work: "sample", title: "견본 작업", request: "견본", state: "waiting", updatedAt: "2026-01-01T00:00:00.000Z",
-    counts: { total: 4, todo: 0, doing: 1, waiting: 1, blocked: 0, done: 2 },
+    counts: { total: 5, todo: 0, doing: 2, waiting: 1, blocked: 0, done: 2 },
   };
   return {
     works: [
@@ -278,18 +279,20 @@ const SAMPLE = (() => {
     suggest: false,
     selected: {
       ...work, nodes, outside: [], compacts: [], flags: [], lead: "s1", helpers: { sessions: 1, subagents: 2 },
-      edges: [{ from: "read", to: "impl" }, { from: "impl", to: "review" }, { from: "review", to: "pr" }],
+      edges: [{ from: "read", to: "impl" }, { from: "spec", to: "impl" }, { from: "impl", to: "review" }, { from: "review", to: "pr" }],
       gone: [{ at: at(4), id: "lint", title: "lint", status: "doing", why: "견본" }],
       changes: [{ at: at(4), by: "human", why: "견본", first: false, added: ["review"], removed: ["lint"], changed: ["impl"] }],
       sessions: { s1: { label: "t1", tool: "claude", terminal: "t1" }, [SAMPLE_CLOSED]: { label: "t2", tool: "claude", terminal: "t2", cwd: "/tmp/sample repo" } },
       resumable: [SAMPLE_CLOSED], exists: { "/tmp/sample repo": true },
       timeline,
-      // 다시 한 노드(read, impl)의 카드는 셋째 줄만큼 높다
+      // 다시 한 노드(read, impl)의 카드는 셋째 줄만큼 높다. spec은 read 아래에 둔다
       layout: {
-        width: 1120, height: 134,
-        nodes: nodes.map((n, i) => ({ id: n.id, x: 28 + i * 280, y: 28, w: 224, h: n.redo ? 78 : 62 })),
+        width: 1120, height: 212,
+        nodes: nodes.filter((n) => n.id !== "spec").map((n, i) => ({ id: n.id, x: 28 + i * 280, y: 28, w: 224, h: n.redo ? 78 : 62 }))
+          .concat([{ id: "spec", x: 28, y: 122, w: 224, h: 62 }]),
         edges: [
           { key: "read|impl", from: "read", to: "impl", points: [[252, 67], [308, 67]] },
+          { key: "spec|impl", from: "spec", to: "impl", points: [[252, 153], [280, 153], [280, 83], [308, 83]] },
           { key: "impl|review", from: "impl", to: "review", points: [[532, 67], [588, 59]] },
           { key: "review|pr", from: "review", to: "pr", points: [[812, 59], [868, 59]] },
         ],
@@ -2175,10 +2178,12 @@ export default class Muwi extends View {
     const X = (x) => lane.pan.x + x * z, Y = (y) => lane.pan.y + y * z;
     const cw = size?.width ?? 900, ch = size?.height ?? 300;
 
-    // 선: 끝난 노드에서 나가는 선은 진하게, 나머지는 옅게. 끝에 화살촉
+    // 선: 끝난 노드에서 나가는 선은 진하게, 나머지는 옅게. 끝에 화살촉.
+    // 앞 노드가 끝나기 전에 시작한 노드로, 아직 끝나지 않은 앞 노드에서 들어오는 선은 점선 (앞 노드를 기다리지 않았다)
     const paths = [], dots = [];
     for (const e of L.edges) {
       const passed = byId[e.from]?.status === "done";
+      const skipped = skippedEdge(e, byId);
       const color = passed ? tint(c.done, 0.8) : t.input;
       const pts = e.points.map(([x, y]) => [X(x), Y(y)]);
       const [ex, ey] = pts[pts.length - 1], [qx, qy] = pts[pts.length - 2];
@@ -2186,7 +2191,8 @@ export default class Muwi extends View {
       const ux = (ex - qx) / len, uy = (ey - qy) / len;
       const ah = 6.5 * z, aw = 3.6 * z;
       const body = [...pts.slice(0, -1), [ex - ux * ah * 0.7, ey - uy * ah * 0.7]];
-      paths.push({ path: roundPath(PathBuilder.stroke((passed ? 1.8 : 1.3) * Math.max(0.8, z)), body, 8 * z).build(), color });
+      const stroke = PathBuilder.stroke((passed ? 1.8 : 1.3) * Math.max(0.8, z));
+      paths.push({ path: roundPath(skipped ? stroke.dash_array([5 * z, 4 * z]) : stroke, body, 8 * z).build(), color });
       paths.push({
         path: PathBuilder.fill().add_polygon([[ex - ux * ah - uy * aw, ey - uy * ah + ux * aw], [ex, ey], [ex - ux * ah + uy * aw, ey - uy * ah - ux * aw]], true).build(),
         color,
@@ -2223,6 +2229,7 @@ export default class Muwi extends View {
       const tag = this.tagOf(n);
       const again = redoChip(n);
       const third = redoLine(n);
+      const early = earlyChip(n);
       const chip = (text, tone, faint) => div().flex_none().px(4.5 * z).rounded(4 * z).border(1).border_color(tint(tone, faint ? 0.3 : 0.6))
         .text_size(9.5 * z).text_color(faint ? tint(tone, 0.7) : tone).child(text);
       cards.push(h_flex().id(`node-${n.id}`).absolute().left(x).top(y).w(w).h(h).px(11 * z).gap(9 * z).items_center().rounded(8 * z)
@@ -2248,6 +2255,8 @@ export default class Muwi extends View {
               .when(active, (el) => el.font_semibold()).child(n.title))
             // 다시 한 노드는 눈에 띄게: 여기서 뭔가 걸렸다는 신호다 ("두 번 함", "다시 하는 중")
             .when(Boolean(again), (el) => el.child(chip(again, t.accent, false)))
+            // 앞 노드가 끝나기 전에 시작한 노드 (들어오는 점선과 함께 본다. 왜 그런지는 기록 칸에)
+            .when(Boolean(early), (el) => el.child(chip(early, t.accent, false)))
             // 첫 계획 뒤에 넣은 노드
             .when(Boolean(n.added), (el) => el.child(chip("추가됨", t.accent, true)))
             .when(Boolean(tag), (el) => el.child(chip(tag.text, t.muted, tag.planned)))
@@ -2484,6 +2493,8 @@ export default class Muwi extends View {
     };
     const tries = n.tries ?? [];
     const running = n.status === "doing" && !n.closed && !n.moved && !quiet;
+    // 앞당겨 시작했으면 끝나지 않은 앞 노드 (카드의 "앞당겨 시작"과 점선의 까닭)
+    const early = earlyLine(n, Object.fromEntries(view.nodes.map((x) => [x.id, x])));
     // 하던 세션의 터미널이 닫혔으면 그 세션에 맞춰 이어 하는 방법을 보여 준다
     const resume = n.closed || (terminal && !this.alive(terminal)) ? this.resumeHints(t, view, n) : { rows: [], choices: 0 };
     const times = [
@@ -2504,6 +2515,7 @@ export default class Muwi extends View {
       .when(Boolean(n.note), (el) => el.child(v_flex().gap(3)
         .child(label({ waiting: "기다리는 것", blocked: "막힌 이유", done: "결과" }[n.status] ?? "메모"))
         .child(line(n.note, n.status === "done" ? t.foreground : color))))
+      .when(Boolean(early), (el) => el.child(v_flex().gap(3).child(label("앞당겨 시작")).child(line(early))))
       .when(Boolean(times), (el) => el.child(v_flex().gap(3).child(label("시간")).child(line(times))))
       .when(Boolean(whoText || plannedText), (el) => el.child(v_flex().gap(4).child(label("누가"))
         // 글이 길면 줄을 바꾸고, 버튼은 그 아래에 둔다 (칸이 좁아도 잘리지 않게)
