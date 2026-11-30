@@ -40,7 +40,8 @@ export function stackRows(bars) {
  * 시간 축에 놓을 막대와 계획이 바뀐 표시. now: 아직 이어지는 구간을 늘릴 지금 (ms). 일어난 일이 없으면 null.
  * left·width는 시간 축의 너비에 대한 백분율 문자열이다. trackPx: 시간 축의 너비(px). 모르면(null) 어림한다.
  * 줄(lanes): rows(층 수), height(줄 높이). 시간이 겹치는 막대는 층을 나눠 쌓는다 (stackRows)
- * 막대: tone(그릴 색: done·doing·waiting·blocked), label(막대에 쓸 글), small(글 없이 작은 막대로 그린다), i(구간의 순번), row(층), 그 구간(segment)의 값.
+ * 막대: tone(그릴 색: done·doing·waiting·blocked), label(막대에 쓸 글), small(글 없이 작은 막대로 그린다), handed(다른 줄이 이어받아 끝났다. 그 줄의 이름),
+ * i(구간의 순번), row(층), 그 구간(segment)의 값.
  * 막대는 가장 작은 너비(MIN_BAR)만큼은 그리고, 오른쪽 끝을 넘지 않게 안으로 들인다.
  * 닫힌 세션이나 다른 작업으로 간 세션의 구간(cut)은 core가 끝낸 때까지만 그린다
  * 계획이 바뀐 표시(marks)는 화면에서 겹치면 하나로 합친다 (groupMarks). track: 놓을 때 쓴 시간 축의 너비(px)
@@ -57,16 +58,26 @@ export function timelineLayout(timeline, now, trackPx) {
   const pct = (x) => `${Math.max(0, Math.min(100, (x / track) * 100)).toFixed(3)}%`;
   // 여러 번 한 노드는 막대마다 몇 번째인지 붙인다
   const several = new Set(segs.filter((x) => x.attempt > 1).map((x) => x.node));
+  // 다른 쪽이 이어받아 끝난 작업 중 구간: 같은 노드·회차를 이 구간이 끝난 때 다른 줄에서 시작했다 (core는 그때 앞 구간을 닫는다).
+  // 끝낸 것이 아니라 넘긴 것이라 작업 중 색으로 그리면 지금 하는 일처럼 보인다
+  const laneName = new Map((timeline.lanes ?? []).map((l) => [l.key, l.name]));
+  const handedTo = (x) => {
+    if (!x.end || x.done || x.cut || x.kind !== "doing") return null;
+    const next = segs.find((y) => y.node === x.node && y.attempt === x.attempt && y.kind === "doing" && y.lane !== x.lane && y.start === x.end);
+    return next ? laneName.get(next.lane) ?? "다른 쪽" : null;
+  };
   const bar = (x) => {
     const head = x.kind === "waiting" ? `응답 대기 · ${x.title}` : x.kind === "blocked" ? `막힘 · ${x.title}` : `${x.title}${several.has(x.node) ? circled(x.attempt) : ""}`;
     const w = px(x.to - x.from), shown = Math.max(w, MIN_BAR);
+    const handed = handedTo(x);
     return {
       ...x,
       left: pct(Math.max(0, Math.min(px(x.from - t0), track - shown))),
       width: pct(w),
       small: Boolean(x.instant) || w < SMALL_PX,
+      ...(handed ? { handed } : {}),
       tone: x.kind === "doing" ? (x.done ? "done" : "doing") : x.kind,
-      label: `${head}${x.gone ? " · 빠짐" : ""}${x.note ? ` · ${x.note}` : ""}`,
+      label: `${head}${x.gone ? " · 빠짐" : ""}${handed ? ` · ${handed}에게 넘김` : ""}${x.note ? ` · ${x.note}` : ""}`,
     };
   };
   return {

@@ -2108,7 +2108,9 @@ export default class Muwi extends View {
     }
     const guides = () => (hovered?.items ?? []).map((m) => div().absolute().top(0).bottom(0).left(m.left).w(1).bg(tint(t.accent, 0.6)));
     const bar = (x) => {
-      const color = x.gone ? t.muted : c[x.tone];
+      // 빠진 노드와 다른 쪽에 넘긴 구간은 흐리게 (지금 하는 일이 아니다)
+      const faint = x.gone || Boolean(x.handed);
+      const color = faint ? t.muted : c[x.tone];
       const picked = !x.gone && this.node === x.node && view.work === this.mainWork;
       const range = `${clock(x.start)} ~ ${x.end ? clock(x.end) : "지금"} · ${dur(x.to - x.from)}`;
       const cut = x.cut === "closed" ? "세션이 닫힘" : x.cut === "moved" ? "다른 작업으로 감" : null;
@@ -2116,9 +2118,9 @@ export default class Muwi extends View {
         x.label, range, cut, x.result ? `결과: ${x.result}` : null, x.why ? `근거: ${x.why}` : null, x.instant ? "시작과 끝을 한꺼번에 적었어요" : null,
       ].filter(Boolean).join("\n");
       // 짧은 막대는 글 없이, 가장 작은 너비(MIN_BAR)는 지켜 그린다 (얇은 선으로 그리면 막대로 보이지 않는다)
-      const fill = x.gone ? 0.12 : picked ? 0.45 : 0.24;
+      const fill = faint ? 0.12 : picked ? 0.45 : 0.24;
       return div().id(`timeline-bar-${view.work}-${x.i}`).absolute().top(4 + x.row * STEP).h(24).left(x.left).w(x.width).min_w(MIN_BAR).rounded(x.small ? 3 : 4).overflow_hidden()
-        .bg(tint(color, fill)).border(picked ? 1.5 : 1).border_color(tint(color, x.gone ? 0.4 : picked ? 1 : 0.75))
+        .bg(tint(color, fill)).border(picked ? 1.5 : 1).border_color(tint(color, faint && !picked ? 0.4 : picked ? 1 : 0.75))
         .px(x.small ? 0 : 5).flex().items_center().cursor_pointer()
         .tooltip(tip)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -2131,7 +2133,7 @@ export default class Muwi extends View {
           }
           cx.notify();
         })
-        .when(!x.small, (el) => el.child(div().truncate().text_size(10.5).text_color(x.gone ? t.muted : t.foreground).child(x.label)));
+        .when(!x.small, (el) => el.child(div().truncate().text_size(10.5).text_color(faint ? t.muted : t.foreground).child(x.label)));
     };
     // 겹치는 막대가 있는 줄은 층 수만큼 높다. 줄 이름은 첫 층에 둔다
     const row = (l) => h_flex().flex_none().h(l.height).items_start().gap(TL_GAP)

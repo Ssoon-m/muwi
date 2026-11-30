@@ -60,6 +60,26 @@ test('시간 축의 오른쪽 끝: 이어지는 구간이 있으면 지금까지
   assert.deepEqual(over.end, { at: Date.parse(at(5)), open: false });
 });
 
+test('넘긴 구간: 같은 노드·회차를 끝난 때 다른 줄이 이어받았으면 흐리게, 이어받은 줄의 이름을 붙인다. 같은 줄에서 상태만 바뀐 것은 아니다', () => {
+  const T = timelineLayout({
+    segments: [
+      // 세션이 review를 시작하고 15초 뒤 서브에이전트가 이어받아 끝냈다
+      { ...seg('review', 1, 's1', 'doing', 0, 0), end: '2026-01-01T00:00:15.000Z' },
+      { ...seg('review', 1, 'x1', 'doing', 0, 5, { done: true }), start: '2026-01-01T00:00:15.000Z' },
+      // 같은 줄에서 작업 중 → 응답 대기 (넘긴 것이 아니다)
+      seg('ask', 1, 's1', 'doing', 6, 7),
+      seg('ask', 1, 's1', 'waiting', 7, 8),
+    ],
+    lanes: [{ key: 's1', sub: false, name: '세션' }, { key: 'x1', sub: true, name: '서브 1' }],
+    marks: [],
+  }, Date.parse(at(9)), 600);
+  const [main, sub] = T.lanes;
+  const by = Object.fromEntries(main.bars.map((b: any) => [`${b.node}:${b.kind}`, b]));
+  assert.deepEqual([by['review:doing'].handed, by['review:doing'].label], ['서브 1', 'REVIEW · 서브 1에게 넘김']);
+  assert.equal(by['ask:doing'].handed, undefined);
+  assert.equal(sub.bars[0].handed, undefined);
+});
+
 test('일어난 일이 없으면 null', () => {
   assert.equal(timelineLayout({ segments: [], lanes: [], marks: [] }, 0), null);
   assert.equal(timelineLayout(undefined, 0), null);
