@@ -431,7 +431,10 @@ function cmdBg(id: string, text: string | undefined, a: Args, dir: string) {
   const note = (text ?? '').trim();
   if (!note) throw new Fail('무엇을 기다리는지 적어요: muwi node <id> bg "<백그라운드에서 도는 일>"');
   const work = resolveWork(a, dir);
-  const result = markBg(dir, work, id, note, sessionKey());
+  const key = sessionKey();
+  // 서브에이전트가 적었으면 부모에게 갈 말(바뀐 지침)을 받지 않는다
+  if (fromSubagent(dir, work, id, key, Boolean(a.flags.sub))) bySubagent = true;
+  const result = markBg(dir, work, id, note, key);
   if (result === 'missing') {
     const plan = needPlan(dir, work);
     throw new Fail(`없는 노드예요: ${id}. 있는 노드: ${plan.nodes.map(n => n.id).join(', ')}`);

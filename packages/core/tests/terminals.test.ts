@@ -463,6 +463,9 @@ test('세션이 닫혔나는 그 프로세스로 본다: /fork 복사본은 같�
     at(3); hook('C', { hook_event_name: 'SessionStart', source: 'clear' });
     assert.ok(sessionStates(dir, ['O'], ENV).closed.has('O'));
     assert.equal(sessionStates(dir, ['C'], ENV).closed.has('C'), false);
+    // 한 프로세스가 여러 대화를 여는 도구(서버): 같은 프로세스라도 다른 터미널(또는 터미널 없음)의 세션은 닫지 않는다
+    at(4); handleHook('claude', { session_id: 'G', hook_event_name: 'SessionStart', source: 'startup' }, dir, 'record', ENV, ROOT);
+    assert.equal(sessionStates(dir, ['C'], ENV).closed.has('C'), false);
     // 그 프로세스가 없어졌다 (창을 닫음): C도 닫힘. 복사본 F는 살아 있다
     setProcessTable(() => [row(9000, 'B', 'claude bg-spare')]);
     const gone = sessionStates(dir, ['C', 'F'], ENV);
@@ -490,6 +493,9 @@ test('백그라운드 기다림(muwi node <id> bg): 세션이 말을 멈춰도 �
   assert.deepEqual(readEvents(s.dir, s.work).at(-1), { ...readEvents(s.dir, s.work).at(-1), type: 'bg', node: 'e2e', note: '전체 e2e (로그: e2e.log)', attempt: 1 });
   const board = loadBoard(s.dir, stopped).works.find(w => w.work === s.work)!;
   assert.deepEqual([board.state, board.active[0].bg?.note], ['doing', '전체 e2e (로그: e2e.log)']);
+  // 입력을 기다리는 것(권한 확인 등)은 사람이 필요한 일이라 가리지 않는다
+  const asking = s.view(live([{ terminal: 't3', agent: 'blocked' }]));
+  assert.deepEqual([asking.state, asking.nodes[0].quiet], ['waiting', 'asking']);
   // 세션이 닫히면 지금처럼 닫힘이다
   assert.equal(s.view(live([])).nodes[0].closed, true);
   // 그 노드의 다음 기록(끝냄)에서 풀린다
@@ -510,6 +516,9 @@ test('muwi node <id> bg: 무엇을 기다리는지 꼭 적고, 하는 중인 노
   assert.match(r.out, /● read 백그라운드 기다림: 전체 e2e \(shop-1\)/);
   assert.match(muwi(['status']).out, /● read {2}읽기 \(백그라운드 기다림: 전체 e2e · \S+째\)/);
   assert.match(muwi(['show', 'shop-1']).out, /백그라운드 기다림: 전체 e2e · \S+째/);
+  // 계획을 고쳐도(노드를 더함) 그 노드에 일어난 일이 아니라 그대로다
+  assert.equal(muwi(['add', 'lint', '린트', '--after', 'impl', '--why', '빠뜨림', '--work', 'shop-1']).code, 0);
+  assert.match(muwi(['show', 'shop-1']).out, /백그라운드 기다림: 전체 e2e/);
   // 다음 기록에서 풀린다
   assert.equal(muwi(['node', 'read', 'done', '읽음', '--work', 'shop-1']).code, 0);
   assert.doesNotMatch(muwi(['show', 'shop-1']).out, /백그라운드 기다림/);

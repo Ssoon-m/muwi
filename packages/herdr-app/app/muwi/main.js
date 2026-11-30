@@ -108,6 +108,8 @@ const QUIET_NAME = { asking: "세션이 입력을 기다림", stopped: "세션�
  * 세션이 말을 멈춰도 멈춘 것이 아니다 (끝나면 세션이 알아서 이어 간다). 오래된 표시가 눈에 띄게 시간을 붙인다
  */
 const bgText = (bg, now) => `백그라운드 기다림 · ${bg.note} · ${dur(Math.max(0, now - Date.parse(bg.at)))}째`;
+/** 백그라운드 기다림인 노드는 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다. 입력을 기다리는 것(asking)은 사람이 필요한 일이라 그대로 */
+const bgQuiet = (n, q) => (n.bg && q === "stopped" ? null : q);
 /** 세션(터미널)이 일을 멈춘 것을 처음 본 때. 멈춘 노드의 작업 시간을 거기서 세운다. 칸을 다시 그려도 남도록 칸 밖에 둔다 */
 const QUIET_SINCE = new Map();
 const RUN_NAME = { me: "직접", subagent: "서브에이전트", session: "새 세션" };
@@ -661,7 +663,7 @@ export default class Muwi extends View {
    */
   workSpent(w, now) {
     const nodes = w.nodes ?? w.active ?? [];
-    const running = nodes.some((n) => n.status === "doing" && !n.closed && !n.moved && (n.bg || !this.quietIn(w.nodes ? this.terminalOf(w, n) : n.terminal, n.quiet)));
+    const running = nodes.some((n) => n.status === "doing" && !n.closed && !n.moved && !bgQuiet(n, this.quietIn(w.nodes ? this.terminalOf(w, n) : n.terminal, n.quiet)));
     return this.spent(w.spentMs ?? 0, running, now);
   }
 
@@ -699,10 +701,10 @@ export default class Muwi extends View {
 
   /**
    * 하는 중이라고 적힌 노드가 실제로는 멈춰 있는가 (세션이 닫혔거나 다른 작업으로 간 노드는 따로 보여 준다).
-   * 백그라운드에서 도는 일을 기다리는 노드는 세션이 말을 멈춰도 멈춘 것이 아니다
+   * 백그라운드에서 도는 일을 기다리는 노드는 세션이 말을 멈춰도 멈춘 것이 아니다 (입력을 기다리는 것은 그대로)
    */
   nodeQuiet(view, n) {
-    return n.status === "doing" && !n.closed && !n.moved && !n.bg ? this.quietIn(this.terminalOf(view, n), n.quiet) : null;
+    return n.status === "doing" && !n.closed && !n.moved ? bgQuiet(n, this.quietIn(this.terminalOf(view, n), n.quiet)) : null;
   }
 
   select(work, cx) {
@@ -722,7 +724,7 @@ export default class Muwi extends View {
 
   /**
    * 터미널 → 그 터미널에서 지금 도는 세션이 붙어 있는 작업 (계획이 없으면 undefined).
-   * muwi board가 알려 준 그 터미널의 지금 세션(owners: 그 터미널에서 가장 늦게 시작해 아직 끝나지 않은 세션)을 쓰고,
+   * muwi board가 알려 준 그 터미널의 지금 세션(owners: 닫히지 않은 세션 중 그 터미널에서 가장 최근에 기록한 세션)을 쓰고,
    * 없으면 그 터미널에서 가장 최근에 본 세션을 쓴다
    */
   links() {
@@ -1418,7 +1420,7 @@ export default class Muwi extends View {
   shownQuiet(w) {
     if (w.state !== "doing" && !w.quiet) return w;
     const doing = (w.nodes ?? w.active ?? []).filter((n) => n.status === "doing" && !n.closed && !n.moved);
-    const each = doing.map((n) => (n.bg ? null : this.quietIn(w.nodes ? this.terminalOf(w, n) : n.terminal, n.quiet)));
+    const each = doing.map((n) => bgQuiet(n, this.quietIn(w.nodes ? this.terminalOf(w, n) : n.terminal, n.quiet)));
     const quiet = !each.length || each.some((q) => !q) ? undefined : each.includes("asking") ? "asking" : "stopped";
     const state = quiet ? "waiting" : "doing";
     return state === w.state && quiet === w.quiet ? w : { ...w, state, quiet };

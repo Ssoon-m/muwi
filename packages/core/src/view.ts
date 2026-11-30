@@ -438,8 +438,10 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     if (away && away !== plan.work) view.moved = away;
     // 서브에이전트가 하는 노드도 그 세션의 상태로 본다. 뒤에서 도는 서브에이전트를 기다리는 세션은 터미널 연결이 일하는 중으로 알려 준다.
     // 다른 작업으로 간 세션의 상태는 그 작업의 것이다
-    // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)는 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다
-    const quiet = n.status === 'doing' && !n.bg && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
+    // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)는 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다.
+    // 입력을 기다리는 것(권한 확인 등)은 사람이 필요한 일이라 그대로 보여 준다
+    const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
+    const quiet = n.bg && said === 'stopped' ? undefined : said;
     if (quiet) view.quiet = quiet;
     if (n.status === 'todo' && (n.attempt ?? 0) > 0) view.paused = true;
     if ((n.status === 'doing' || n.status === 'waiting') && (n.after ?? []).some(p => plan.nodes.find(x => x.id === p)?.status !== 'done')) view.early = true;

@@ -3,7 +3,8 @@
 // 그래서 보여 줄 때 다음을 합쳐 판단한다. 상태를 바꾸지는 않는다. 일이 끝났는지는 알 수 없고, 하다가 멈췄다는 것만 보여 준다.
 //   1. 훅: 세션이 끝났다(SessionEnd), 말을 끝내고 멈췄다(Stop), 사람이 말을 걸었다(UserPromptSubmit)
 //   2. 에이전트 프로세스(proc.ts): 그 세션을 돌리던 프로세스가 없어졌으면 닫혔다(창을 닫음, 강제 종료).
-//      같은 프로세스에서 더 늦게 시작해 끝나지 않은 세션이 있으면 앞 세션은 닫혔다(/clear). 다른 프로세스의 세션(/fork로 만든 복사본,
+//      같은 프로세스·같은 터미널에서 더 늦게 시작해 끝나지 않은 세션이 있으면 앞 세션은 닫혔다(/clear. 터미널 하나에는 대화가 하나만 뜬다.
+//      한 프로세스가 여러 대화를 동시에 여는 도구(서버로 도는 것)는 터미널이 없어 이 규칙을 쓰지 않는다). 다른 프로세스의 세션(/fork로 만든 복사본,
 //      백그라운드 세션, 셸에서 돌린 다른 대화)은 같은 터미널로 적혀 있어도 서로 닫지 않는다
 //   3. 프로세스를 모르는 세션(Windows, 프로세스를 찾지 못한 도구, 이 판단이 생기기 전의 기록)은 터미널로 짐작한다:
 //      같은 터미널을 지금 쓰는 세션이 따로 있으면 앞 세션은 닫힌 것이다 (/clear, 새로 띄움). 끝난 세션은 셈하지 않는다
@@ -19,7 +20,7 @@ import type { Session } from './session.ts';
 /** closed: 닫힌 세션과 그 세션을 마지막으로 본 시각(ms). status: 살아 있는 세션이 하는 일 (working, blocked, done, idle) */
 export type SessionStates = { closed: Map<string, number>; status: Map<string, string> };
 
-/** 모든 세션 파일 (같은 터미널에서 더 늦게 시작한 세션을 찾는 데 쓴다) */
+/** 모든 세션 파일 (같은 프로세스·터미널의 다른 세션을 찾는 데 쓴다) */
 function allSessions(dir: string): Session[] {
   let names: string[];
   try {
@@ -32,14 +33,14 @@ function allSessions(dir: string): Session[] {
 
 /**
  * 프로세스로 본 세션: 닫혔으면 true, 살아 있으면 false, 프로세스를 모르면 undefined.
- * 닫힘: 그 프로세스가 없어졌다, 같은 프로세스에서 더 늦게 시작해 끝나지 않은 세션이 있다(/clear)
+ * 닫힘: 그 프로세스가 없어졌다, 같은 프로세스·같은 터미널에서 더 늦게 시작해 끝나지 않은 세션이 있다(/clear)
  */
 function procClosed(s: Session, all: Session[]): boolean | undefined {
   if (!s.proc) return undefined;
   const alive = procAlive(s.proc);
   if (alive === undefined) return undefined;
   if (!alive) return true;
-  return all.some(o => o.key !== s.key && !o.endedAt && sameProc(o.proc, s.proc) && (o.startedAt ?? '') > (s.startedAt ?? ''));
+  return Boolean(s.terminal) && all.some(o => o.key !== s.key && !o.endedAt && o.terminal === s.terminal && sameProc(o.proc, s.proc) && (o.startedAt ?? '') > (s.startedAt ?? ''));
 }
 
 /** 세션들이 지금 어떤가. keys: 알고 싶은 세션들 */

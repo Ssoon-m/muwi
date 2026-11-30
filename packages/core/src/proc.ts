@@ -55,7 +55,8 @@ export function agentOf(rows: ProcRow[], from: number, command: string): Proc | 
 
 function psTable(): ProcRow[] | null {
   if (process.platform === 'win32') return null;
-  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,lstart=,args='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', LANG: 'C' }, timeout: 3000 });
+  // 시작한 때는 적어 두고 나중에 다른 프로세스(훅, 그래프 칸)가 비교한다. 말과 시간대에 따라 글이 바뀌지 않게 고정한다
+  const r = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,lstart=,args='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', LANG: 'C', TZ: 'UTC' }, timeout: 3000 });
   return r.status === 0 && r.stdout ? parsePs(r.stdout) : null;
 }
 
