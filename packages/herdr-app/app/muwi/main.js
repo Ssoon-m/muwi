@@ -12,7 +12,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { redoChip, redoLine } from "./cards.js";
 import { LANE, justShelved, laneTargets, layoutLanes, togglePin } from "./lanes.js";
 import { claimSeen, seenWorks, talksOf } from "./seen.js";
-import { keepHover, markWidth, MIN_BAR, overMark, STEP, timelineLayout } from "./timeline.js";
+import { keepHover, markUnder, markWidth, MIN_BAR, STEP, timelineLayout } from "./timeline.js";
 import {
   exec, home, theme, watchFolder, checking, shared, setShared, agents, panes, terminals, focused, updates, run, notify,
   layout as shownLayout, props as blockProps, window as appWindow, settings,
@@ -327,7 +327,7 @@ export default class Muwi extends View {
     this.lanes = new Map();
     /** 타임라인을 펼친 큰 그래프들 (작업). 그래프마다 따로 열고 닫는다 */
     this.timelineOpen = new Set();
-    /** 마우스를 올린 타임라인의 ◆ ({ work, at(그 표시의 첫 변경 시각), slots(그때의 그래프 자리), frame(마지막으로 그린 때) }). 그때를 지나는 세로선을 그 동안만 긋는다 (timeline.js keepHover) */
+    /** 마우스를 올린 타임라인의 ◆ ({ work, at(그 표시의 첫 변경 시각), frame(마지막으로 그린 때) }). 그때를 지나는 세로선을 그 동안만 긋는다 (timeline.js keepHover) */
     this.markHover = null;
     /** 그린 횟수. ◆에 올린 마우스가 아직 유효한지(그 타임라인을 바로 앞에도 그렸는지) 보는 데 쓴다 */
     this.frame = 0;
@@ -2100,9 +2100,8 @@ export default class Muwi extends View {
     const area = lane?.areaPx ? unzoom(lane.areaPx) : null;
     const T = timelineLayout(view.timeline, now, area ? area.width - 2 * TL_PAD - TL_LABEL - TL_GAP : null);
     if (!T) return div().flex_none().bg(t.surface).px(TL_PAD).pb(10).text_size(11).text_color(t.dim).child("아직 일어난 일이 없어요");
-    // 마우스를 올린 ◆가 아직 그 자리에 있으면 그 표시. 사라지거나 옮겨 갔으면 ◆에서 떠난 것을 알 길이 없으니 놓는다 (keepHover)
-    const slots = (this.laneTargets ?? []).join("\n");
-    const hovered = keepHover(this.markHover, { work: view.work, frame: this.frame, slots, groups: T.marks });
+    // 마우스를 올린 ◆: 다시 그리며 그 표시가 사라졌거나 이 타임라인을 바로 앞에 그리지 않았으면 놓는다 (keepHover)
+    const hovered = keepHover(this.markHover, { work: view.work, frame: this.frame, groups: T.marks });
     if (this.markHover?.work === view.work) {
       if (hovered) this.markHover.frame = this.frame;
       else this.markHover = null;
@@ -2116,8 +2115,8 @@ export default class Muwi extends View {
       const tip = [
         x.label, range, cut, x.result ? `결과: ${x.result}` : null, x.why ? `근거: ${x.why}` : null, x.instant ? "시작과 끝을 한꺼번에 적었어요" : null,
       ].filter(Boolean).join("\n");
-      // 짧은 막대는 글 없이 색을 채운 작은 막대로 그린다 (얇은 선으로 그리면 막대로 보이지 않는다)
-      const fill = x.gone ? 0.12 : x.small ? (picked ? 0.8 : 0.55) : picked ? 0.45 : 0.24;
+      // 짧은 막대는 글 없이, 가장 작은 너비(MIN_BAR)는 지켜 그린다 (얇은 선으로 그리면 막대로 보이지 않는다)
+      const fill = x.gone ? 0.12 : picked ? 0.45 : 0.24;
       return div().id(`timeline-bar-${view.work}-${x.i}`).absolute().top(4 + x.row * STEP).h(24).left(x.left).w(x.width).min_w(MIN_BAR).rounded(x.small ? 3 : 4).overflow_hidden()
         .bg(tint(color, fill)).border(picked ? 1.5 : 1).border_color(tint(color, x.gone ? 0.4 : picked ? 1 : 0.75))
         .px(x.small ? 0 : 5).flex().items_center().cursor_pointer()
@@ -2140,14 +2139,22 @@ export default class Muwi extends View {
       .child(div().relative().flex_1().min_w(0).h(l.height).children([...guides(), ...l.bars.filter((x) => !x.small).map(bar), ...l.bars.filter((x) => x.small).map(bar)]));
     const plan = h_flex().h(22).items_center().gap(TL_GAP)
       .child(div().w(TL_LABEL).flex_none().text_size(10).text_color(t.dim).child("계획 바뀜"))
-      .child(div().relative().flex_1().min_w(0).h(22)
-        // ◆가 다시 그려지며 마우스 밑에서 옮겨 가면 그 ◆에서 떠났다는 알림이 오지 않는다. ◆에 올린 동안, 마우스가 그 ◆ 밖에서 움직이면 놓는다
-        .when(Boolean(hovered), (el) => el.on_window_mouse_move((e, cx) => {
-          if (!this.markHover || this.markHover.work !== view.work) return;
-          if (e.bounds && overMark(hovered, e.position, e.bounds, T.track, uiZoom())) return;
+      .child(div().id(`timeline-plan-${view.work}`).relative().flex_1().min_w(0).h(22)
+        // 마우스 밑의 ◆는 이 줄이 정한다: 줄에서 마우스가 움직이면 그 밑의 ◆를, 줄을 떠나면 놓는다.
+        // ◆마다 따로 들으면 ◆가 다시 그려지거나(합쳐지거나 자리가 바뀜) 붙어 있을 때 떠났다는 알림이 빠지거나 엇갈린다
+        .on_mouse_move((e, cx) => {
+          const g = e.bounds ? markUnder(T.marks, e.position, e.bounds, T.track, uiZoom()) : null;
+          const at = g ? g.items[0].at : null;
+          const mine = this.markHover?.work === view.work ? this.markHover.at : null;
+          if (at === mine) return;
+          this.markHover = g ? { work: view.work, at, frame: this.frame } : null;
+          cx.notify();
+        })
+        .on_hover((on, cx) => {
+          if (on || this.markHover?.work !== view.work) return;
           this.markHover = null;
           cx.notify();
-        }))
+        })
         .children(T.marks.map((g) => {
         // 가까워서 하나로 합친 표시는 바뀐 일을 시간 순서로 모두 보여 준다
         const tip = g.items.map((m) => [
@@ -2162,11 +2169,6 @@ export default class Muwi extends View {
         return div().id(`timeline-mark-${view.work}-${Date.parse(first)}`).absolute().top(2).left(g.left).w(markWidth(g.items)).h(18).flex().items_center().justify_center().rounded(4)
           .bg(tint(t.accent, hovered === g ? 0.3 : 0.14)).border(1).border_color(tint(t.accent, 0.5)).text_size(10).text_color(t.accent)
           .tooltip(tip)
-          .on_hover((on, cx) => {
-            if (on) this.markHover = { work: view.work, at: first, slots, frame: this.frame };
-            else if (this.markHover?.work === view.work && g.items.some((m) => m.at === this.markHover.at)) this.markHover = null;
-            cx.notify();
-          })
           .child(g.text);
       })));
     // 오른쪽 끝: 이어지는 구간이 있으면 지금, 없으면 마지막 기록의 시각

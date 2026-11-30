@@ -1,7 +1,7 @@
 // 큰 그래프 아래 타임라인의 자리와 글 (app/muwi/timeline.js). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupMarks, keepHover, laneHeight, markAt, markText, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../app/muwi/timeline.js';
+import { groupMarks, keepHover, laneHeight, markAt, markText, markUnder, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../app/muwi/timeline.js';
 
 const at = (m: number) => `2026-01-01T00:${String(m).padStart(2, '0')}:00.000Z`;
 const seg = (node: string, attempt: number, lane: string, kind: string, start: number, end: number | null, extra = {}) =>
@@ -161,18 +161,16 @@ test('마우스를 올린 표시는 그 변경의 시각으로 찾는다. 가까
   assert.equal(markAt(merged, 'gone'), null);
 });
 
-test('마우스를 올린 ◆: 바로 앞에 그 타임라인을 그렸고, 그래프 자리가 그대로이고, 그 표시가 그대로일 때만 유지한다', () => {
+test('마우스를 올린 ◆: 바로 앞에 그 타임라인을 그렸고 그 표시가 그대로일 때만 유지한다', () => {
   const mark = (x: number, at: string) => ({ f: x / 600, from: x, at, left: '', added: ['n'], removed: [], changed: [] });
   const groups = groupMarks([mark(100, 'a'), mark(300, 'b')], 600);
-  const hover = { work: 'w', at: 'b', slots: 'w', frame: 10 };
-  const now = { work: 'w', frame: 11, slots: 'w', groups };
+  const hover = { work: 'w', at: 'b', frame: 10 };
+  const now = { work: 'w', frame: 11, groups };
   assert.equal(keepHover(hover, now), groups[1]);
   assert.equal(keepHover(null, now), null);
   assert.equal(keepHover(hover, { ...now, work: 'other' }), null);
   // 한 번 이상 그리지 않았다 (그래프가 바뀌거나 타임라인을 접었다)
   assert.equal(keepHover(hover, { ...now, frame: 12 }), null);
-  // 키보드로 터미널을 옮겨 그래프 자리가 바뀌었다
-  assert.equal(keepHover(hover, { ...now, slots: 'x\nw' }), null);
   // 그 시각의 표시가 없다
   assert.equal(keepHover({ ...hover, at: 'gone' }, now), null);
   // b가 앞 표시 a에 합쳐졌다 (표시가 마우스 밑에서 옮겨 갔다) → 놓는다
@@ -192,4 +190,24 @@ test('마우스가 ◆의 상자 안에 있는가: 줄의 상자(창 좌표)와 
   assert.equal(overMark(g, { x: 651, y: 150 }, row, 600, 2), false);
   // 표시가 옮겨 가 마우스가 줄 안의 빈 곳에 남았다
   assert.equal(overMark({ ...g, x: 100 }, { x: 651, y: 120 }, row, 600, 2), false);
+  // 배율 1, 표시가 줄보다 넓다(아주 좁은 칸): 줄 밖으로 나간 부분도 표시의 상자
+  const narrow = { x: 10, y: 0, width: 20, height: 22 };
+  assert.equal(overMark({ ...g, x: 0 }, { x: 10 + w - 1, y: 5 }, narrow, 20, 1), true);
+});
+
+test('마우스 밑의 ◆: 계획 바뀜 줄에서 마우스가 움직일 때 정한다. 붙어 있는 ◆ 사이를 옮겨도 그 밑의 것 하나, 빈 곳이면 null', () => {
+  const mark = (x: number, at: string) => ({ f: x / 600, from: x, at, left: '', added: ['n'], removed: [], changed: [] });
+  const w = markWidth([mark(0, 'z')]);
+  // a와 b는 틈(4px)만 두고 붙어 있다
+  const groups = groupMarks([mark(100, 'a'), mark(100 + w + 4, 'b')], 600);
+  assert.equal(groups.length, 2);
+  const row = { x: 0, y: 0, width: 600, height: 22 };
+  assert.equal(markUnder(groups, { x: 101, y: 10 }, row, 600, 1)?.items[0].at, 'a');
+  assert.equal(markUnder(groups, { x: 100 + w + 5, y: 10 }, row, 600, 1)?.items[0].at, 'b');
+  assert.equal(markUnder(groups, { x: 100 + w + 2, y: 10 }, row, 600, 1), null);
+  assert.equal(markUnder(groups, { x: 400, y: 10 }, row, 600, 1), null);
+});
+
+test('◆의 글: 뺀 노드만 있으면 −만', () => {
+  assert.equal(markText([{ added: [], removed: ['x'], changed: [] }]), '◆ −1');
 });

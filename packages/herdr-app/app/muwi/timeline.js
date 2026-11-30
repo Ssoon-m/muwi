@@ -121,13 +121,13 @@ export function groupMarks(marks, trackPx) {
 export const markAt = (groups, at) => groups.find((g) => g.items.some((m) => m.at === at)) ?? null;
 
 /**
- * 마우스를 올린 ◆가 아직 그 자리에 있는가. hover: { work, at(올린 표시의 첫 변경 시각), slots(올린 때의 그래프 자리), frame(마지막으로 그린 때) }.
- * ◆가 다시 그려지며 사라지거나 옮겨 가면 그 ◆에서 떠났다는 알림이 오지 않는다. 그래서 다음일 때 놓는다(null):
- * 바로 앞에 이 타임라인을 그리지 않았다(그래프가 바뀌거나 접혔다), 그래프 자리가 바뀌었다(키보드로 터미널을 옮겼다),
- * 그 시각의 표시가 없거나 앞 표시에 합쳐졌다. 뒤 표시가 합쳐 들어온 것은 그대로 둔다 (자리가 같다)
+ * 마우스를 올린 ◆를 이번에도 그 표시로 볼까. hover: { work, at(올린 표시의 첫 변경 시각), frame(마지막으로 그린 때) }.
+ * 마우스 밑의 ◆는 계획 바뀜 줄이 마우스가 움직일 때마다 정하고(markUnder), 줄을 떠나면 놓는다. 여기서는 그 사이에 다시 그리며 생긴 일만 본다.
+ * 놓는 때(null): 바로 앞에 이 타임라인을 그리지 않았다(그래프가 바뀌거나 접혔다), 그 시각의 표시가 없거나 앞 표시에 합쳐졌다.
+ * 뒤 표시가 합쳐 들어온 것은 그대로 둔다 (자리가 같다). 마우스가 그대로인데 줄이 옮겨 간 것은 다음에 마우스가 움직일 때 바로잡힌다
  */
-export function keepHover(hover, { work, frame, slots, groups }) {
-  if (!hover || hover.work !== work || hover.frame < frame - 1 || hover.slots !== slots) return null;
+export function keepHover(hover, { work, frame, groups }) {
+  if (!hover || hover.work !== work || hover.frame < frame - 1) return null;
   const g = markAt(groups, hover.at);
   return g && g.items[0].at === hover.at ? g : null;
 }
@@ -140,3 +140,6 @@ export function overMark(g, point, row, track, zoom) {
   const left = row.x + (g.x / track) * row.width;
   return point.x >= left && point.x <= left + markWidth(g.items) * zoom && point.y >= row.y && point.y <= row.y + row.height;
 }
+
+/** 마우스(point) 밑의 표시. 없으면 null (overMark와 같은 값을 받는다). 표시는 겹치지 않으니 많아야 하나다 */
+export const markUnder = (groups, point, row, track, zoom) => groups.find((g) => overMark(g, point, row, track, zoom)) ?? null;
