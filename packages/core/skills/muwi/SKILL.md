@@ -64,12 +64,15 @@ muwi plan --work shop-web-PROJ-123 --request "PROJ-123 작업해줘" '{
 ```sh
 muwi add nourl "URL 없는 행 처리" --after impl --before check --why "상세 URL이 없는 연수원이 있음"
 muwi remove check --why "화면이 바뀌지 않는 변경이라 화면 확인이 필요 없음"
+muwi move tsr --after ci --why "rr의 e2e를 뒤에서 돌리는 동안 tsr을 함께 함"   # 이미 있는 노드의 앞 노드만 바꾼다
 muwi plan --why "요구사항이 두 화면으로 늘어남" '<새 계획 JSON 전체>'   # 크게 바꿀 때. 같은 id의 노드는 상태를 잇는다
 ```
 
 뺀 노드의 id는 그 작업에서 다시 쓰지 않는다. 같은 일을 다시 넣어도 새 id로 넣는다 (같은 id면 뺀 노드의 회차와 결과가 섞여서 muwi가 받지 않는다).
 
 사용자가 바꾸라고 한 것이면 `--human`을 붙이고 그 말을 이유에 적는다 (`--why "화면 확인 전에 lint부터 돌리라고 함" --human`).
+
+직렬로 계획한 노드를 동시에 하기로 바꾸면 `muwi move <id> --after <앞 노드>`로 나란히 둔다. 노드의 상태·회차·기록은 그대로이고, 옮긴 노드에서 빠진 앞 노드는 그 노드의 바로 뒤 노드들에 이어져 순서가 지켜진다 (`ci → rr → tsr → verify`에서 `muwi move tsr --after ci`면 `ci → rr, tsr → verify`).
 
 `muwi add`에는 어느 노드 다음인지(`--after`) 꼭 적는다. 하던 노드 앞에 끼우려면 `--before`, 이 작업 안의 일인데 순서와 상관없으면 `--alone` (새로 시킨 일을 넣는 데 쓰지 않는다). 앞 노드를 고르지 못하는 일은 이 작업의 흐름에 없는 일이다. 노드로 넣지 말고 새 작업으로 적는다 (자리 없이 넣으면 muwi가 그렇게 돌려보낸다).
 

@@ -11,7 +11,7 @@ import { cmdPeek, cmdResume, cmdRun, cmdTell, cmdTidy, cmdWait } from './delegat
 import { Fail, dur, join, needPlan, out, parseArgs, resolveWork, str, type Args } from './kit.ts';
 import { hasTerminals, loadPlugins, pluginFailures, terminals, views } from './plugins.ts';
 import { fromSubagent, markBg, markNode } from './node.ts';
-import { addNode, carryStatus, diffPlan, editsOf, isEmptyDiff, parsePlan, removeNode, shape, type NodeInput, type PlanInput } from './plan.ts';
+import { addNode, carryStatus, diffPlan, editsOf, isEmptyDiff, moveNode, parsePlan, removeNode, shape, type NodeInput, type PlanInput } from './plan.ts';
 import { readSession, sessionKey, sessionLabel } from './session.ts';
 import { installedTools, newerElsewhere, olderThan, readInstall, refreshSetup, removeSetup, runSetup } from './setup.ts';
 import { adapterOf } from './connectors/index.ts';
@@ -34,6 +34,8 @@ const HELP = `사용법: muwi <명령>
                                        자리(--after 또는 --before)를 꼭 준다. 이 작업 안의 일인데 순서와 상관없으면 --alone.
                                        이 작업의 흐름에 없는 일(새로 시킨 일)은 노드로 넣지 말고 새 작업으로 적는다
   muwi remove <id> --why "…"                                   노드 하나를 뺀다
+  muwi move <id> --after a,b --why "…"                         이미 있는 노드의 앞 노드를 바꾼다 (상태·회차·기록은 그대로).
+                                       빠지는 앞 노드는 그 노드의 바로 뒤 노드들에 이어 순서를 지킨다
       계획 JSON: {"title": "한 줄 설명", "nodes": [{"id": "read", "title": "티켓 읽기"},
                                                   {"id": "impl", "title": "구현", "after": ["read"]}]}
       JSON은 인자, --file <경로>, 표준 입력 중 하나로 준다. 사람이 바꾸라고 했으면 --human을 붙인다.
@@ -134,10 +136,10 @@ function printPlan(plan: Plan) {
   const flat = flatNodes(plan);
   if (flat.length) {
     out(`⚠ 노드 사이에 선이 없어요: ${flat.join(', ')}. 그래프에 따로 떨어진 카드로 보여요.`);
-    out('  하는 순서가 있으면 계획을 다시 내서 뒤 노드의 after에 앞 노드를 적어요 (muwi plan --why "…"). 나란히 해도 되는 일이면 그대로 둬요.');
+    out('  하는 순서가 있으면 뒤 노드의 after에 앞 노드를 적어요 (노드마다 muwi move <id> --after <앞 노드> --why "…", 또는 계획을 다시 내서 muwi plan --why "…"). 나란히 해도 되는 일이면 그대로 둬요.');
   } else if (alone.length) {
     out(`⚠ 다른 노드와 이어지지 않은 노드가 있어요: ${alone.join(', ')}. 그래프에 선 없이 따로 떨어져 보여요.`);
-    out('  순서가 있으면 계획을 다시 내서 그 노드의 after에 앞 노드를 적어요 (muwi plan --why "…"). 일부러 따로 둔 것이면 그대로 둬요.');
+    out('  순서가 있으면 그 노드의 after에 앞 노드를, 그 노드 뒤에 올 노드가 있으면 그 노드의 after에 이 노드를 적어요 (muwi move <id> --after <앞 노드> --why "…"). 일부러 따로 둔 것이면 그대로 둬요.');
   }
 }
 
@@ -390,6 +392,48 @@ function cmdRemove(a: Args, dir: string) {
   out(`노드를 뺐어요: ${id} (${work}, 노드 ${plan.nodes.length}개)`);
   // 하던 노드를 뺀 것이면 알려 둔다. 그 노드의 기록은 muwi show의 "빠진 노드"에 남는다
   if (was !== 'todo') out(`${id}는 ${{ doing: '하는 중', waiting: '사람을 기다리는 중', blocked: '막힌 상태', done: '끝난 상태', todo: '' }[was]}였어요. 기록은 남아 있어요 (muwi show ${work}의 빠진 노드).`);
+  printPlan(plan);
+}
+
+/**
+ * 이미 있는 노드의 앞 노드를 바꾼다. 노드의 상태·회차·기록은 그대로 두고, 계획이 바뀐 기록(plan 사건)을 남긴다.
+ * 옮긴 노드에서 빠진 앞 노드는 그 노드의 바로 뒤 노드들의 앞 노드로 더해 순서를 지킨다 (moveNode).
+ * 앞 노드가 끝나지 않은 노드로 옮겨도 잠시 멈춤으로 적지 않는다. 이미 하고 있는 일의 자리를 실제대로 적는 명령이다
+ */
+function cmdMove(a: Args, dir: string) {
+  const [id] = a.pos;
+  const after = (str(a, 'after') ?? '').split(',').map(s => s.trim()).filter(Boolean);
+  if (!id || !after.length) throw new Fail('사용법: muwi move <id> --after a,b --why "<이유>" (이미 있는 노드의 앞 노드를 바꾼다)');
+  const work = resolveWork(a, dir);
+  const { plan, changed } = savePlan(dir, work, old => {
+    if (!old) throw new Fail(`작업이 없어요: ${work} (muwi status로 목록을 봐요)`);
+    const have = old.nodes.map(n => n.id);
+    if (!have.includes(id)) throw new Fail(`없는 노드예요: ${id}. 있는 노드: ${have.join(', ')}`);
+    if (after.includes(id)) throw new Fail(`${id}를 자기 자신 뒤에 둘 수 없어요. --after에는 ${id}보다 먼저 하는 노드를 적어요`);
+    const missing = after.filter(x => !have.includes(x));
+    if (missing.length) throw new Fail(`--after의 ${missing.join(', ')}는 없는 노드예요. 있는 노드: ${have.join(', ')}`);
+    const { plan: input, problems } = parsePlan(moveNode(old, id, after));
+    if (!input) throw new Fail(`노드를 옮기지 못했어요:\n${problems.map(p => `  - ${p}`).join('\n')}`, 2);
+    // 옮겨서 선 없이 떨어지는 노드가 생기면 받지 않는다 (옮긴 노드가 그 노드의 하나뿐인 다음 노드였다).
+    // 원래 떨어져 있던 노드는 세지 않는다. 선이 하나도 없던 계획의 노드도 원래 떨어져 있던 것이다 (loneNodes는 선 없는 계획에서 비어 있다)
+    const before = new Set([...loneNodes(old), ...flatNodes(old)]);
+    const lone = loneNodes(input).filter(x => !before.has(x));
+    if (lone.length) {
+      const names = lone.join(', ');
+      const keep = [...new Set([...after, ...lone])];
+      const now = old.nodes.find(n => n.id === id)!.after;
+      // 함께 적으라고 알릴 자리가 지금 자리와 같으면(떨어질 노드를 빼는 것이 옮기는 까닭이면) 그 자리는 알리지 않는다. 따라 해도 바뀐 것이 없다
+      const how = keep.length === now.length && keep.every(x => now.includes(x))
+        ? `${names}를 ${id} 앞에서 빼려면 먼저 ${names}를 다른 노드와 이어요 (muwi move ${lone[0]} --after <앞 노드>, 또는 다른 노드를 ${lone[0]} 뒤로 muwi move <노드> --after ${lone[0]}).`
+        : `${names}를 ${id} 앞에 두려면 --after ${keep.join(',')}처럼 함께 적어요.`;
+      throw new Fail(`옮기면 ${names}가 어느 노드와도 이어지지 않아요 (그래프에 선 없이 떨어진 카드가 돼요). ${id}가 ${names}의 하나뿐인 다음 노드예요. ${how}`, 2);
+    }
+    return input;
+  }, a);
+  // 받은 값이 아니라 계획에 적힌 앞 노드를 보여 준다 (겹친 id, 다른 순서)
+  const now = plan.nodes.find(n => n.id === id)?.after ?? [];
+  if (!changed) return out(`바뀐 것이 없어요: ${id}의 앞 노드는 이미 ${now.join(', ')}예요`);
+  out(`노드를 옮겼어요: ${id} ← ${now.join(', ')} (${work})`);
   printPlan(plan);
 }
 
@@ -924,7 +968,7 @@ const help = () => {
 
 /** 코어의 명령. 보기가 같은 이름의 명령을 더해도 코어가 먼저다 */
 const CORE = new Set([
-  'plan', 'add', 'remove', 'node', 'flag', 'viewed', 'delete', 'restore', 'show', 'status', 'session', 'guide', 'board',
+  'plan', 'add', 'remove', 'move', 'node', 'flag', 'viewed', 'delete', 'restore', 'show', 'status', 'session', 'guide', 'board',
   'run', 'wait', 'peek', 'tell', 'tidy', 'resume', 'hook', 'setup', 'config', 'version', '--version', '-v', 'help', '--help', '-h',
 ]);
 
@@ -933,6 +977,7 @@ const FLAGS: Record<string, string[]> = {
   plan: ['work', 'request', 'title', 'why', 'human', 'by', 'file', 'json'],
   add: ['work', 'after', 'before', 'alone', 'run', 'show', 'why', 'human', 'by'],
   remove: ['work', 'why', 'human', 'by'],
+  move: ['work', 'after', 'why', 'human', 'by'],
   node: ['work', 'sub', 'result', 'why'],
   flag: ['work'],
   viewed: ['work'],
@@ -958,16 +1003,17 @@ const FLAGS: Record<string, string[]> = {
 };
 
 /** 맡은 세션이 처음 실행할 만한 명령들: 맡은 노드의 진행을 적는 명령 */
-const ADOPTS = new Set(['node', 'add', 'remove', 'tell']);
+const ADOPTS = new Set(['node', 'add', 'remove', 'move', 'tell']);
 
 /** 지침이 바뀌었을 때 알려 줄 명령들: 세션이 계획과 진행을 적는 명령 */
-const TELLS = new Set(['plan', 'add', 'remove', 'node', 'run', 'tell']);
+const TELLS = new Set(['plan', 'add', 'remove', 'move', 'node', 'run', 'tell']);
 
 async function run(cmd: string | undefined, a: Args, dir: string) {
   switch (cmd) {
     case 'plan': return cmdPlan(a, dir);
     case 'add': return cmdAdd(a, dir);
     case 'remove': return cmdRemove(a, dir);
+    case 'move': return cmdMove(a, dir);
     case 'node': return cmdNode(a.pos[0], a.pos[1], a.pos[2], a, dir);
     case 'flag': return cmdFlag(a, dir);
     case 'viewed': return cmdViewed(a, dir);

@@ -35,6 +35,22 @@ AI가 계획에 노드를 넣고, 그래프가 다시 그려집니다. 작업의
 
 뺀 노드의 id는 그 작업에서 다시 쓸 수 없습니다. 기록이 노드 id로 모이기 때문에, 같은 id로 넣으면 뺀 노드의 회차와 결과가 새 노드에 섞입니다. 같은 일을 다시 넣을 때도 새로 하는 일이므로 다른 id를 씁니다.
 
+## 순서 바꾸기 (나란히 두기)
+
+이미 있는 노드의 앞 노드만 바꿀 때는 `muwi move`를 씁니다. 계획 전체를 다시 내지 않아도 되고, 노드의 상태·회차·기록은 그대로입니다. 예를 들어 `ci → rr → tsr → verify`로 계획했는데 rr의 e2e를 뒤에서 돌리는 동안 tsr을 함께 하기로 했으면, tsr을 ci 뒤로 옮겨 rr과 나란히 둡니다.
+
+```sh
+muwi move tsr --after ci --why "rr의 e2e를 뒤에서 돌리는 동안 tsr을 함께 함"
+```
+
+tsr에서 빠진 앞 노드(rr)는 tsr의 뒤 노드(verify)의 앞 노드로 더해져서, verify는 그대로 rr과 tsr이 끝난 뒤에 옵니다. 작업의 기록에는 이렇게 남습니다.
+
+```
+  11-30 13:17  AI  ~tsr(앞 rr → ci) ~verify(앞 tsr → rr,tsr)  이유: rr의 e2e를 뒤에서 돌리는 동안 tsr을 함께 함
+```
+
+옮기지 않고 앞 노드가 끝나기 전에 시작한 노드는 그래프에 `앞당겨 시작`이 붙고, 기다리지 않은 앞 노드에서 오는 선이 점선으로 그려집니다 ([그래프 화면](../reference/graph.md#선)).
+
 ## 명령으로 직접 바꾸기
 
 터미널에서 직접 바꿀 수도 있습니다. 사용자가 바꾼 것임을 남기려면 `--human`을 붙이세요.
@@ -42,6 +58,7 @@ AI가 계획에 노드를 넣고, 그래프가 다시 그려집니다. 작업의
 ```sh
 muwi add lint "lint 실행" --after impl --before check --why "화면 확인 전에 lint부터" --human --work <작업>
 muwi remove check --why "화면이 바뀌지 않는 수정" --human --work <작업>
+muwi move check --after impl --why "lint와 화면 확인을 함께" --human --work <작업>
 ```
 
 옵션은 [명령어](../reference/commands.md#계획-바꾸기)에 있습니다.

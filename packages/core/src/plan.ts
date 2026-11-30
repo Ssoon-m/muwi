@@ -154,6 +154,76 @@ export function addNode(plan: Plan, node: NodeInput, before?: string): PlanInput
   return { title: plan.title, nodes };
 }
 
+/**
+ * 이미 있는 노드의 앞 노드를 바꾼다 (muwi move). 노드의 상태·회차는 carryStatus가 그대로 잇는다.
+ * 옮긴 노드에서 빠지는 앞 노드 p가 있으면, 옮긴 노드의 바로 뒤 노드들에 p를 앞 노드로 더해 p 다음에 오던 순서를 지킨다.
+ * 그 뒤 노드가 바뀐 계획에서 이미 다른 길로 p 뒤에 있으면 더하지 않는다.
+ *   예: ci → rr → tsr → verify에서 tsr을 ci 뒤로 옮기면 ci → rr, tsr (나란히) → verify (verify의 after = [rr, tsr])
+ * 앞 노드가 그대로면(같은 노드들이면) 계획을 그대로 돌려준다 (목록 순서도 건드리지 않는다).
+ * 목록이 흐름대로(앞 노드가 늘 먼저) 적혀 있었으면 옮긴 뒤에도 흐름대로 자리를 잡는다. 흐름과 다르게 적힌 목록은 순서를 그대로 둔다
+ * (순서를 바꾸면 그래프 배치가 바뀔 수 있는데, 옮긴 노드와 상관없는 순서까지 기록 없이 바뀐다).
+ * 순환, 없는 노드, 자기 자신은 여기서 막지 않는다 (parsePlan이 막는다)
+ */
+export function moveNode(plan: Plan, id: string, after: string[]): PlanInput {
+  const nodes = plan.nodes.map(shape);
+  const target = nodes.find(n => n.id === id);
+  if (!target) return { title: plan.title, nodes };
+  const next = [...new Set(after)];
+  if (sameList(next, target.after)) return { title: plan.title, nodes };
+  const ordered = inFlowOrder(nodes);
+  const dropped = target.after.filter(p => !next.includes(p));
+  target.after = next;
+  const parents = new Map(nodes.map(n => [n.id, n.after]));
+  /** x에서 앞 노드 쪽으로 올라가 top에 닿는가 (바뀐 계획에서) */
+  const reaches = (x: string, top: string) => {
+    const seen = new Set<string>();
+    const stack = [...(parents.get(x) ?? [])];
+    while (stack.length) {
+      const y = stack.pop()!;
+      if (y === top) return true;
+      if (seen.has(y)) continue;
+      seen.add(y);
+      stack.push(...(parents.get(y) ?? []));
+    }
+    return false;
+  };
+  // 뒤 노드는 흐름 순서로 본다 (서로 앞뒤인 뒤 노드는 앞의 것부터). 앞의 뒤 노드에 더한 선으로 닿는 뒤 노드에는 더하지 않는다.
+  // 목록이 흐름과 다르게 적혀 있어도 결과가 같다
+  const rank = new Map(flowOrder(nodes).map((n, i) => [n.id, i]));
+  const children = nodes.filter(n => n.after.includes(id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
+  for (const s of children) {
+    // 더하는 앞 노드는 옮긴 노드 바로 앞에 둔다 (← rr, tsr: 흐름에서 먼저 오던 것이 먼저)
+    const keep = dropped.filter(p => !reaches(s.id, p));
+    if (keep.length) s.after.splice(s.after.indexOf(id), 0, ...keep);
+  }
+  return { title: plan.title, nodes: ordered ? flowOrder(nodes) : nodes };
+}
+
+/** 목록이 흐름대로인가: 모든 노드의 앞 노드가 그 노드보다 먼저 나온다 */
+function inFlowOrder(nodes: NodeInput[]): boolean {
+  const seen = new Set<string>();
+  const ids = new Set(nodes.map(n => n.id));
+  for (const n of nodes) {
+    if (n.after.some(a => ids.has(a) && !seen.has(a))) return false;
+    seen.add(n.id);
+  }
+  return true;
+}
+
+/** 앞 노드가 늘 먼저 나오게 줄을 세운다. 그럴 수 있는 노드 중 원래 목록에서 앞에 있던 것을 먼저 둔다 (이미 흐름대로면 그대로). 순환이 있으면 그대로 둔다 */
+function flowOrder(nodes: NodeInput[]): NodeInput[] {
+  const ids = new Set(nodes.map(n => n.id));
+  const placed = new Set<string>();
+  const out: NodeInput[] = [];
+  while (out.length < nodes.length) {
+    const ready = nodes.find(n => !placed.has(n.id) && n.after.every(a => placed.has(a) || !ids.has(a)));
+    if (!ready) return nodes;
+    placed.add(ready.id);
+    out.push(ready);
+  }
+  return out;
+}
+
 /** 노드 하나를 뺀다. 그 노드 다음에 오던 노드는 빠진 노드의 앞 노드로 잇는다 */
 export function removeNode(plan: Plan, id: string): PlanInput {
   const gone = plan.nodes.find(n => n.id === id);
