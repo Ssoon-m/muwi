@@ -4,8 +4,10 @@
 const CIRCLED = ["", "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"];
 export const circled = (n) => CIRCLED[n] ?? `(${n})`;
 
-/** 이보다 짧은 막대(전체 시간에 대한 비율)는 글 없이 작은 막대로 그린다 */
-const SMALL = 0.004;
+/** 이보다 좁은 막대(px)는 글을 담지 못하니 글 없이 색을 채운 작은 막대로 그린다 */
+const SMALL_PX = 32;
+/** 막대의 가장 작은 너비(px). 아주 짧은 구간도 이만큼은 그린다 */
+export const MIN_BAR = 8;
 
 /** 계획이 바뀐 표시(◆) 사이의 가장 작은 틈(px) */
 const MARK_GAP = 4;
@@ -18,16 +20,18 @@ export const BAR = 24, STEP = 28;
 export const laneHeight = (rows) => 8 + Math.max(1, rows) * STEP - (STEP - BAR);
 
 /**
- * 한 줄 안에서 시간이 겹치는 막대를 층으로 나눈다 (시작 순서로, 앞 막대가 이미 끝난 첫 층에 놓는다).
+ * 한 줄 안에서 겹치는 막대를 층으로 나눈다 (시작 순서로, 앞 막대가 이미 끝난 첫 층에 놓는다). 화면의 자리(px0, px1)가 있으면 그것으로, 없으면 시간(from, to)으로 본다.
  * 막대마다 row(0부터)를 붙이고 층 수를 준다. 한 쪽이 노드 하나를 기다리면서 다른 노드를 하면 두 막대가 겹친다
  */
 export function stackRows(bars) {
   const ends = [];
   const rowOf = new Map();
-  for (const x of [...bars].sort((a, b) => a.from - b.from)) {
-    let row = ends.findIndex((end) => end <= x.from);
+  // 화면의 자리(px0~px1)가 있으면 그것으로 겹침을 본다. 아주 짧은 구간도 가장 작은 너비만큼 자리를 차지한다
+  const from = (x) => x.px0 ?? x.from, to = (x) => x.px1 ?? x.to;
+  for (const x of [...bars].sort((a, b) => from(a) - from(b))) {
+    let row = ends.findIndex((end) => end <= from(x));
     if (row < 0) row = ends.length;
-    ends[row] = Math.max(x.to, x.from);
+    ends[row] = Math.max(to(x), from(x));
     rowOf.set(x, row);
   }
   return { bars: bars.map((x) => ({ ...x, row: rowOf.get(x) })), rows: Math.max(1, ends.length) };
@@ -35,11 +39,12 @@ export function stackRows(bars) {
 
 /**
  * 시간 축에 놓을 막대와 계획이 바뀐 표시. now: 아직 이어지는 구간을 늘릴 지금 (ms). 일어난 일이 없으면 null.
- * left·width는 전체 시간에 대한 백분율 문자열이다.
- * 줄(lanes): rows(층 수), height(줄 높이). 겹치는 막대는 층을 나눠 쌓는다 (stackRows)
+ * left·width는 시간 축의 너비에 대한 백분율 문자열이다. trackPx: 시간 축의 너비(px). 모르면(null) 어림한다.
+ * 줄(lanes): rows(층 수), height(줄 높이). 화면에서 겹치는 막대는 층을 나눠 쌓는다 (stackRows)
  * 막대: tone(그릴 색: done·doing·waiting·blocked), label(막대에 쓸 글), small(글 없이 작은 막대로 그린다), i(구간의 순번), row(층), 그 구간(segment)의 값.
+ * 막대는 가장 작은 너비(MIN_BAR)만큼은 그리고, 오른쪽 끝을 넘지 않게 안으로 들인다.
  * 닫힌 세션이나 다른 작업으로 간 세션의 구간(cut)은 core가 끝낸 때까지만 그린다
- * 계획이 바뀐 표시(marks)는 화면에서 겹치면 하나로 합친다 (groupMarks). trackPx: 시간 축의 너비(px). 모르면 어림한다
+ * 계획이 바뀐 표시(marks)는 화면에서 겹치면 하나로 합친다 (groupMarks)
  */
 export function timelineLayout(timeline, now, trackPx) {
   const segs = (timeline?.segments ?? []).map((x, i) => ({ ...x, i, from: Date.parse(x.start), to: x.end ? Date.parse(x.end) : now }));
@@ -48,15 +53,22 @@ export function timelineLayout(timeline, now, trackPx) {
   const t0 = Math.min(...segs.map((x) => x.from), ...marks.map((m) => m.from));
   const span = Math.max(1000, ...segs.map((x) => x.to - t0), ...marks.map((m) => m.from - t0));
   const share = (ms) => `${Math.max(0, Math.min(100, (ms / span) * 100)).toFixed(3)}%`;
+  const track = trackPx == null ? TRACK_GUESS : Math.max(1, trackPx);
+  const px = (ms) => (ms / span) * track;
+  const pct = (x) => `${Math.max(0, Math.min(100, (x / track) * 100)).toFixed(3)}%`;
   // 여러 번 한 노드는 막대마다 몇 번째인지 붙인다
   const several = new Set(segs.filter((x) => x.attempt > 1).map((x) => x.node));
   const bar = (x) => {
     const head = x.kind === "waiting" ? `응답 대기 · ${x.title}` : x.kind === "blocked" ? `막힘 · ${x.title}` : `${x.title}${several.has(x.node) ? circled(x.attempt) : ""}`;
+    const w = px(x.to - x.from), shown = Math.max(w, MIN_BAR);
+    const px0 = Math.max(0, Math.min(px(x.from - t0), track - shown));
     return {
       ...x,
-      left: share(x.from - t0),
-      width: share(x.to - x.from),
-      small: Boolean(x.instant) || x.to - x.from < span * SMALL,
+      left: pct(px0),
+      width: pct(w),
+      px0,
+      px1: px0 + shown,
+      small: Boolean(x.instant) || w < SMALL_PX,
       tone: x.kind === "doing" ? (x.done ? "done" : "doing") : x.kind,
       label: `${head}${x.gone ? " · 빠짐" : ""}${x.note ? ` · ${x.note}` : ""}`,
     };
@@ -68,7 +80,7 @@ export function timelineLayout(timeline, now, trackPx) {
       const { bars, rows } = stackRows(segs.filter((x) => x.lane === l.key).map(bar));
       return { ...l, bars, rows, height: laneHeight(rows) };
     }),
-    marks: groupMarks(marks.map((m) => ({ ...m, f: (m.from - t0) / span, left: share(m.from - t0) })), trackPx > 0 ? trackPx : TRACK_GUESS),
+    marks: groupMarks(marks.map((m) => ({ ...m, f: (m.from - t0) / span, left: share(m.from - t0) })), track),
     ticks: [0, 0.25, 0.5, 0.75].map((f) => ({ at: t0 + span * f, left: share(span * f) })),
     // 시간 축의 오른쪽 끝. open: 이어지는 구간이 있어 지금까지 늘어난다 (없으면 마지막 기록의 시각)
     end: { at: t0 + span, open: segs.some((x) => !x.end) },
@@ -107,3 +119,6 @@ export function groupMarks(marks, trackPx) {
   }
   return out.map((g) => ({ items: g.items, text: markText(g.items), left: `${((g.x / trackPx) * 100).toFixed(3)}%` }));
 }
+
+/** 마우스를 올린 표시: 그 시각(at)의 변경이 든 표시. 가까운 표시와 합쳐져도 따라간다. 없으면 null */
+export const markAt = (groups, at) => groups.find((g) => g.items.some((m) => m.at === at)) ?? null;

@@ -12,7 +12,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { redoChip, redoLine } from "./cards.js";
 import { LANE, justShelved, laneTargets, layoutLanes, togglePin } from "./lanes.js";
 import { claimSeen, seenWorks, talksOf } from "./seen.js";
-import { markWidth, STEP, timelineLayout } from "./timeline.js";
+import { markAt, markWidth, MIN_BAR, STEP, timelineLayout } from "./timeline.js";
 import {
   exec, home, theme, watchFolder, checking, shared, setShared, agents, panes, terminals, focused, updates, run, notify,
   layout as shownLayout, props as blockProps, window as appWindow, settings,
@@ -35,6 +35,8 @@ const PLACE_NAME = { bottom: "아래", top: "위" };
 const TIMELINE_HEAD = 24;
 /** 펼친 타임라인의 가장 큰 높이: 큰 그래프 자리의 이 비율, 그리고 이 픽셀. 넘치는 줄은 안에서 세로로 넘긴다 (시간 축과 계획 바뀜 줄은 그대로) */
 const TIMELINE_SHARE = 0.4, TIMELINE_MAX = 220;
+/** 펼친 타임라인의 좌우 여백, 줄 이름의 너비, 줄 이름과 시간 축 사이. 시간 축의 너비를 셀 때도 쓴다 */
+const TL_PAD = 12, TL_LABEL = 52, TL_GAP = 8;
 /** 지도 줄의 높이: 펼쳤을 때(지도 한 줄)와 접었을 때. 큰 그래프 줄 수를 셀 때 뺀다 */
 const STRIP_OPEN = 120, STRIP_FOLDED = 25;
 /** 오른쪽 기록 칸의 가장 좁은 너비 */
@@ -325,8 +327,10 @@ export default class Muwi extends View {
     this.lanes = new Map();
     /** 타임라인을 펼친 큰 그래프들 (작업). 그래프마다 따로 열고 닫는다 */
     this.timelineOpen = new Set();
-    /** 마우스를 올린 타임라인의 ◆ ("작업:순번"). 그때를 지나는 세로선을 그 동안만 긋는다 */
+    /** 마우스를 올린 타임라인의 ◆ ({ work, at(그 변경의 시각), frame(마지막으로 그린 때) }). 그때를 지나는 세로선을 그 동안만 긋는다 */
     this.markHover = null;
+    /** 그린 횟수. ◆에 올린 마우스가 아직 유효한지(그 타임라인을 바로 앞에도 그렸는지) 보는 데 쓴다 */
+    this.frame = 0;
     /** 그래프 배치에 넘기는 크기(그래프 하나를 그리는 곳, 타임라인을 접었을 때), 보이는 픽셀. 쓸 때는 배율을 뺀 canvasSize를 쓴다 */
     this.fitPx = null;
     /** 기록 칸과 머리줄에 나오는 작업 (큰 그래프를 눌러 고름). 없으면 보는 중인 작업. 칸마다 따로다 */
@@ -832,6 +836,7 @@ export default class Muwi extends View {
   }
 
   render(_cx) {
+    this.frame += 1;
     const t = theme();
     const now = Date.now();
     const variant = this.variant();
@@ -2091,12 +2096,18 @@ export default class Muwi extends View {
    */
   timeline(t, view, now, lane) {
     const c = this.colors(t);
-    const LABEL = 52;
-    // 시간 축의 너비: 큰 그래프 자리에서 좌우 여백(24), 줄 이름, 그 사이(8)를 뺀 것. 겹치는 ◆를 합치는 데 쓴다
+    // 시간 축의 너비: 큰 그래프 자리에서 좌우 여백, 줄 이름, 그 사이를 뺀 것. 겹치는 ◆를 합치고 막대를 놓는 데 쓴다
     const area = lane?.areaPx ? unzoom(lane.areaPx) : null;
-    const T = timelineLayout(view.timeline, now, area ? area.width - 24 - LABEL - 8 : null);
-    if (!T) return div().flex_none().bg(t.surface).px(12).pb(10).text_size(11).text_color(t.dim).child("아직 일어난 일이 없어요");
-    const hovered = T.marks.find((_g, i) => this.markHover === `${view.work}:${i}`);
+    const T = timelineLayout(view.timeline, now, area ? area.width - 2 * TL_PAD - TL_LABEL - TL_GAP : null);
+    if (!T) return div().flex_none().bg(t.surface).px(TL_PAD).pb(10).text_size(11).text_color(t.dim).child("아직 일어난 일이 없어요");
+    // 마우스를 올린 ◆: 그 시각의 변경이 든 표시 (가까운 ◆와 합쳐져도 따라간다).
+    // 바로 앞에 이 타임라인을 그리지 않았거나(그래프가 바뀌거나 접혔다) 그 시각의 표시가 없으면, ◆에서 떠난 것을 알 길이 없었으니 놓는다
+    const hv = this.markHover?.work === view.work ? this.markHover : null;
+    const hovered = hv && hv.frame >= this.frame - 1 ? markAt(T.marks, hv.at) : null;
+    if (hv) {
+      if (hovered) hv.frame = this.frame;
+      else this.markHover = null;
+    }
     const guides = () => (hovered?.items ?? []).map((m) => div().absolute().top(0).bottom(0).left(m.left).w(1).bg(tint(t.accent, 0.6)));
     const bar = (x) => {
       const color = x.gone ? t.muted : c[x.tone];
@@ -2108,7 +2119,7 @@ export default class Muwi extends View {
       ].filter(Boolean).join("\n");
       // 짧은 막대는 글 없이 색을 채운 작은 막대로 그린다 (얇은 선으로 그리면 막대로 보이지 않는다)
       const fill = x.gone ? 0.12 : x.small ? (picked ? 0.8 : 0.55) : picked ? 0.45 : 0.24;
-      return div().id(`timeline-bar-${view.work}-${x.i}`).absolute().top(4 + x.row * STEP).h(24).left(x.left).w(x.width).min_w(8).rounded(x.small ? 3 : 4).overflow_hidden()
+      return div().id(`timeline-bar-${view.work}-${x.i}`).absolute().top(4 + x.row * STEP).h(24).left(x.left).w(x.width).min_w(MIN_BAR).rounded(x.small ? 3 : 4).overflow_hidden()
         .bg(tint(color, fill)).border(picked ? 1.5 : 1).border_color(tint(color, x.gone ? 0.4 : picked ? 1 : 0.75))
         .px(x.small ? 0 : 5).flex().items_center().cursor_pointer()
         .tooltip(tip)
@@ -2125,12 +2136,21 @@ export default class Muwi extends View {
         .when(!x.small, (el) => el.child(div().truncate().text_size(10.5).text_color(x.gone ? t.muted : t.foreground).child(x.label)));
     };
     // 겹치는 막대가 있는 줄은 층 수만큼 높다. 줄 이름은 첫 층에 둔다
-    const row = (l) => h_flex().flex_none().h(l.height).items_start().gap(8)
-      .child(h_flex().w(LABEL).h(32).flex_none().items_center().text_size(10.5).text_color(t.muted).child(l.name))
+    const row = (l) => h_flex().flex_none().h(l.height).items_start().gap(TL_GAP)
+      .child(h_flex().w(TL_LABEL).h(32).flex_none().items_center().text_size(10.5).text_color(t.muted).child(l.name))
       .child(div().relative().flex_1().min_w(0).h(l.height).children([...guides(), ...l.bars.map(bar)]));
-    const plan = h_flex().h(22).items_center().gap(8)
-      .child(div().w(LABEL).flex_none().text_size(10).text_color(t.dim).child("계획 바뀜"))
-      .child(div().relative().flex_1().min_w(0).h(22).children(T.marks.map((g, i) => {
+    const plan = h_flex().h(22).items_center().gap(TL_GAP)
+      .child(div().w(TL_LABEL).flex_none().text_size(10).text_color(t.dim).child("계획 바뀜"))
+      .child(div().relative().flex_1().min_w(0).h(22)
+        // ◆가 다시 그리며 사라지면(가까운 ◆와 합쳐지거나 자리가 바뀌면) 그 ◆에서 떠났다는 알림이 오지 않는다. 마우스가 이 줄 밖에서 움직이면 놓는다
+        .on_window_mouse_move((e, cx) => {
+          if (this.markHover?.work !== view.work) return;
+          const b = e.bounds, p = e.position;
+          if (b && p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height) return;
+          this.markHover = null;
+          cx.notify();
+        })
+        .children(T.marks.map((g) => {
         // 가까워서 하나로 합친 표시는 바뀐 일을 시간 순서로 모두 보여 준다
         const tip = g.items.map((m) => [
           `계획 바뀜 · ${m.by === "human" ? "사람" : "AI"} · ${clock(m.at)}`,
@@ -2139,21 +2159,21 @@ export default class Muwi extends View {
           m.removed.length ? `뺌: ${m.removed.join(", ")}` : null,
           m.changed.length ? `바꿈: ${m.changed.join(", ")}` : null,
         ].filter(Boolean).join("\n")).join("\n\n");
-        const key = `${view.work}:${i}`;
+        const first = g.items[0].at;
         // 너비는 합칠 때 어림한 너비 그대로 (그래야 옆 표시와 겹치지 않는다)
-        return div().id(`timeline-mark-${view.work}-${i}`).absolute().top(2).left(g.left).w(markWidth(g.items)).h(18).flex().items_center().justify_center().rounded(4)
+        return div().id(`timeline-mark-${view.work}-${Date.parse(first)}`).absolute().top(2).left(g.left).w(markWidth(g.items)).h(18).flex().items_center().justify_center().rounded(4)
           .bg(tint(t.accent, hovered === g ? 0.3 : 0.14)).border(1).border_color(tint(t.accent, 0.5)).text_size(10).text_color(t.accent)
           .tooltip(tip)
           .on_hover((on, cx) => {
-            if (on) this.markHover = key;
-            else if (this.markHover === key) this.markHover = null;
+            if (on) this.markHover = { work: view.work, at: first, frame: this.frame };
+            else if (this.markHover?.work === view.work && g.items.some((m) => m.at === this.markHover.at)) this.markHover = null;
             cx.notify();
           })
           .child(g.text);
       })));
     // 오른쪽 끝: 이어지는 구간이 있으면 지금, 없으면 마지막 기록의 시각
-    const axis = h_flex().h(18).items_center().gap(8)
-      .child(div().w(LABEL).flex_none().text_size(10).text_color(t.dim).child(dur(T.span)))
+    const axis = h_flex().h(18).items_center().gap(TL_GAP)
+      .child(div().w(TL_LABEL).flex_none().text_size(10).text_color(t.dim).child(dur(T.span)))
       .child(div().relative().flex_1().min_w(0).h(18).children([
         ...T.ticks.map((k) => div().absolute().top(2).left(k.left).text_size(9.5).text_color(t.dim).child(clock(new Date(k.at).toISOString()))),
         div().absolute().top(2).right(0).text_size(9.5).text_color(t.dim).child(T.end.open ? "지금" : clock(new Date(T.end.at).toISOString())),
@@ -2162,7 +2182,7 @@ export default class Muwi extends View {
     const cap = Math.min(TIMELINE_MAX, area ? area.height * TIMELINE_SHARE : TIMELINE_MAX);
     const content = T.lanes.reduce((sum, l) => sum + l.height, 0) + 2 * Math.max(0, T.lanes.length - 1);
     const rowsH = Math.min(content, Math.max(32, cap - 56));
-    return v_flex().flex_none().min_w(0).bg(t.surface).pt(2).px(12).pb(10).gap(2)
+    return v_flex().flex_none().min_w(0).bg(t.surface).pt(2).px(TL_PAD).pb(10).gap(2)
       .child(axis).child(plan)
       .child(v_flex().id(`timeline-rows-${view.work}`).flex_none().h(rowsH).min_w(0).gap(2)
         .when(content > rowsH, (el) => el.overflow_y_scrollbar())

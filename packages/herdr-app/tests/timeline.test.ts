@@ -1,7 +1,7 @@
 // 큰 그래프 아래 타임라인의 자리와 글 (app/muwi/timeline.js). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupMarks, laneHeight, markText, markWidth, stackRows, timelineLayout } from '../app/muwi/timeline.js';
+import { groupMarks, laneHeight, markAt, markText, markWidth, MIN_BAR, stackRows, timelineLayout } from '../app/muwi/timeline.js';
 
 const at = (m: number) => `2026-01-01T00:${String(m).padStart(2, '0')}:00.000Z`;
 const seg = (node: string, attempt: number, lane: string, kind: string, start: number, end: number | null, extra = {}) =>
@@ -96,4 +96,58 @@ test('계획이 바뀐 표시: 오른쪽 끝을 넘으면 안으로 들이고, �
   const [wide] = groupMarks([mark(0.99), ...many], 600);
   assert.equal(wide.text, '◆ +11');
   assert.equal(wide.left, `${(((600 - markWidth(wide.items)) / 600) * 100).toFixed(3)}%`);
+});
+
+test('계획이 바뀐 표시: 앞 표시들과 줄줄이 겹치면 한 번에 합친다 (끝에서 안으로 들인 표시가 앞 표시를 다시 덮을 때)', () => {
+  const mark = (x: number) => ({ f: x / 600, from: x, at: `t${x}`, left: '', added: ['n'], removed: [], changed: [] });
+  // 520 / 562에 9개 / 600(끝 → 안으로) — 끝 표시가 들어오며 562의 표시가 넓어져 다시 안으로 들고, 520과 겹친다
+  const G = groupMarks([mark(520), ...Array.from({ length: 9 }, () => mark(562)), mark(600)], 600);
+  assert.deepEqual(G.map((g: any) => [g.text, g.left]), [['◆ +11', `${((520 / 600) * 100).toFixed(3)}%`]]);
+});
+
+test('timelineLayout은 시간 축의 너비로 ◆를 합친다. 모르면(null) 어림하고, 0 이하면 1px로 본다', () => {
+  const lanes = [{ key: 's1', sub: false, name: '세션' }];
+  const segments = [seg('a', 1, 's1', 'doing', 0, 50, { done: true })];
+  const marks = [{ at: at(30), by: 'ai', added: ['b'], removed: [], changed: [] }, { at: at(31), by: 'ai', added: ['c'], removed: [], changed: [] }];
+  // 50분 중 1분 차이: 4000px에서는 80px 떨어져 따로, 600px(어림)에서는 12px, 300px에서는 6px라 겹쳐 하나
+  assert.equal(timelineLayout({ segments, lanes, marks }, 0, 4000).marks.length, 2);
+  assert.equal(timelineLayout({ segments, lanes, marks }, 0, null).marks.length, 1);
+  assert.equal(timelineLayout({ segments, lanes, marks }, 0, 300).marks.length, 1);
+  for (const w of [0, -40]) {
+    const T = timelineLayout({ segments, lanes, marks }, 0, w);
+    assert.deepEqual(T.marks.map((g: any) => [g.text, g.left]), [['◆ +2', '0.000%']]);
+  }
+});
+
+test('짧은 막대: 글을 담지 못할 만큼 좁으면(시작과 끝을 한꺼번에 적지 않았어도) 작은 막대. 화면에서 겹치면 층을 나누고, 오른쪽 끝을 넘지 않는다', () => {
+  const lanes = [{ key: 's1', sub: false, name: '세션' }];
+  const T = timelineLayout({
+    segments: [
+      seg('long', 1, 's1', 'doing', 0, 10, { done: true }),
+      seg('short', 1, 's1', 'doing', 10, 11, { done: true }),
+      // 몇 초 차이로 한꺼번에 적은 두 노드: 시간은 겹치지 않지만 화면에서는 가장 작은 너비만큼 겹친다
+      { ...seg('x', 1, 's1', 'doing', 30, 30, { done: true, instant: true }), start: '2026-01-01T00:30:00.000Z', end: '2026-01-01T00:30:00.000Z' },
+      { ...seg('y', 1, 's1', 'doing', 30, 30, { done: true, instant: true }), start: '2026-01-01T00:30:05.000Z', end: '2026-01-01T00:30:05.000Z' },
+      // 마지막 기록: 한꺼번에 적은 노드가 시간 축의 끝에 놓인다
+      seg('last', 1, 's1', 'doing', 50, 50, { done: true, instant: true }),
+    ],
+    lanes,
+    marks: [],
+  }, 0, 500);
+  const by = Object.fromEntries(T.lanes[0].bars.map((b: any) => [b.node, b]));
+  // 50분에 500px: 10분은 100px(글), 1분은 10px(작은 막대)
+  assert.deepEqual([by.long.small, by.short.small], [false, true]);
+  assert.deepEqual([by.x.row, by.y.row], [0, 1]);
+  assert.equal(by.last.left, `${(((500 - MIN_BAR) / 500) * 100).toFixed(3)}%`);
+});
+
+test('마우스를 올린 표시는 그 변경의 시각으로 찾는다. 가까운 표시와 합쳐져도 따라가고, 없으면 null', () => {
+  const mark = (x: number, at: string) => ({ f: x / 600, from: x, at, left: '', added: ['n'], removed: [], changed: [] });
+  const apart = groupMarks([mark(100, 'a'), mark(300, 'b')], 600);
+  assert.equal(markAt(apart, 'b'), apart[1]);
+  // 너비가 줄어 두 표시가 합쳐졌다: b에 올려 둔 마우스는 합친 표시를 가리킨다
+  const merged = groupMarks([mark(100, 'a'), mark(300, 'b')].map((m) => ({ ...m, f: m.f / 10 })), 600);
+  assert.equal(merged.length, 1);
+  assert.equal(markAt(merged, 'b'), merged[0]);
+  assert.equal(markAt(merged, 'gone'), null);
 });
