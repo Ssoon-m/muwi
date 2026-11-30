@@ -88,6 +88,8 @@ test('계획이 바뀐 표시: 오른쪽 끝을 넘으면 안으로 들이고, �
   const w = markWidth([mark(0)]);
   const [end] = groupMarks([mark(1)], 600);
   assert.equal(end.left, `${(((600 - w) / 600) * 100).toFixed(3)}%`);
+  // 표시는 안으로 들여도 세로선은 실제 시각(끝)에 긋는다
+  assert.deepEqual(end.items.map((m: any) => m.left), ['100.000%']);
   // 끝 표시를 안으로 들이면(600-w) 0.9(540px)의 표시와 겹친다 → 합친다. 합친 표시는 앞 표시의 자리에 그대로 들어간다
   const G = groupMarks([mark(0.9), mark(1)], 600);
   assert.deepEqual(G.map((g: any) => [g.left, g.text, g.items.length]), [['90.000%', '◆ +2', 2]]);
@@ -190,6 +192,10 @@ test('마우스가 ◆의 상자 안에 있는가: 줄의 상자(창 좌표)와 
   assert.equal(overMark(g, { x: 651, y: 150 }, row, 600, 2), false);
   // 표시가 옮겨 가 마우스가 줄 안의 빈 곳에 남았다
   assert.equal(overMark({ ...g, x: 100 }, { x: 651, y: 120 }, row, 600, 2), false);
+  // 어림한 너비(600)로 놓았는데 실제 줄은 900px(배율 1): 표시는 줄 너비의 비율(300/600 → 450px)에 있다
+  const real = { x: 0, y: 0, width: 900, height: 22 };
+  assert.equal(overMark(g, { x: 451, y: 5 }, real, 600, 1), true);
+  assert.equal(overMark(g, { x: 301, y: 5 }, real, 600, 1), false);
   // 배율 1, 표시가 줄보다 넓다(아주 좁은 칸): 줄 밖으로 나간 부분도 표시의 상자
   const narrow = { x: 10, y: 0, width: 20, height: 22 };
   assert.equal(overMark({ ...g, x: 0 }, { x: 10 + w - 1, y: 5 }, narrow, 20, 1), true);

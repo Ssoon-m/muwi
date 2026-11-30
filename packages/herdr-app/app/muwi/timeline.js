@@ -124,7 +124,7 @@ export const markAt = (groups, at) => groups.find((g) => g.items.some((m) => m.a
  * 마우스를 올린 ◆를 이번에도 그 표시로 볼까. hover: { work, at(올린 표시의 첫 변경 시각), frame(마지막으로 그린 때) }.
  * 마우스 밑의 ◆는 계획 바뀜 줄이 마우스가 움직일 때마다 정하고(markUnder), 줄을 떠나면 놓는다. 여기서는 그 사이에 다시 그리며 생긴 일만 본다.
  * 놓는 때(null): 바로 앞에 이 타임라인을 그리지 않았다(그래프가 바뀌거나 접혔다), 그 시각의 표시가 없거나 앞 표시에 합쳐졌다.
- * 뒤 표시가 합쳐 들어온 것은 그대로 둔다 (자리가 같다). 마우스가 그대로인데 줄이 옮겨 간 것은 다음에 마우스가 움직일 때 바로잡힌다
+ * 뒤 표시가 합쳐 들어온 것은 그대로 둔다 (자리가 같다). 줄이 마우스 밑에서 옮겨 간 것은 창에서 마우스가 다음에 움직일 때 놓는다 (main.js)
  */
 export function keepHover(hover, { work, frame, groups }) {
   if (!hover || hover.work !== work || hover.frame < frame - 1) return null;
@@ -134,7 +134,8 @@ export function keepHover(hover, { work, frame, groups }) {
 
 /**
  * 마우스(point, 창 좌표)가 표시 g의 상자 안에 있는가. row: 계획 바뀜 줄의 상자(창 좌표), track: 놓을 때 쓴 시간 축의 너비(px), zoom: 창의 픽셀 / 그리는 픽셀.
- * 줄보다 넓은 표시(아주 좁은 칸)는 줄 밖으로 나간 부분도 상자로 본다
+ * 놓을 때 쓴 너비가 어림이어도(처음 그릴 때) 표시는 줄 너비의 비율로 놓이므로 row.width로 잰다.
+ * 아주 좁은 칸에서 표시가 줄보다 넓으면 줄 밖으로 나간 부분도 여기서는 상자로 보지만, 줄 밖에서는 마우스 움직임이 오지 않아 고를 수 없다
  */
 export function overMark(g, point, row, track, zoom) {
   const left = row.x + (g.x / track) * row.width;
