@@ -1,7 +1,7 @@
 // 큰 그래프 아래 타임라인의 자리와 글 (app/muwi/timeline.js). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupMarks, laneHeight, markAt, markText, markWidth, MIN_BAR, stackRows, timelineLayout } from '../app/muwi/timeline.js';
+import { groupMarks, keepHover, laneHeight, markAt, markText, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../app/muwi/timeline.js';
 
 const at = (m: number) => `2026-01-01T00:${String(m).padStart(2, '0')}:00.000Z`;
 const seg = (node: string, attempt: number, lane: string, kind: string, start: number, end: number | null, extra = {}) =>
@@ -119,15 +119,20 @@ test('timelineLayout은 시간 축의 너비로 ◆를 합친다. 모르면(null
   }
 });
 
-test('짧은 막대: 글을 담지 못할 만큼 좁으면(시작과 끝을 한꺼번에 적지 않았어도) 작은 막대. 화면에서 겹치면 층을 나누고, 오른쪽 끝을 넘지 않는다', () => {
+test('짧은 막대: 글을 담지 못할 만큼(32px 미만) 좁으면 작은 막대. 층은 시간으로만 나누고(화면에서만 겹치는 것은 같은 층), 오른쪽 끝을 넘지 않는다', () => {
   const lanes = [{ key: 's1', sub: false, name: '세션' }];
   const T = timelineLayout({
     segments: [
       seg('long', 1, 's1', 'doing', 0, 10, { done: true }),
       seg('short', 1, 's1', 'doing', 10, 11, { done: true }),
-      // 몇 초 차이로 한꺼번에 적은 두 노드: 시간은 겹치지 않지만 화면에서는 가장 작은 너비만큼 겹친다
+      // 작은 막대 바로 뒤에 이어 시작한 긴 구간: 작은 막대가 8px로 넓혀져 화면에서 겹쳐도 같은 층
+      seg('next', 1, 's1', 'doing', 11, 20, { done: true }),
+      // 몇 초 차이로 한꺼번에 적은 두 노드: 시간은 겹치지 않으니 같은 층 (작은 막대끼리는 겹쳐 그린다)
       { ...seg('x', 1, 's1', 'doing', 30, 30, { done: true, instant: true }), start: '2026-01-01T00:30:00.000Z', end: '2026-01-01T00:30:00.000Z' },
       { ...seg('y', 1, 's1', 'doing', 30, 30, { done: true, instant: true }), start: '2026-01-01T00:30:05.000Z', end: '2026-01-01T00:30:05.000Z' },
+      // 3.1분(31px)과 3.3분(33px): 32px 경계
+      { ...seg('b31', 1, 's1', 'doing', 32, 35, { done: true }), end: '2026-01-01T00:35:06.000Z' },
+      { ...seg('b33', 1, 's1', 'doing', 40, 43, { done: true }), end: '2026-01-01T00:43:18.000Z' },
       // 마지막 기록: 한꺼번에 적은 노드가 시간 축의 끝에 놓인다
       seg('last', 1, 's1', 'doing', 50, 50, { done: true, instant: true }),
     ],
@@ -136,9 +141,13 @@ test('짧은 막대: 글을 담지 못할 만큼 좁으면(시작과 끝을 한�
   }, 0, 500);
   const by = Object.fromEntries(T.lanes[0].bars.map((b: any) => [b.node, b]));
   // 50분에 500px: 10분은 100px(글), 1분은 10px(작은 막대)
-  assert.deepEqual([by.long.small, by.short.small], [false, true]);
-  assert.deepEqual([by.x.row, by.y.row], [0, 1]);
+  assert.deepEqual([by.long.small, by.short.small, by.next.small, by.x.small, by.b31.small, by.b33.small], [false, true, false, true, true, false]);
+  assert.equal(T.lanes[0].rows, 1);
   assert.equal(by.last.left, `${(((500 - MIN_BAR) / 500) * 100).toFixed(3)}%`);
+  assert.equal(T.track, 500);
+  // 너비가 0 이하면 1px로 보고, 막대는 모두 왼쪽 끝에 (층은 그대로 시간으로)
+  const flat = timelineLayout({ segments: [seg('a', 1, 's1', 'doing', 0, 10), seg('b', 1, 's1', 'doing', 10, 20)], lanes, marks: [] }, 0, 0);
+  assert.deepEqual([flat.track, flat.lanes[0].rows, flat.lanes[0].bars.map((b: any) => b.left)], [1, 1, ['0.000%', '0.000%']]);
 });
 
 test('마우스를 올린 표시는 그 변경의 시각으로 찾는다. 가까운 표시와 합쳐져도 따라가고, 없으면 null', () => {
@@ -150,4 +159,37 @@ test('마우스를 올린 표시는 그 변경의 시각으로 찾는다. 가까
   assert.equal(merged.length, 1);
   assert.equal(markAt(merged, 'b'), merged[0]);
   assert.equal(markAt(merged, 'gone'), null);
+});
+
+test('마우스를 올린 ◆: 바로 앞에 그 타임라인을 그렸고, 그래프 자리가 그대로이고, 그 표시가 그대로일 때만 유지한다', () => {
+  const mark = (x: number, at: string) => ({ f: x / 600, from: x, at, left: '', added: ['n'], removed: [], changed: [] });
+  const groups = groupMarks([mark(100, 'a'), mark(300, 'b')], 600);
+  const hover = { work: 'w', at: 'b', slots: 'w', frame: 10 };
+  const now = { work: 'w', frame: 11, slots: 'w', groups };
+  assert.equal(keepHover(hover, now), groups[1]);
+  assert.equal(keepHover(null, now), null);
+  assert.equal(keepHover(hover, { ...now, work: 'other' }), null);
+  // 한 번 이상 그리지 않았다 (그래프가 바뀌거나 타임라인을 접었다)
+  assert.equal(keepHover(hover, { ...now, frame: 12 }), null);
+  // 키보드로 터미널을 옮겨 그래프 자리가 바뀌었다
+  assert.equal(keepHover(hover, { ...now, slots: 'x\nw' }), null);
+  // 그 시각의 표시가 없다
+  assert.equal(keepHover({ ...hover, at: 'gone' }, now), null);
+  // b가 앞 표시 a에 합쳐졌다 (표시가 마우스 밑에서 옮겨 갔다) → 놓는다
+  const merged = groupMarks([mark(100, 'a'), mark(110, 'b')], 600);
+  assert.equal(keepHover(hover, { ...now, groups: merged }), null);
+  // 뒤 표시 b가 a에 합쳐 들어왔다 (a의 자리는 그대로) → 유지
+  assert.equal(keepHover({ ...hover, at: 'a' }, { ...now, groups: merged }), merged[0]);
+});
+
+test('마우스가 ◆의 상자 안에 있는가: 줄의 상자(창 좌표)와 배율로 잰다', () => {
+  const g = { x: 300, items: [{ added: ['n'], removed: [], changed: [] }] };
+  const w = markWidth(g.items);
+  // 배율 2: 줄은 창에서 x=50부터 1200px (그리는 600px). 표시는 50 + 600 = 650부터 2w
+  const row = { x: 50, y: 100, width: 1200, height: 44 };
+  assert.equal(overMark(g, { x: 651, y: 120 }, row, 600, 2), true);
+  assert.equal(overMark(g, { x: 650 + 2 * w + 1, y: 120 }, row, 600, 2), false);
+  assert.equal(overMark(g, { x: 651, y: 150 }, row, 600, 2), false);
+  // 표시가 옮겨 가 마우스가 줄 안의 빈 곳에 남았다
+  assert.equal(overMark({ ...g, x: 100 }, { x: 651, y: 120 }, row, 600, 2), false);
 });

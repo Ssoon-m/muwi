@@ -20,18 +20,17 @@ export const BAR = 24, STEP = 28;
 export const laneHeight = (rows) => 8 + Math.max(1, rows) * STEP - (STEP - BAR);
 
 /**
- * 한 줄 안에서 겹치는 막대를 층으로 나눈다 (시작 순서로, 앞 막대가 이미 끝난 첫 층에 놓는다). 화면의 자리(px0, px1)가 있으면 그것으로, 없으면 시간(from, to)으로 본다.
+ * 한 줄 안에서 시간이 겹치는 막대를 층으로 나눈다 (시작 순서로, 앞 막대가 이미 끝난 첫 층에 놓는다).
+ * 화면에서만 겹치는 것(가장 작은 너비로 넓힌 작은 막대)은 층을 나누지 않는다. 그러면 짧은 구간 하나 때문에 줄이 몇 층으로 높아진다. 작은 막대는 위에 겹쳐 그린다
  * 막대마다 row(0부터)를 붙이고 층 수를 준다. 한 쪽이 노드 하나를 기다리면서 다른 노드를 하면 두 막대가 겹친다
  */
 export function stackRows(bars) {
   const ends = [];
   const rowOf = new Map();
-  // 화면의 자리(px0~px1)가 있으면 그것으로 겹침을 본다. 아주 짧은 구간도 가장 작은 너비만큼 자리를 차지한다
-  const from = (x) => x.px0 ?? x.from, to = (x) => x.px1 ?? x.to;
-  for (const x of [...bars].sort((a, b) => from(a) - from(b))) {
-    let row = ends.findIndex((end) => end <= from(x));
+  for (const x of [...bars].sort((a, b) => a.from - b.from)) {
+    let row = ends.findIndex((end) => end <= x.from);
     if (row < 0) row = ends.length;
-    ends[row] = Math.max(to(x), from(x));
+    ends[row] = Math.max(x.to, x.from);
     rowOf.set(x, row);
   }
   return { bars: bars.map((x) => ({ ...x, row: rowOf.get(x) })), rows: Math.max(1, ends.length) };
@@ -40,11 +39,11 @@ export function stackRows(bars) {
 /**
  * 시간 축에 놓을 막대와 계획이 바뀐 표시. now: 아직 이어지는 구간을 늘릴 지금 (ms). 일어난 일이 없으면 null.
  * left·width는 시간 축의 너비에 대한 백분율 문자열이다. trackPx: 시간 축의 너비(px). 모르면(null) 어림한다.
- * 줄(lanes): rows(층 수), height(줄 높이). 화면에서 겹치는 막대는 층을 나눠 쌓는다 (stackRows)
+ * 줄(lanes): rows(층 수), height(줄 높이). 시간이 겹치는 막대는 층을 나눠 쌓는다 (stackRows)
  * 막대: tone(그릴 색: done·doing·waiting·blocked), label(막대에 쓸 글), small(글 없이 작은 막대로 그린다), i(구간의 순번), row(층), 그 구간(segment)의 값.
  * 막대는 가장 작은 너비(MIN_BAR)만큼은 그리고, 오른쪽 끝을 넘지 않게 안으로 들인다.
  * 닫힌 세션이나 다른 작업으로 간 세션의 구간(cut)은 core가 끝낸 때까지만 그린다
- * 계획이 바뀐 표시(marks)는 화면에서 겹치면 하나로 합친다 (groupMarks)
+ * 계획이 바뀐 표시(marks)는 화면에서 겹치면 하나로 합친다 (groupMarks). track: 놓을 때 쓴 시간 축의 너비(px)
  */
 export function timelineLayout(timeline, now, trackPx) {
   const segs = (timeline?.segments ?? []).map((x, i) => ({ ...x, i, from: Date.parse(x.start), to: x.end ? Date.parse(x.end) : now }));
@@ -61,13 +60,10 @@ export function timelineLayout(timeline, now, trackPx) {
   const bar = (x) => {
     const head = x.kind === "waiting" ? `응답 대기 · ${x.title}` : x.kind === "blocked" ? `막힘 · ${x.title}` : `${x.title}${several.has(x.node) ? circled(x.attempt) : ""}`;
     const w = px(x.to - x.from), shown = Math.max(w, MIN_BAR);
-    const px0 = Math.max(0, Math.min(px(x.from - t0), track - shown));
     return {
       ...x,
-      left: pct(px0),
+      left: pct(Math.max(0, Math.min(px(x.from - t0), track - shown))),
       width: pct(w),
-      px0,
-      px1: px0 + shown,
       small: Boolean(x.instant) || w < SMALL_PX,
       tone: x.kind === "doing" ? (x.done ? "done" : "doing") : x.kind,
       label: `${head}${x.gone ? " · 빠짐" : ""}${x.note ? ` · ${x.note}` : ""}`,
@@ -76,6 +72,7 @@ export function timelineLayout(timeline, now, trackPx) {
   return {
     start: t0,
     span,
+    track,
     lanes: (timeline.lanes ?? []).map((l) => {
       const { bars, rows } = stackRows(segs.filter((x) => x.lane === l.key).map(bar));
       return { ...l, bars, rows, height: laneHeight(rows) };
@@ -94,14 +91,14 @@ export function markText(items) {
   return ["◆", added ? `+${added}` : null, removed ? `−${removed}` : null].filter(Boolean).join(" ");
 }
 
-/** 표시 하나의 너비(px)를 글로 어림한다: 좌우 여백 10, 테두리 2, 글자마다 6.5 (10px 글씨) */
+/** 표시 하나의 너비(px)를 글로 어림한다: 글 양옆의 여유 10, 테두리 2, 글자마다 6.5 (10px 글씨). 표시는 이 너비로 그리고 글을 가운데 둔다 */
 export const markWidth = (items) => 12 + [...markText(items)].length * 6.5;
 
 /**
  * 계획이 바뀐 표시를 시간 순서로 놓으면서, 앞 표시와 겹칠 만큼 가까우면 앞 표시에 합친다.
  * 오른쪽 끝을 넘는 표시는 안으로 들이고, 그 때문에 앞 표시와 겹치면 또 합친다.
  * marks: f(시간 축에서의 비율 0~1)와 left(그 시각의 자리)가 붙은 표시. trackPx: 시간 축의 너비(px).
- * 표시마다 items(합친 표시들, 시간 순서), text(글), left(놓을 자리, 백분율 문자열)를 준다. 그때를 지나는 세로선은 items의 left에 긋는다
+ * 표시마다 items(합친 표시들, 시간 순서), text(글), x(놓을 자리, px), left(같은 자리, 백분율 문자열)를 준다. 그때를 지나는 세로선은 items의 left에 긋는다
  */
 export function groupMarks(marks, trackPx) {
   const out = [];
@@ -117,8 +114,29 @@ export function groupMarks(marks, trackPx) {
       fit(prev);
     }
   }
-  return out.map((g) => ({ items: g.items, text: markText(g.items), left: `${((g.x / trackPx) * 100).toFixed(3)}%` }));
+  return out.map((g) => ({ items: g.items, text: markText(g.items), x: g.x, left: `${((g.x / trackPx) * 100).toFixed(3)}%` }));
 }
 
-/** 마우스를 올린 표시: 그 시각(at)의 변경이 든 표시. 가까운 표시와 합쳐져도 따라간다. 없으면 null */
+/** 그 시각(at)의 변경이 든 표시. 없으면 null */
 export const markAt = (groups, at) => groups.find((g) => g.items.some((m) => m.at === at)) ?? null;
+
+/**
+ * 마우스를 올린 ◆가 아직 그 자리에 있는가. hover: { work, at(올린 표시의 첫 변경 시각), slots(올린 때의 그래프 자리), frame(마지막으로 그린 때) }.
+ * ◆가 다시 그려지며 사라지거나 옮겨 가면 그 ◆에서 떠났다는 알림이 오지 않는다. 그래서 다음일 때 놓는다(null):
+ * 바로 앞에 이 타임라인을 그리지 않았다(그래프가 바뀌거나 접혔다), 그래프 자리가 바뀌었다(키보드로 터미널을 옮겼다),
+ * 그 시각의 표시가 없거나 앞 표시에 합쳐졌다. 뒤 표시가 합쳐 들어온 것은 그대로 둔다 (자리가 같다)
+ */
+export function keepHover(hover, { work, frame, slots, groups }) {
+  if (!hover || hover.work !== work || hover.frame < frame - 1 || hover.slots !== slots) return null;
+  const g = markAt(groups, hover.at);
+  return g && g.items[0].at === hover.at ? g : null;
+}
+
+/**
+ * 마우스(point, 창 좌표)가 표시 g의 상자 안에 있는가. row: 계획 바뀜 줄의 상자(창 좌표), track: 놓을 때 쓴 시간 축의 너비(px), zoom: 창의 픽셀 / 그리는 픽셀.
+ * 줄보다 넓은 표시(아주 좁은 칸)는 줄 밖으로 나간 부분도 상자로 본다
+ */
+export function overMark(g, point, row, track, zoom) {
+  const left = row.x + (g.x / track) * row.width;
+  return point.x >= left && point.x <= left + markWidth(g.items) * zoom && point.y >= row.y && point.y <= row.y + row.height;
+}
