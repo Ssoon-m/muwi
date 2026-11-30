@@ -24,7 +24,8 @@ export type Session = {
   pane?: string;
   /**
    * 그 세션을 돌리는 에이전트 프로세스 (proc.ts). 세션이 닫혔는지는 이것으로 본다 (live.ts).
-   * 시작할 때(다시 연 때 포함)와, 아직 모를 때 처음 적는 순간에 찾는다. 찾지 못했으면 null (다음 시작 때까지 다시 찾지 않는다)
+   * 시작할 때(다시 연 때 포함), 아직 모를 때 처음 적는 순간, 적어 둔 프로세스가 없어졌는데 다시 적는 순간에 찾는다.
+   * 찾지 못했으면 null (다음 시작 때까지 다시 찾지 않는다). 다시 찾다가 못 찾았으면 적어 둔 것을 그대로 둔다
    */
   proc?: Proc | null;
   /** 훅이 알려 준 지금 차례: working(사람이 말을 걸어 일하는 중), done(말을 끝내고 다음 말을 기다림) */
@@ -117,7 +118,9 @@ export function touchSession(dir: string, key: string, patch: Partial<Session> =
   const fresh = patch.startedAt !== undefined && patch.startedAt !== old?.startedAt;
   const stale = Boolean(old?.proc) && procGone(old!.proc!);
   if (!key.startsWith(TERMINAL_KEY) && next.tool !== 'unknown' && (fresh || stale || old?.proc === undefined)) {
-    next.proc = agentProcess(toolById(next.tool)?.command);
+    const found = agentProcess(toolById(next.tool)?.command);
+    // 다시 찾다가 못 찾았으면(프로세스 번호를 따로 쓰는 곳 등) 적어 둔 것을 지우지 않는다
+    next.proc = found ?? (stale && !fresh ? old!.proc : null);
   }
   writeJson(sessionFile(dir, key), next);
   return next;

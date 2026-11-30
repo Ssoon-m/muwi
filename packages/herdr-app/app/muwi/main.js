@@ -663,7 +663,7 @@ export default class Muwi extends View {
    */
   workSpent(w, now) {
     const nodes = w.nodes ?? w.active ?? [];
-    const running = nodes.some((n) => n.status === "doing" && !n.closed && !n.moved && !bgQuiet(n, this.quietIn(w.nodes ? this.terminalOf(w, n) : n.terminal, n.quiet)));
+    const running = nodes.some((n) => n.status === "doing" && !n.closed && !n.moved && !bgQuiet(n, this.quietIn(w.nodes ? this.ownTerminal(w, n) : n.terminal, n.quiet)));
     return this.spent(w.spentMs ?? 0, running, now);
   }
 
@@ -704,11 +704,17 @@ export default class Muwi extends View {
    * 백그라운드에서 도는 일을 기다리는 노드는 세션이 말을 멈춰도 멈춘 것이 아니다 (입력을 기다리는 것은 그대로)
    */
   nodeQuiet(view, n) {
-    if (n.status !== "doing" || n.closed || n.moved) return null;
-    // 그 터미널을 지금 쓰는 세션이 따로 있으면(같은 터미널로 적힌 /fork 복사본 등) 터미널의 상태는 그 세션의 것이다. muwi가 읽은 값을 쓴다
+    return n.status === "doing" && !n.closed && !n.moved ? bgQuiet(n, this.quietIn(this.ownTerminal(view, n), n.quiet)) : null;
+  }
+
+  /**
+   * 그 노드에 지금 상태를 붙일 터미널: 그 노드의 세션이 그 터미널을 지금 쓰는 세션일 때만 (core와 같게).
+   * 같은 터미널로 적힌 다른 세션(/fork 복사본 등)이 그 터미널을 쓰면 null이라 muwi가 읽은 값을 쓴다. 목록(active)의 터미널은 core가 이미 그렇게 준다
+   */
+  ownTerminal(view, n) {
     const terminal = this.terminalOf(view, n);
     const owner = terminal ? this.data?.owners?.[terminal] : null;
-    return bgQuiet(n, owner && n.session && owner !== n.session ? n.quiet ?? null : this.quietIn(terminal, n.quiet));
+    return owner && n.session && owner !== n.session ? null : terminal;
   }
 
   select(work, cx) {
@@ -1424,7 +1430,7 @@ export default class Muwi extends View {
   shownQuiet(w) {
     if (w.state !== "doing" && !w.quiet) return w;
     const doing = (w.nodes ?? w.active ?? []).filter((n) => n.status === "doing" && !n.closed && !n.moved);
-    const each = doing.map((n) => bgQuiet(n, this.quietIn(w.nodes ? this.terminalOf(w, n) : n.terminal, n.quiet)));
+    const each = doing.map((n) => bgQuiet(n, this.quietIn(w.nodes ? this.ownTerminal(w, n) : n.terminal, n.quiet)));
     const quiet = !each.length || each.some((q) => !q) ? undefined : each.includes("asking") ? "asking" : "stopped";
     const state = quiet ? "waiting" : "doing";
     return state === w.state && quiet === w.quiet ? w : { ...w, state, quiet };

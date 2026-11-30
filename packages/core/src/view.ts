@@ -6,7 +6,7 @@
 import type { Event, NodeEdit, NodeShape, NodeStatus, Plan, PlanNode, ShowIn } from './store.ts';
 import { clock, listWorks, readEvents, readPlan, resultsSince } from './store.ts';
 import { addedOf, redosOf, timelineOf, type Redo, type Timeline } from './flow.ts';
-import { sessionStates } from './live.ts';
+import { sessionStates, terminalOwners } from './live.ts';
 import { readSession, sessionLabel } from './session.ts';
 
 export type SkillUse = {
@@ -677,6 +677,8 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
   const works: WorkSummary[] = [];
   const errors: { work: string; message: string }[] = [];
   const now = clock.now().getTime();
+  // 터미널마다 지금 그 터미널을 쓰는 세션. 목록의 노드에 터미널을 붙이는 것은 그 세션의 노드일 때만이다 (보기가 그 터미널의 상태를 그 노드에 붙인다)
+  const owners = terminalOwners(dir);
   for (const work of listWorks(dir)) {
     try {
       const v = loadView(dir, work, env);
@@ -708,7 +710,7 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
             return {
               id: n.id, title: n.title, status: n.status, ...(n.note ? { note: n.note } : {}), ...(n.bg ? { bg: n.bg } : {}), ...(n.closed ? { closed: true } : {}),
               ...(n.quiet ? { quiet: n.quiet } : {}), ...(n.moved ? { moved: n.moved } : {}),
-              ...(n.status === 'doing' && !n.closed && !n.moved && at ? { terminal: at } : {}),
+              ...(n.status === 'doing' && !n.closed && !n.moved && at && (!owners[at] || owners[at] === n.session) ? { terminal: at } : {}),
             };
           }),
         // 아직 안 본 결과는 오래돼도 접지 않는다

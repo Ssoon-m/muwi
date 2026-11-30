@@ -535,3 +535,23 @@ test('muwi node <id> bg: 무엇을 기다리는지 꼭 적고, 하는 중인 노
   assert.equal(muwi(['node', 'read', 'done', '읽음', '--work', 'shop-1']).code, 0);
   assert.doesNotMatch(muwi(['show', 'shop-1']).out, /백그라운드 기다림/);
 });
+
+test('목록의 노드에 터미널을 붙이는 것은 그 터미널을 지금 쓰는 세션의 노드일 때만 (같은 터미널로 적힌 /fork 복사본의 노드에는 붙이지 않는다)', () => {
+  const s = setup([{ id: 'a' }, { id: 'b' }]);
+  const row = (pid: number, start: string, args: string): ProcRow => ({ pid, ppid: 1, start, args });
+  const use = (agent: ProcRow, others: ProcRow[] = []) => setProcessTable(() => [{ pid: process.ppid, ppid: agent.pid, start: 'S', args: 'zsh' }, agent, ...others]);
+  const hook = (session: string, payload: Record<string, unknown>) => handleHook('claude', { session_id: session, ...payload }, s.dir, 'record', inTerminal('t9'), ROOT);
+  try {
+    use(row(100, 'A', 'claude'));
+    at(1); hook('O', { hook_event_name: 'SessionStart', source: 'startup' }); s.node('a', 'doing', 'O');
+    use(row(200, 'B', 'claude bg-spare'), [row(100, 'A', 'claude')]);
+    at(2); hook('F', { hook_event_name: 'SessionStart', source: 'startup' }); s.node('b', 'doing', 'F');
+    // 원래 세션이 더 최근에 적었다: t9를 지금 쓰는 세션은 O
+    use(row(100, 'A', 'claude'), [row(200, 'B', 'claude bg-spare')]);
+    at(3); hook('O', { hook_event_name: 'UserPromptSubmit', prompt: '계속' });
+    const board = loadBoard(s.dir, ENV).works.find(w => w.work === s.work)!;
+    assert.deepEqual(board.active.map(n => [n.id, n.terminal]), [['a', 't9'], ['b', undefined]]);
+  } finally {
+    setProcessTable(null);
+  }
+});
