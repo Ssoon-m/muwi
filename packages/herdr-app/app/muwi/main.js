@@ -12,7 +12,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { redoChip, redoLine } from "./cards.js";
 import { LANE, justShelved, laneTargets, layoutLanes, togglePin } from "./lanes.js";
 import { claimSeen, seenWorks, talksOf } from "./seen.js";
-import { keepHover, markUnder, markWidth, MIN_BAR, STEP, timelineLayout } from "./timeline.js";
+import { inBox, keepHover, markUnder, markWidth, MIN_BAR, STEP, timelineLayout } from "./timeline.js";
 import {
   exec, home, theme, watchFolder, checking, shared, setShared, agents, panes, terminals, focused, updates, run, notify,
   layout as shownLayout, props as blockProps, window as appWindow, settings,
@@ -2158,9 +2158,7 @@ export default class Muwi extends View {
         // 줄이 마우스 밑에서 옮겨 가면(키보드로 터미널을 옮겨 그래프 자리가 바뀜) 줄은 떠났다는 알림을 받지 못한다.
         // ◆에 올린 동안은 창 어디서든 마우스가 움직일 때 이 줄 밖이면 놓는다
         .when(Boolean(hovered), (el) => el.on_window_mouse_move((e, cx) => {
-          if (this.markHover?.work !== view.work || !e.bounds) return;
-          const b = e.bounds, p = e.position;
-          if (p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height) return;
+          if (this.markHover?.work !== view.work || !e.bounds || inBox(e.position, e.bounds)) return;
           this.markHover = null;
           cx.notify();
         }))

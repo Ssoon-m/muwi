@@ -1,7 +1,7 @@
 // 큰 그래프 아래 타임라인의 자리와 글 (app/muwi/timeline.js). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupMarks, keepHover, laneHeight, markAt, markText, markUnder, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../app/muwi/timeline.js';
+import { groupMarks, inBox, keepHover, laneHeight, markAt, markText, markUnder, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../app/muwi/timeline.js';
 
 const at = (m: number) => `2026-01-01T00:${String(m).padStart(2, '0')}:00.000Z`;
 const seg = (node: string, attempt: number, lane: string, kind: string, start: number, end: number | null, extra = {}) =>
@@ -79,7 +79,7 @@ test('계획이 바뀐 표시: 화면에서 겹칠 만큼 가까우면 하나로
   // 표시 너비와 틈(4)만큼 떨어지면 합치지 않는다
   const apart = groupMarks([mark(0, ['a']), mark((w + 4) / 600, ['b'])], 600);
   assert.equal(apart.length, 2);
-  // 노드 수가 바뀌지 않은 변경은 ◆만
+  // 노드를 넣거나 빼지 않은 변경은 ◆만
   assert.equal(markText([mark(0.1, [], [], ['impl'])]), '◆');
 });
 
@@ -88,8 +88,13 @@ test('계획이 바뀐 표시: 오른쪽 끝을 넘으면 안으로 들이고, �
   const w = markWidth([mark(0)]);
   const [end] = groupMarks([mark(1)], 600);
   assert.equal(end.left, `${(((600 - w) / 600) * 100).toFixed(3)}%`);
-  // 표시는 안으로 들여도 세로선은 실제 시각(끝)에 긋는다
-  assert.deepEqual(end.items.map((m: any) => m.left), ['100.000%']);
+  // 표시는 안으로 들여도 세로선은 실제 시각(끝)에 긋는다: 마지막 기록 때 바뀐 계획
+  const T = timelineLayout({
+    segments: [seg('a', 1, 's1', 'doing', 0, 30, { done: true })],
+    lanes: [{ key: 's1', sub: false, name: '세션' }],
+    marks: [{ at: at(30), by: 'ai', added: ['b'], removed: [], changed: [] }],
+  }, 0, 600);
+  assert.deepEqual(T.marks.map((g: any) => [g.left, g.items.map((m: any) => m.left)]), [[`${(((600 - w) / 600) * 100).toFixed(3)}%`, ['100.000%']]]);
   // 끝 표시를 안으로 들이면(600-w) 0.9(540px)의 표시와 겹친다 → 합친다. 합친 표시는 앞 표시의 자리에 그대로 들어간다
   const G = groupMarks([mark(0.9), mark(1)], 600);
   assert.deepEqual(G.map((g: any) => [g.left, g.text, g.items.length]), [['90.000%', '◆ +2', 2]]);
@@ -212,6 +217,14 @@ test('마우스 밑의 ◆: 계획 바뀜 줄에서 마우스가 움직일 때 �
   assert.equal(markUnder(groups, { x: 100 + w + 5, y: 10 }, row, 600, 1)?.items[0].at, 'b');
   assert.equal(markUnder(groups, { x: 100 + w + 2, y: 10 }, row, 600, 1), null);
   assert.equal(markUnder(groups, { x: 400, y: 10 }, row, 600, 1), null);
+});
+
+test('줄 밖으로 움직였는가: 상자(창 좌표) 안이면 테두리까지 안', () => {
+  const box = { x: 10, y: 20, width: 100, height: 22 };
+  assert.equal(inBox({ x: 10, y: 20 }, box), true);
+  assert.equal(inBox({ x: 110, y: 42 }, box), true);
+  assert.equal(inBox({ x: 111, y: 30 }, box), false);
+  assert.equal(inBox({ x: 50, y: 19 }, box), false);
 });
 
 test('◆의 글: 뺀 노드만 있으면 −만', () => {

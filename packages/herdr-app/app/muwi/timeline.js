@@ -142,5 +142,8 @@ export function overMark(g, point, row, track, zoom) {
   return point.x >= left && point.x <= left + markWidth(g.items) * zoom && point.y >= row.y && point.y <= row.y + row.height;
 }
 
+/** 점이 상자(창 좌표) 안에 있는가 (테두리 포함) */
+export const inBox = (point, box) => point.x >= box.x && point.x <= box.x + box.width && point.y >= box.y && point.y <= box.y + box.height;
+
 /** 마우스(point) 밑의 표시. 없으면 null (overMark와 같은 값을 받는다). 표시는 겹치지 않으니 많아야 하나다 */
 export const markUnder = (groups, point, row, track, zoom) => groups.find((g) => overMark(g, point, row, track, zoom)) ?? null;
