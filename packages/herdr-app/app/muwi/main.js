@@ -105,6 +105,13 @@ const AGENT_NAME = { working: "세션 작업 중", blocked: "세션이 입력을
  */
 const quietOf = (status) => (!status || status === "working" ? null : status === "blocked" ? "asking" : "stopped");
 const QUIET_NAME = { asking: "세션이 입력을 기다림", stopped: "세션이 멈춤" };
+/**
+ * 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)의 글: 무엇을 기다리는지와 기다린 시간.
+ * 세션이 말을 멈춰도 멈춘 것이 아니다 (끝나면 세션이 알아서 이어 간다). 오래된 표시가 눈에 띄게 시간을 붙인다
+ */
+const bgText = (bg, now) => `백그라운드 기다림 · ${bg.note} · ${dur(Math.max(0, now - Date.parse(bg.at)))}째`;
+/** 백그라운드 기다림인 노드는 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다. 입력을 기다리는 것(asking)은 사람이 필요한 일이라 그대로 */
+const bgQuiet = (n, q) => (n.bg && q === "stopped" ? null : q);
 /** 세션(터미널)이 일을 멈춘 것을 처음 본 때. 멈춘 노드의 작업 시간을 거기서 세운다. 칸을 다시 그려도 남도록 칸 밖에 둔다 */
 const QUIET_SINCE = new Map();
 const RUN_NAME = { me: "직접", subagent: "서브에이전트", session: "새 세션" };
@@ -268,6 +275,7 @@ const SAMPLE = (() => {
       { ...work, work: "fresh", title: "새 결과 작업", state: "done", unread: true, past: false, active: [] },
       { ...work, work: "between", title: "다음 노드를 준비하는 작업", state: "doing", between: "working", past: false, active: [] },
       { ...work, work: "quiet", title: "세션이 멈춘 작업", state: "waiting", quiet: "stopped", past: false, active: [{ id: "y", title: "하던 일", status: "doing", quiet: "stopped" }] },
+      { ...work, work: "bg", title: "백그라운드 작업을 기다리는 작업", state: "doing", past: false, active: [{ id: "e2e", title: "전체 e2e", status: "doing", bg: { note: "e2e 네 호스트", at: at(3) } }] },
       { ...work, work: "old", title: "지난 작업", state: "done", past: true, active: [] },
       { ...work, work: "finished", title: "끝난 작업", state: "done", past: false, active: [] },
       { ...work, work: "shelved", title: "보관한 작업", state: "done", archived: true, past: false, active: [] },
@@ -661,7 +669,7 @@ export default class Muwi extends View {
    */
   workSpent(w, now) {
     const nodes = w.nodes ?? w.active ?? [];
-    const running = nodes.some((n) => n.status === "doing" && !n.closed && !n.moved && !this.quietIn(w.nodes ? this.terminalOf(w, n) : n.terminal, n.quiet));
+    const running = nodes.some((n) => n.status === "doing" && !n.closed && !n.moved && !bgQuiet(n, this.quietIn(w.nodes ? this.ownTerminal(w, n) : n.terminal, n.quiet)));
     return this.spent(w.spentMs ?? 0, running, now);
   }
 
@@ -697,9 +705,22 @@ export default class Muwi extends View {
     return a ? quietOf(a.status) : known ?? null;
   }
 
-  /** 하는 중이라고 적힌 노드가 실제로는 멈춰 있는가 (세션이 닫혔거나 다른 작업으로 간 노드는 따로 보여 준다) */
+  /**
+   * 하는 중이라고 적힌 노드가 실제로는 멈춰 있는가 (세션이 닫혔거나 다른 작업으로 간 노드는 따로 보여 준다).
+   * 백그라운드에서 도는 일을 기다리는 노드는 세션이 말을 멈춰도 멈춘 것이 아니다 (입력을 기다리는 것은 그대로)
+   */
   nodeQuiet(view, n) {
-    return n.status === "doing" && !n.closed && !n.moved ? this.quietIn(this.terminalOf(view, n), n.quiet) : null;
+    return n.status === "doing" && !n.closed && !n.moved ? bgQuiet(n, this.quietIn(this.ownTerminal(view, n), n.quiet)) : null;
+  }
+
+  /**
+   * 그 노드에 지금 상태를 붙일 터미널: 그 노드의 세션이 그 터미널을 지금 쓰는 세션일 때만 (core와 같게).
+   * 같은 터미널로 적힌 다른 세션(/fork 복사본 등)이 그 터미널을 쓰면 null이라 muwi가 읽은 값을 쓴다. 목록(active)의 터미널은 core가 이미 그렇게 준다
+   */
+  ownTerminal(view, n) {
+    const terminal = this.terminalOf(view, n);
+    const owner = terminal ? this.data?.owners?.[terminal] : null;
+    return owner && n.session && owner !== n.session ? null : terminal;
   }
 
   select(work, cx) {
@@ -719,7 +740,7 @@ export default class Muwi extends View {
 
   /**
    * 터미널 → 그 터미널에서 지금 도는 세션이 붙어 있는 작업 (계획이 없으면 undefined).
-   * muwi board가 알려 준 그 터미널의 지금 세션(owners: 그 터미널에서 가장 늦게 시작해 아직 끝나지 않은 세션)을 쓰고,
+   * muwi board가 알려 준 그 터미널의 지금 세션(owners: 닫히지 않은 세션 중 그 터미널에서 가장 최근에 기록한 세션)을 쓰고,
    * 없으면 그 터미널에서 가장 최근에 본 세션을 쓴다
    */
   links() {
@@ -1416,7 +1437,7 @@ export default class Muwi extends View {
   shownQuiet(w) {
     if (w.state !== "doing" && !w.quiet) return w;
     const doing = (w.nodes ?? w.active ?? []).filter((n) => n.status === "doing" && !n.closed && !n.moved);
-    const each = doing.map((n) => this.quietIn(w.nodes ? this.terminalOf(w, n) : n.terminal, n.quiet));
+    const each = doing.map((n) => bgQuiet(n, this.quietIn(w.nodes ? this.ownTerminal(w, n) : n.terminal, n.quiet)));
     const quiet = !each.length || each.some((q) => !q) ? undefined : each.includes("asking") ? "asking" : "stopped";
     const state = quiet ? "waiting" : "doing";
     return state === w.state && quiet === w.quiet ? w : { ...w, state, quiet };
@@ -1673,7 +1694,7 @@ export default class Muwi extends View {
       // 하던 세션이 살아서 다른 작업으로 넘어갔다: 어디로 갔는지 (같은 대화에서 새 일을 시켰다)
       : w.movedTo ? `다른 작업으로 감 · ${this.titleOf(w.movedTo)}`
       // 하는 노드가 여럿이면(나란히 맡긴 점검들) 첫 노드와 나머지 수
-      : first ? `${first.title}${w.active.length > 1 ? ` 외 ${w.active.length - 1}` : ""}${first.closed ? " · 세션이 닫힘" : first.moved ? " · 다른 작업으로 감" : w.quiet ? ` · ${QUIET_NAME[w.quiet]}` : first.note ? ` · ${first.note}` : ""}`
+      : first ? `${first.title}${w.active.length > 1 ? ` 외 ${w.active.length - 1}` : ""}${first.closed ? " · 세션이 닫힘" : first.moved ? " · 다른 작업으로 감" : w.quiet === "asking" ? ` · ${QUIET_NAME.asking}` : first.bg ? ` · ${bgText(first.bg, now)}` : w.quiet ? ` · ${QUIET_NAME[w.quiet]}` : first.note ? ` · ${first.note}` : ""}`
       // 하는 노드가 없다 (몇 단계째인지는 오른쪽에 나온다)
       : (w.between && BETWEEN_NAME[w.between]) || "다음 노드 전";
     // 끝났거나 멈춘 작업(과 보관한 작업)은 마우스를 올리면 보관(꺼내기) 버튼이 나온다.
@@ -1913,7 +1934,8 @@ export default class Muwi extends View {
     if (n.moved) return ["다른 작업으로 감", times].filter(Boolean).join(" · ");
     if (n.status === "waiting" || n.status === "blocked") return n.note ?? STATUS_NAME[n.status];
     if (n.status === "doing") {
-      return [n.who?.kind === "subagent" ? "서브에이전트" : null, times, stopped ? QUIET_NAME[stopped] : null].filter(Boolean).join(" · ") || "작업 중";
+      // 입력을 기다리면(권한 확인 등) 그것이 먼저다. 백그라운드 기다림이어도 사람이 필요하다
+      return [n.who?.kind === "subagent" ? "서브에이전트" : null, times, stopped === "asking" ? QUIET_NAME.asking : n.bg ? bgText(n.bg, now) : stopped ? QUIET_NAME[stopped] : null].filter(Boolean).join(" · ") || "작업 중";
     }
     if (n.status === "done") return [times, n.note].filter(Boolean).join(" · ");
     // 시작했다가 앞에 먼저 할 노드가 끼어들어 잠시 멈췄다
@@ -2539,10 +2561,12 @@ export default class Muwi extends View {
       .child(v_flex().gap(4)
         .child(div().text_size(13).font_semibold().child(n.title))
         .child(h_flex().gap(6).items_center()
-          .child(this.pill(t, n.closed || n.moved ? `멈춤 · ${STATUS_NAME[n.status]}이던 중` : quiet ? `${QUIET_NAME[quiet]} · ${STATUS_NAME[n.status]}이던 중` : STATUS_NAME[n.status], n.status === "todo" ? t.muted : color))
+          .child(this.pill(t, n.closed || n.moved ? `멈춤 · ${STATUS_NAME[n.status]}이던 중` : quiet ? `${QUIET_NAME[quiet]} · ${STATUS_NAME[n.status]}이던 중` : n.bg && n.status === "doing" ? "백그라운드 기다림" : STATUS_NAME[n.status], n.status === "todo" ? t.muted : color))
           .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(n.id))))
       .when(Boolean(n.closed), (el) => el.child(v_flex().gap(3).child(label("세션이 닫힘"))
         .child(line("이 노드를 하던 세션이 닫혔어요. 일이 끝났는지는 알 수 없어요. 이어서 하는 방법은 아래에 있어요."))))
+      .when(Boolean(n.bg) && n.status === "doing" && !n.closed && !n.moved, (el) => el.child(v_flex().gap(3).child(label("백그라운드 기다림"))
+        .child(line(`${n.bg.note} · ${dur(Math.max(0, now - Date.parse(n.bg.at)))}째. 세션이 띄워 둔 일이 끝나기를 기다려요. 끝나면 세션이 알아서 이어 가요.`))))
       .when(Boolean(n.moved), (el) => el.child(v_flex().gap(3).child(label("다른 작업으로 감"))
         .child(line(`이 노드를 하던 세션이 다른 작업(${this.titleOf(n.moved)})으로 넘어갔어요. 이미 끝낸 일이면 그 세션에 기록을 맞춰 달라고 하세요.`))))
       .when(Boolean(n.note), (el) => el.child(v_flex().gap(3)

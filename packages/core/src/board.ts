@@ -60,7 +60,7 @@ export async function cmdBoard(a: Args, dir: string) {
   }
   // 보기가 터미널과 작업을 잇는 데 쓴다 (지금 보는 터미널의 작업 따라가기, 계획 없는 세션 가려내기)
   const sessions = recentSessions(dir, Date.now() - PAST_DAYS * 86_400_000);
-  // 터미널마다 지금 그 터미널을 쓰는 세션 (그 터미널에서 가장 늦게 시작해 아직 끝나지 않은 세션)
+  // 터미널마다 지금 그 터미널을 쓰는 세션 (닫히지 않은 세션 중 그 터미널에서 가장 최근에 기록한 세션, live.ts)
   const owners = terminalOwners(dir);
   // 보기가 더한 값 (그 보기만 읽는다)
   const extra = Object.assign({}, ...views().map(v => v.board?.(dir) ?? {}));

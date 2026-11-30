@@ -235,8 +235,8 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 요약돼 다시 시작한 것(compact)은 같은 대화가 이어지는 것이라 시작한 때를 그대로 둔다
     const fresh = h.resumed === 'compact' ? {} : { startedAt: nowIso() };
     const session = touchSession(dir, key, { ...patch, ...fresh, endedAt: undefined, ...(got ? { instructions: got } : {}) }, env);
-    // 세션 파일에 이 세션이 도는 터미널과 시작한 때가 적힌다. 같은 터미널에서 /clear 하거나 새로 띄우면
-    // 더 늦게 시작한 세션이 생기므로 앞 세션은 닫힌 것으로 보인다 (live.ts)
+    // 세션 파일에 이 세션이 도는 터미널, 시작한 때, 에이전트 프로세스가 적힌다 (다시 연 세션은 새 프로세스).
+    // 같은 프로세스·터미널에서 /clear 하면 더 늦게 시작한 세션이 생기고, 창을 닫으면 프로세스가 없어져 앞 세션은 닫힌 것으로 보인다 (live.ts)
     // 대화가 요약되면 앞에서 읽은 skill 내용이 흐려질 수 있다. 기록에 남겨 두면 나중에 원인을 볼 때 단서가 된다
     if (h.resumed === 'compact' && session.work && readPlan(dir, session.work)) {
       appendEvent(dir, session.work, { type: 'session', what: 'compact' }, key);

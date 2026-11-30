@@ -35,6 +35,11 @@ export type PlanNode = {
   attempt?: number;
   /** 지금 이 노드를 하고 있는 쪽. 작업 중일 때만 있다 */
   by?: Doer & { at: string };
+  /**
+   * 하는 중인 노드가 백그라운드에서 도는 일을 기다린다 (muwi node <id> bg): 무엇을 기다리는지와 적은 때.
+   * 세션이 말을 멈춰도 멈춘 것으로 보지 않는다. 그 노드에 다음 기록(start, done, wait, block, pause)이 오면 지운다
+   */
+  bg?: { note: string; at: string };
 };
 
 /** 일을 한 쪽: 세션, 그리고 그 세션의 서브에이전트면 그 id */
@@ -82,6 +87,8 @@ export type EventBody =
    */
   /** model: 그 노드를 시작할 때 그 세션이 쓰던 모델 (도구의 훅이 알려 줄 때). why: 계획과 다르게 진행한 판단의 근거 (muwi node --why) */
   | { type: 'node'; node: string; status: NodeStatus; note?: string; attempt?: number; agent?: string; declared?: boolean; seen?: boolean; model?: string; why?: string }
+  /** 하는 중인 노드가 백그라운드에서 도는 일을 기다린다 (muwi node <id> bg). note: 무엇을 기다리는지 */
+  | { type: 'bg'; node: string; note: string; attempt?: number }
   /** agent: 서브에이전트가 읽었으면 그 id. node·attempt: 읽을 때 하고 있던 노드 (없으면 어느 노드도 하고 있지 않았다) */
   | ({ type: 'skill'; skill: string; via: 'tool' | 'file'; carried?: boolean; agent?: string } & Where)
   /** 서브에이전트가 시작하고 끝난 것. 훅이 적는다. node·attempt: 뜰 때 그 세션이 하고 있던 노드 (그 노드를 도운 것으로 본다) */

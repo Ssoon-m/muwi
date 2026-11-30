@@ -8,8 +8,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { handleHook } from '../src/hook.ts';
 import { sessionStates } from '../src/live.ts';
-import { markNode } from '../src/node.ts';
+import { markBg, markNode } from '../src/node.ts';
 import { setTerminals } from '../src/plugins.ts';
+import { agentOf, parsePs, setProcessTable, type ProcRow } from '../src/proc.ts';
 import { attach, readSession, touchSession } from '../src/session.ts';
 import { appendEvent, clock, readEvents, writePlan, type NodeStatus, type Plan } from '../src/store.ts';
 import { PAST_DAYS, loadBoard, loadView } from '../src/view.ts';
@@ -298,8 +299,10 @@ test('muwi tidy: 끝난 노드를 맡았던 세션만, 그 터미널을 지금�
   const env = did()[0].env;
   assert.equal(muwi(['node', 'impl', 'done', '커밋 2개', '--work', 'shop-1'], { MUWI_SESSION: 'child', TEST_PLACE: 't7', ...env }).code, 0);
   assert.match(muwi(['show', 'shop-1']).out, /같이 한 쪽: 계획을 낸 세션 \S+ · 새 세션 1/);
-  // 그 터미널을 다른 대화가 이어 쓰고 있으면 닫지 않는다
-  at(0); touchSession(dir, 'other', { startedAt: '2099-01-01T00:00:00.000Z' }, inTerminal('t7'));
+  // 그 터미널을 다른 대화가 이어 쓰고 있으면 닫지 않는다 (그 대화가 더 늦게 시작해 맡은 세션보다 나중에 적었다)
+  clock.now = () => new Date('2099-01-01T00:00:00.000Z');
+  touchSession(dir, 'other', {}, inTerminal('t7'));
+  at(0);
   assert.match(muwi(['tidy', 'shop-1']).out, /impl: 다른 대화가 그 터미널을 쓰고 있어 닫지 않았어요/);
   fs.rmSync(path.join(dir, '.sessions', 'other.json'));
   // 이미 없는 터미널은 닫지 않는다
@@ -409,4 +412,146 @@ test('muwi board: --work를 여러 번 주면 그 작업들의 그래프를 모�
   const one = JSON.parse(muwi(['board', '--work', 'shop-1']).out);
   assert.equal(one.selected.work, 'shop-1');
   assert.equal(one.graphs, undefined);
+});
+
+test('에이전트 프로세스: 부모 쪽으로 셸을 건너뛰고 처음 만난 것이 그 도구면 그것. 실행기로 돈 스크립트도. 셸이 아닌 것이 사이에 있으면 모른다', () => {
+  const rows = parsePs([
+    '    1     0 Mon Nov 30 00:00:00 2026 /sbin/launchd',
+    '  100     1 Mon Nov 30 00:01:00 2026 -zsh',
+    '  200   100 Mon Nov 30 00:02:00 2026 claude --resume abc',
+    '  300   200 Mon Nov 30 00:03:00 2026 /bin/sh -c sh hooks/tool.sh claude',
+    '  310   300 Mon Nov 30 00:03:00 2026 sh /x/core/bin/muwi hook --from claude',
+    '  500   100 Mon Nov 30 00:04:00 2026 node /opt/homebrew/bin/codex',
+    '  510   500 Mon Nov 30 00:05:00 2026 /bin/zsh -c muwi status',
+    '  600   200 Mon Nov 30 00:06:00 2026 node --test tests/a.test.ts',
+    'garbage',
+  ].join('\n'));
+  assert.equal(rows.length, 8);
+  assert.deepEqual(agentOf(rows, 310, 'claude'), { pid: 200, start: 'Mon Nov 30 00:02:00 2026' });
+  assert.deepEqual(agentOf(rows, 510, 'codex'), { pid: 500, start: 'Mon Nov 30 00:04:00 2026' });
+  // 시험 실행기(셸이 아닌 것)가 사이에 있다: 짐작하지 않는다
+  assert.equal(agentOf(rows, 600, 'claude'), null);
+  // 다른 도구를 찾으면 없다
+  assert.equal(agentOf(rows, 310, 'codex'), null);
+});
+
+test('세션이 닫혔나는 그 프로세스로 본다: /fork 복사본은 같은 터미널로 적혀도 원래 세션을 닫지 않는다. /clear·없어진 프로세스·다시 쓰인 번호는 닫힘', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-live-'));
+  const row = (pid: number, start: string, args: string): ProcRow => ({ pid, ppid: 1, start, args });
+  // 이 시험 프로세스의 부모가 셸이고 그 위가 claude인 것처럼 꾸민다 (훅이 에이전트를 찾게)
+  // 표를 바꿀 때마다 다시 낀다 (잠깐 같은 표를 쓰는 것을 지운다)
+  const use = (agent: ProcRow, others: ProcRow[] = []) => setProcessTable(() => [{ pid: process.ppid, ppid: agent.pid, start: 'S', args: 'zsh' }, agent, ...others]);
+  use(row(4242, 'A', 'claude'));
+  const hook = (session: string, payload: Record<string, unknown>) => handleHook('claude', { session_id: session, ...payload }, dir, 'record', inTerminal('t25'), ROOT);
+  try {
+    // 원래 대화 O가 t25에서 돈다
+    at(0); hook('O', { hook_event_name: 'SessionStart', source: 'startup' });
+    assert.deepEqual(readSession(dir, 'O')?.proc, { pid: 4242, start: 'A' });
+    // /fork: 다른 프로세스(백그라운드)가 부모의 터미널 번호(t25)를 물려받아 시작한다
+    use(row(9000, 'B', 'claude bg-spare'), [row(4242, 'A', 'claude')]);
+    at(1); hook('F', { hook_event_name: 'SessionStart', source: 'startup' });
+    assert.deepEqual(readSession(dir, 'F')?.proc, { pid: 9000, start: 'B' });
+    // 원래 대화는 계속 일한다
+    use(row(4242, 'A', 'claude'), [row(9000, 'B', 'claude bg-spare')]);
+    at(2); hook('O', { hook_event_name: 'UserPromptSubmit', prompt: '계속' });
+    const s = sessionStates(dir, ['O', 'F'], live([{ terminal: 't25', agent: 'idle' }]));
+    assert.deepEqual([s.closed.has('O'), s.closed.has('F')], [false, false]);
+    // 터미널의 상태(idle)는 그 터미널을 지금 쓰는 세션(가장 최근에 적은 O)의 것이다. 복사본은 훅이 알려 준 것만
+    assert.equal(s.status.get('O'), 'idle');
+    assert.equal(s.status.get('F'), undefined);
+    // /clear: 같은 프로세스에서 새 세션 C가 시작했다 (SessionEnd가 오지 않는 도구라도) → O는 닫힘
+    at(3); hook('C', { hook_event_name: 'SessionStart', source: 'clear' });
+    assert.ok(sessionStates(dir, ['O'], ENV).closed.has('O'));
+    assert.equal(sessionStates(dir, ['C'], ENV).closed.has('C'), false);
+    // 요약돼 다시 시작한 것(compact)은 같은 대화라 프로세스를 그대로 둔다
+    at(3.5); hook('C', { hook_event_name: 'SessionStart', source: 'compact' });
+    assert.deepEqual(readSession(dir, 'C')?.proc, { pid: 4242, start: 'A' });
+    // 한 프로세스가 여러 대화를 여는 도구(서버): 같은 프로세스라도 다른 터미널(또는 터미널 없음)의 세션은 닫지 않는다
+    at(4); handleHook('claude', { session_id: 'G', hook_event_name: 'SessionStart', source: 'startup' }, dir, 'record', ENV, ROOT);
+    assert.equal(sessionStates(dir, ['C'], ENV).closed.has('C'), false);
+    // 그 프로세스가 없어졌다 (창을 닫음): C도 닫힘. 복사본 F는 살아 있다
+    setProcessTable(() => [row(9000, 'B', 'claude bg-spare')]);
+    const gone = sessionStates(dir, ['C', 'F'], ENV);
+    assert.deepEqual([gone.closed.has('C'), gone.closed.has('F')], [true, false]);
+    // 같은 번호를 다른 프로그램이 다시 쓰고 있다 (시작한 때가 다르다): 닫힘
+    setProcessTable(() => [row(9000, 'C', 'vim')]);
+    assert.ok(sessionStates(dir, ['F'], ENV).closed.has('F'));
+    // 시작 훅 없이 새 프로세스에서 이어진 대화(훅이 도는 첫 기록): 적어 둔 프로세스가 없어졌으니 다시 찾는다 → 살아 있음
+    use(row(5000, 'D', 'claude'));
+    at(6); hook('C', { hook_event_name: 'UserPromptSubmit', prompt: '이어서' });
+    assert.deepEqual(readSession(dir, 'C')?.proc, { pid: 5000, start: 'D' });
+    assert.equal(sessionStates(dir, ['C'], ENV).closed.has('C'), false);
+    // ps가 없는 곳(Windows): 프로세스를 모르니 터미널로 짐작한다 (t25를 지금 쓰는 세션은 가장 최근에 적은 C → F는 닫힘)
+    setProcessTable(() => null);
+    assert.deepEqual([...sessionStates(dir, ['C', 'F'], ENV).closed.keys()], ['F']);
+  } finally {
+    setProcessTable(null);
+  }
+});
+
+test('백그라운드 기다림(muwi node <id> bg): 세션이 말을 멈춰도 그 노드는 멈춤이 아니고 작업은 응답 대기로 가지 않는다. 그 노드의 다음 기록에서 풀린다', () => {
+  const s = setup([{ id: 'e2e' }, { id: 'report', after: ['e2e'] }]);
+  at(1); touchSession(s.dir, 'lead', {}, inTerminal('t3')); s.node('e2e', 'doing', 'lead');
+  const stopped = live([{ terminal: 't3', agent: 'done' }]);
+  // e2e를 백그라운드로 띄워 두고 말을 마쳤다: 적지 않으면 멈춤 → 응답 대기
+  assert.deepEqual([s.view(stopped).state, s.view(stopped).nodes[0].quiet], ['waiting', 'stopped']);
+  at(2); assert.notEqual(typeof markBg(s.dir, s.work, 'e2e', '전체 e2e (로그: e2e.log)', 'lead'), 'string');
+  const v = s.view(stopped);
+  assert.deepEqual([v.state, v.quiet, v.nodes[0].quiet, v.nodes[0].bg?.note], ['doing', undefined, undefined, '전체 e2e (로그: e2e.log)']);
+  assert.deepEqual(readEvents(s.dir, s.work).at(-1), { ...readEvents(s.dir, s.work).at(-1), type: 'bg', node: 'e2e', note: '전체 e2e (로그: e2e.log)', attempt: 1 });
+  const board = loadBoard(s.dir, stopped).works.find(w => w.work === s.work)!;
+  assert.deepEqual([board.state, board.active[0].bg?.note], ['doing', '전체 e2e (로그: e2e.log)']);
+  // 입력을 기다리는 것(권한 확인 등)은 사람이 필요한 일이라 가리지 않는다
+  const asking = s.view(live([{ terminal: 't3', agent: 'blocked' }]));
+  assert.deepEqual([asking.state, asking.nodes[0].quiet], ['waiting', 'asking']);
+  // 세션이 닫히면 지금처럼 닫힘이다
+  assert.equal(s.view(live([])).nodes[0].closed, true);
+  // 그 노드의 다음 기록(끝냄)에서 풀린다
+  at(30); s.node('e2e', 'done', 'lead', '통과');
+  assert.equal(s.view(stopped).nodes[0].bg, undefined);
+  // 하는 중이 아닌 노드, 없는 노드에는 적지 않는다
+  assert.equal(markBg(s.dir, s.work, 'report', '빌드', 'lead'), 'idle');
+  assert.equal(markBg(s.dir, s.work, 'nope', '빌드', 'lead'), 'missing');
+});
+
+test('muwi node <id> bg: 무엇을 기다리는지 꼭 적고, 하는 중인 노드에만. status·show에 기다린 시간과 같이 나온다', () => {
+  const { muwi } = bench();
+  assert.match(muwi(['node', 'read', 'bg']).err, /무엇을 기다리는지 적어요/);
+  assert.match(muwi(['node', 'read', 'bg', '빌드', '--work', 'shop-1']).err, /하는 중인 노드에만 적어요: read/);
+  assert.equal(muwi(['node', 'read', 'start', '--work', 'shop-1']).code, 0);
+  const r = muwi(['node', 'read', 'bg', '전체 e2e', '--work', 'shop-1']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /● read 백그라운드 기다림 · 전체 e2e \(shop-1\)/);
+  assert.match(muwi(['status']).out, /● read {2}읽기 \(백그라운드 기다림 · 전체 e2e · \S+째\)/);
+  assert.match(muwi(['show', 'shop-1']).out, /백그라운드 기다림 · 전체 e2e · \S+째/);
+  // 세션이 입력을 기다리면(권한 확인 등) 그 글이 먼저다 (백그라운드 기다림이어도 사람이 필요하다)
+  const asking = { FAKE_TERMINALS_LIVE: JSON.stringify([{ terminal: 't2', agent: 'blocked' }]) };
+  assert.match(muwi(['status'], asking).out, /응답 대기[\s\S]*● read {2}읽기 \(세션이 입력을 기다림\)/);
+  assert.match(muwi(['show', 'shop-1'], asking).out, /세션이 입력을 기다림/);
+  // 계획을 고쳐도(노드를 더함) 그 노드에 일어난 일이 아니라 그대로다
+  assert.equal(muwi(['add', 'lint', '린트', '--after', 'impl', '--why', '빠뜨림', '--work', 'shop-1']).code, 0);
+  assert.match(muwi(['show', 'shop-1']).out, /백그라운드 기다림 · 전체 e2e/);
+  // 다음 기록에서 풀린다
+  assert.equal(muwi(['node', 'read', 'done', '읽음', '--work', 'shop-1']).code, 0);
+  assert.doesNotMatch(muwi(['show', 'shop-1']).out, /백그라운드 기다림/);
+});
+
+test('목록의 노드에 터미널을 붙이는 것은 그 터미널을 지금 쓰는 세션의 노드일 때만 (같은 터미널로 적힌 /fork 복사본의 노드에는 붙이지 않는다)', () => {
+  const s = setup([{ id: 'a' }, { id: 'b' }]);
+  const row = (pid: number, start: string, args: string): ProcRow => ({ pid, ppid: 1, start, args });
+  const use = (agent: ProcRow, others: ProcRow[] = []) => setProcessTable(() => [{ pid: process.ppid, ppid: agent.pid, start: 'S', args: 'zsh' }, agent, ...others]);
+  const hook = (session: string, payload: Record<string, unknown>) => handleHook('claude', { session_id: session, ...payload }, s.dir, 'record', inTerminal('t9'), ROOT);
+  try {
+    use(row(100, 'A', 'claude'));
+    at(1); hook('O', { hook_event_name: 'SessionStart', source: 'startup' }); s.node('a', 'doing', 'O');
+    use(row(200, 'B', 'claude bg-spare'), [row(100, 'A', 'claude')]);
+    at(2); hook('F', { hook_event_name: 'SessionStart', source: 'startup' }); s.node('b', 'doing', 'F');
+    // 원래 세션이 더 최근에 적었다: t9를 지금 쓰는 세션은 O
+    use(row(100, 'A', 'claude'), [row(200, 'B', 'claude bg-spare')]);
+    at(3); hook('O', { hook_event_name: 'UserPromptSubmit', prompt: '계속' });
+    const board = loadBoard(s.dir, ENV).works.find(w => w.work === s.work)!;
+    assert.deepEqual(board.active.map(n => [n.id, n.terminal]), [['a', 't9'], ['b', undefined]]);
+  } finally {
+    setProcessTable(null);
+  }
 });

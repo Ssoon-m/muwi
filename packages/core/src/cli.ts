@@ -10,7 +10,7 @@ import { cmdBoard } from './board.ts';
 import { cmdPeek, cmdResume, cmdRun, cmdTell, cmdTidy, cmdWait } from './delegate.ts';
 import { Fail, dur, join, needPlan, out, parseArgs, resolveWork, str, type Args } from './kit.ts';
 import { hasTerminals, loadPlugins, pluginFailures, terminals, views } from './plugins.ts';
-import { fromSubagent, markNode } from './node.ts';
+import { fromSubagent, markBg, markNode } from './node.ts';
 import { addNode, carryStatus, diffPlan, editsOf, isEmptyDiff, parsePlan, removeNode, shape, type NodeInput, type PlanInput } from './plan.ts';
 import { readSession, sessionKey, sessionLabel } from './session.ts';
 import { installedTools, newerElsewhere, olderThan, readInstall, refreshSetup, removeSetup, runSetup } from './setup.ts';
@@ -18,7 +18,7 @@ import { adapterOf } from './connectors/index.ts';
 import { gaps } from './connectors/types.ts';
 import { TOOLS, toolById } from './connectors/tools.ts';
 import {
-  SCHEMA, appendEvent, checkWorkName, listWorks, nowIso, readConfig, readEvents, readJson, readPlan, runsDir, withLock, workDir, writeConfig, writePlan,
+  SCHEMA, appendEvent, checkWorkName, clock, listWorks, nowIso, readConfig, readEvents, readJson, readPlan, runsDir, withLock, workDir, writeConfig, writePlan,
   type NodeEdit, type NodeStatus, type Plan, type PlanNode, type RunBy, type ShowIn,
 } from './store.ts';
 import { TRASH_DAYS, daysLeft, listTrash, purgeTrash, restoreWork, trashWork } from './trash.ts';
@@ -47,6 +47,8 @@ const HELP = `사용법: muwi <명령>
   muwi node <id> wait "<물어볼 것>"     사람의 결정을 기다린다
   muwi node <id> block "<이유>"         막혔다
   muwi node <id> pause                 하던 노드를 잠시 멈췄다고 적는다. 다시 start하면 같은 회차로 이어진다
+  muwi node <id> bg "<기다리는 것>"      백그라운드에서 도는 일(e2e, 빌드)을 띄워 두고 끝나기를 기다린다. 말을 마쳐도 멈춤으로 보이지 않는다
+                                       그 노드의 다음 기록(start, done, wait, block, pause)에서 풀린다
   muwi flag [<id>] "<메모>"             문제 지점을 표시한다
   muwi viewed [--work <작업>]          끝난 작업을 본 것으로 적는다 (새 결과에서 뺀다. 보기가 그 작업을 보여 주거나 그 작업의 터미널에 사람이 있을 때 적는다)
 
@@ -394,8 +396,9 @@ function cmdRemove(a: Args, dir: string) {
 const ACTION: Record<string, NodeStatus> = { start: 'doing', done: 'done', wait: 'waiting', block: 'blocked', pause: 'todo', todo: 'todo' };
 
 function cmdNode(id: string | undefined, action: string | undefined, text: string | undefined, a: Args, dir: string) {
+  if (id && action === 'bg') return cmdBg(id, text, a, dir);
   const status = action ? ACTION[action] : undefined;
-  if (!id || !status) throw new Fail('사용법: muwi node <id> start | done ["<결과>"] | wait "<물어볼 것>" | block "<이유>" | pause');
+  if (!id || !status) throw new Fail('사용법: muwi node <id> start | done ["<결과>"] | wait "<물어볼 것>" | block "<이유>" | pause | bg "<기다리는 것>"');
   const note = (text ?? str(a, 'result'))?.trim() || undefined;
   if (status === 'waiting' && !note) throw new Fail('무엇을 기다리는지 적어요: muwi node <id> wait "<사람에게 물어볼 것>"');
   if (status === 'blocked' && !note) throw new Fail('왜 막혔는지 적어요: muwi node <id> block "<이유>"');
@@ -418,6 +421,26 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   if (status === 'done' && done === result.nodes.length) out('모든 노드가 끝났어요.');
   // 앞 노드가 끝나기 전에 시작했거나 계획과 다르게 시작해도 따로 말하지 않는다. 일하는 순서는 AI가 정하고,
   // 그래프는 계획 그대로, 실제로 한 순서는 타임라인과 muwi show(순서 앞당김)에 나온다
+}
+
+/** 백그라운드 기다림의 글: 무엇을 기다리는지와 기다린 시간 (오래된 표시가 눈에 띄게) */
+const bgText = (bg: { note: string; at: string }) => `백그라운드 기다림 · ${bg.note} · ${dur(Math.max(0, clock.now().getTime() - Date.parse(bg.at)))}째`;
+
+/** 하는 중인 노드가 백그라운드에서 도는 일을 기다린다 (markBg). 붙은 작업은 바꾸지 않는다 */
+function cmdBg(id: string, text: string | undefined, a: Args, dir: string) {
+  const note = (text ?? '').trim();
+  if (!note) throw new Fail('무엇을 기다리는지 적어요: muwi node <id> bg "<백그라운드에서 도는 일>"');
+  const work = resolveWork(a, dir);
+  const key = sessionKey();
+  // 서브에이전트가 적었으면 부모에게 갈 말(바뀐 지침)을 받지 않는다
+  if (fromSubagent(dir, work, id, key, Boolean(a.flags.sub))) bySubagent = true;
+  const result = markBg(dir, work, id, note, key);
+  if (result === 'missing') {
+    const plan = needPlan(dir, work);
+    throw new Fail(`없는 노드예요: ${id}. 있는 노드: ${plan.nodes.map(n => n.id).join(', ')}`);
+  }
+  if (result === 'idle') throw new Fail(`하는 중인 노드에만 적어요: ${id}. 먼저 muwi node ${id} start`);
+  out(`● ${id} 백그라운드 기다림 · ${note} (${work}). 이어 할 때는 다시 start, 끝나면 done을 적어요`);
 }
 
 function cmdFlag(a: Args, dir: string) {
@@ -627,7 +650,7 @@ function printShow(v: WorkView) {
   const width = Math.max(...v.nodes.map(n => n.id.length));
   for (const n of v.nodes) {
     // 하던 세션이 닫혔으면 그렇게 적는다. 상태는 그대로 두지만 지금 하고 있는 쪽이 없다
-    const who = [whoLine(v, n), n.tries.length === 1 ? closerText(v, n.tries[0]) : '', n.closed ? '세션이 닫힘' : n.moved ? `다른 작업으로 감 (${n.moved})` : n.quiet ? QUIET_NAME[n.quiet] : ''].filter(Boolean).join(' · ');
+    const who = [whoLine(v, n), n.tries.length === 1 ? closerText(v, n.tries[0]) : '', n.closed ? '세션이 닫힘' : n.moved ? `다른 작업으로 감 (${n.moved})` : n.quiet === 'asking' ? QUIET_NAME.asking : n.bg ? bgText(n.bg) : n.quiet ? QUIET_NAME[n.quiet] : ''].filter(Boolean).join(' · ');
     const flow = n.paused ? '잠시 멈춤' : n.early ? '순서 앞당김 (앞 노드가 끝나기 전에 시작)' : '';
     const meta = [flow, n.attempts > 1 ? `${n.attempts}회차` : '', n.spentMs > 0 ? dur(n.spentMs) : '', who].filter(Boolean).join(' · ');
     out(`  ${n.paused ? '⏸' : MARK[n.status]} ${n.id.padEnd(width)}  ${n.title}${n.after.length ? `  ← ${n.after.join(', ')}` : ''}${meta ? `  (${meta})` : ''}`);
@@ -704,7 +727,7 @@ function cmdStatus(a: Args, dir: string) {
     if ((w.past || w.archived) && !a.flags.all) continue;
     // 끝났는데 사람이 아직 안 본 작업은 "새 결과"로 보여 준다
     out(`${(w.archived ? '보관' : w.unread ? '새 결과' : STATE_NAME[w.state]).padEnd(7)} ${w.work}  ${w.counts.done}/${w.counts.total}${w.spentMs > 0 ? ` · ${dur(w.spentMs)}` : ''}${w.title ? `  ${w.title}` : ''}`);
-    for (const n of w.active) out(`          ${MARK[n.status]} ${n.id}  ${n.title}${n.closed ? ' (세션이 닫힘)' : n.moved ? ` (다른 작업으로 감: ${n.moved})` : n.quiet ? ` (${QUIET_NAME[n.quiet]})` : ''}${n.note ? ` : ${n.note}` : ''}`);
+    for (const n of w.active) out(`          ${MARK[n.status]} ${n.id}  ${n.title}${n.closed ? ' (세션이 닫힘)' : n.moved ? ` (다른 작업으로 감: ${n.moved})` : n.quiet === 'asking' ? ` (${QUIET_NAME.asking})` : n.bg ? ` (${bgText(n.bg)})` : n.quiet ? ` (${QUIET_NAME[n.quiet]})` : ''}${n.note ? ` : ${n.note}` : ''}`);
     // 하는 노드가 없으면 그 작업의 세션이 무얼 하는지
     const between = w.movedTo ? movedName(w.movedTo) : w.between ? BETWEEN_NAME[w.between] : undefined;
     if (between) out(`          · ${between}`);
