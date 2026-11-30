@@ -438,7 +438,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     if (away && away !== plan.work) view.moved = away;
     // 서브에이전트가 하는 노드도 그 세션의 상태로 본다. 뒤에서 도는 서브에이전트를 기다리는 세션은 터미널 연결이 일하는 중으로 알려 준다.
     // 다른 작업으로 간 세션의 상태는 그 작업의 것이다
-    const quiet = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
+    // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)는 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다
+    const quiet = n.status === 'doing' && !n.bg && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
     if (quiet) view.quiet = quiet;
     if (n.status === 'todo' && (n.attempt ?? 0) > 0) view.paused = true;
     if ((n.status === 'doing' || n.status === 'waiting') && (n.after ?? []).some(p => plan.nodes.find(x => x.id === p)?.status !== 'done')) view.early = true;
@@ -641,7 +642,7 @@ export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' 
    * quiet: 그 노드를 하던 세션이 일을 멈췄다. moved: 그 노드를 하던 세션이 간 다른 작업.
    * terminal: 그 세션의 터미널 (보기가 지금 상태를 다시 볼 때 쓴다)
    */
-  active: { id: string; title: string; status: NodeStatus; note?: string; closed?: boolean; quiet?: Quiet; moved?: string; terminal?: string }[];
+  active: { id: string; title: string; status: NodeStatus; note?: string; bg?: { note: string; at: string }; closed?: boolean; quiet?: Quiet; moved?: string; terminal?: string }[];
   /** 지난 작업: 끝났거나 멈춘 채로 오래됐다. 목록에서 접어 둔다 */
   past: boolean;
   /** 이 작업으로 갈 때 열 터미널 (터미널 연결이 알려 준 주소). 모르면 없다 */
@@ -703,7 +704,7 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
           .map(n => {
             const at = n.session ? v.sessions[n.session]?.terminal : undefined;
             return {
-              id: n.id, title: n.title, status: n.status, ...(n.note ? { note: n.note } : {}), ...(n.closed ? { closed: true } : {}),
+              id: n.id, title: n.title, status: n.status, ...(n.note ? { note: n.note } : {}), ...(n.bg ? { bg: n.bg } : {}), ...(n.closed ? { closed: true } : {}),
               ...(n.quiet ? { quiet: n.quiet } : {}), ...(n.moved ? { moved: n.moved } : {}),
               ...(n.status === 'doing' && !n.closed && !n.moved && at ? { terminal: at } : {}),
             };

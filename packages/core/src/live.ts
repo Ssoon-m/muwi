@@ -1,14 +1,18 @@
 // 노드를 하던 세션이 아직 살아 있는지, 살아 있으면 지금 무얼 하는지.
 // muwi는 AI가 적어 준 것만 안다. 세션을 닫아 버리면 "끝"을 적을 쪽이 없어서 노드가 계속 작업 중으로 남는다.
-// 그래서 보여 줄 때 세 가지를 합쳐 판단한다. 상태를 바꾸지는 않는다. 일이 끝났는지는 알 수 없고, 하다가 멈췄다는 것만 보여 준다.
+// 그래서 보여 줄 때 다음을 합쳐 판단한다. 상태를 바꾸지는 않는다. 일이 끝났는지는 알 수 없고, 하다가 멈췄다는 것만 보여 준다.
 //   1. 훅: 세션이 끝났다(SessionEnd), 말을 끝내고 멈췄다(Stop), 사람이 말을 걸었다(UserPromptSubmit)
-//   2. 세션 파일: 같은 터미널에서 더 늦게 시작해 아직 끝나지 않은 세션이 있으면 앞 세션은 닫힌 것이다 (/clear, 새로 띄움).
-//      끝난 세션은 셈하지 않는다 (에이전트가 셸에서 잠깐 돌린 claude -p 같은 것). 다시 연 세션(--resume)은 시작한 때가 새로 적힌다
-//   3. 터미널 연결: 그 터미널이 아직 있는가, 에이전트가 돌고 있는가, 무얼 하는가
+//   2. 에이전트 프로세스(proc.ts): 그 세션을 돌리던 프로세스가 없어졌으면 닫혔다(창을 닫음, 강제 종료).
+//      같은 프로세스에서 더 늦게 시작해 끝나지 않은 세션이 있으면 앞 세션은 닫혔다(/clear). 다른 프로세스의 세션(/fork로 만든 복사본,
+//      백그라운드 세션, 셸에서 돌린 다른 대화)은 같은 터미널로 적혀 있어도 서로 닫지 않는다
+//   3. 프로세스를 모르는 세션(Windows, 프로세스를 찾지 못한 도구, 이 판단이 생기기 전의 기록)은 터미널로 짐작한다:
+//      같은 터미널을 지금 쓰는 세션이 따로 있으면 앞 세션은 닫힌 것이다 (/clear, 새로 띄움). 끝난 세션은 셈하지 않는다
+//   4. 터미널 연결: 그 터미널이 아직 있는가, 에이전트가 돌고 있는가, 무얼 하는가. 무얼 하는지는 그 터미널을 지금 쓰는 세션에만 붙인다
 // 판단할 수 없으면 닫혔다고 하지 않는다.
 import fs from 'node:fs';
 import path from 'node:path';
 import { terminals } from './plugins.ts';
+import { procAlive, sameProc } from './proc.ts';
 import { readJson } from './store.ts';
 import type { Session } from './session.ts';
 
@@ -24,6 +28,18 @@ function allSessions(dir: string): Session[] {
     return [];
   }
   return names.filter(n => n.endsWith('.json')).map(n => readJson<Session>(path.join(dir, '.sessions', n))).filter((s): s is Session => Boolean(s?.key));
+}
+
+/**
+ * 프로세스로 본 세션: 닫혔으면 true, 살아 있으면 false, 프로세스를 모르면 undefined.
+ * 닫힘: 그 프로세스가 없어졌다, 같은 프로세스에서 더 늦게 시작해 끝나지 않은 세션이 있다(/clear)
+ */
+function procClosed(s: Session, all: Session[]): boolean | undefined {
+  if (!s.proc) return undefined;
+  const alive = procAlive(s.proc);
+  if (alive === undefined) return undefined;
+  if (!alive) return true;
+  return all.some(o => o.key !== s.key && !o.endedAt && sameProc(o.proc, s.proc) && (o.startedAt ?? '') > (s.startedAt ?? ''));
 }
 
 /** 세션들이 지금 어떤가. keys: 알고 싶은 세션들 */
@@ -46,8 +62,20 @@ export function sessionStates(dir: string, keys: Iterable<string>, env: NodeJS.P
       closed.set(s.key, Date.parse(s.endedAt) || seen);
       continue;
     }
+    const byProc = procClosed(s, all);
+    if (byProc) {
+      closed.set(s.key, seen);
+      continue;
+    }
+    const owner = s.terminal ? latest.get(s.terminal) : undefined;
+    if (byProc === false) {
+      // 프로세스가 살아 있다: 닫히지 않았다. 터미널 연결이 알려 주는 일은 그 터미널을 지금 쓰는 세션일 때만 그 세션의 것이다
+      const t = owner?.key === s.key && live ? live.get(s.terminal!) : undefined;
+      if (t?.agent && t.agent !== 'none') status.set(s.key, t.agent);
+      else if (s.turn) status.set(s.key, s.turn);
+      continue;
+    }
     if (s.terminal) {
-      const owner = latest.get(s.terminal);
       if (owner && owner.key !== s.key) {
         closed.set(s.key, seen);
         continue;
@@ -70,13 +98,18 @@ export function sessionStates(dir: string, keys: Iterable<string>, env: NodeJS.P
   return { closed, status };
 }
 
-/** 터미널마다 지금 그 터미널을 쓰는 세션: 가장 늦게 시작해 아직 끝나지 않은 세션 */
+/**
+ * 터미널마다 지금 그 터미널을 쓰는 세션. 끝났거나 프로세스로 닫힌 세션은 빼고, 가장 최근에 적은 세션이다 (같으면 늦게 시작한 쪽).
+ * 시작한 때가 아니라 적은 때로 고른다: 같은 터미널로 적힌 다른 프로세스의 세션(/fork로 만든 복사본)은 그 터미널에서 일하지 않으니
+ * 뒤에 시작했어도 적은 것이 없다. 앞 세션이 정말 사라졌으면(새로 띄움, /clear) 뒤 세션이 시작한 뒤로 앞 세션은 적을 수 없다
+ */
 function owners(all: Session[]): Map<string, Session> {
   const latest = new Map<string, Session>();
+  const later = (a: Session, b: Session) => (a.seenAt ?? '') > (b.seenAt ?? '') || ((a.seenAt ?? '') === (b.seenAt ?? '') && (a.startedAt ?? '') > (b.startedAt ?? ''));
   for (const s of all) {
-    if (!s.terminal || s.endedAt) continue;
+    if (!s.terminal || s.endedAt || procClosed(s, all)) continue;
     const prev = latest.get(s.terminal);
-    if (!prev || (s.startedAt ?? '') > (prev.startedAt ?? '')) latest.set(s.terminal, s);
+    if (!prev || later(s, prev)) latest.set(s.terminal, s);
   }
   return latest;
 }
