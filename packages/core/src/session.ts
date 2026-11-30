@@ -2,7 +2,7 @@
 //   muwi 명령은 환경 변수에서 세션을 읽고, 훅은 그 도구가 넘겨주는 세션 id를 쓴다. 둘은 같은 값이다.
 // 세션마다 파일 하나(<기록 폴더>/.sessions/<세션>.json)에 지금 붙어 있는 작업과 읽은 skill을 적어 둔다.
 import { detectTool, sessionFromEnv, toolById } from './connectors/tools.ts';
-import { agentProcess, type Proc } from './proc.ts';
+import { agentProcess, procGone, type Proc } from './proc.ts';
 import { terminals } from './plugins.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -112,10 +112,11 @@ export function touchSession(dir: string, key: string, patch: Partial<Session> =
     seenAt: at,
   };
   if (next.tool === 'unknown' && old?.tool && old.tool !== 'unknown') next.tool = old.tool;
-  // 에이전트 프로세스: 세션이 시작될 때(다시 연 때는 프로세스가 바뀐다), 아직 모르면 처음 적을 때 찾는다.
-  // 터미널을 세션으로 보는 도구는 터미널이 곧 세션이라 찾지 않는다
+  // 에이전트 프로세스: 세션이 시작될 때(다시 연 때는 프로세스가 바뀐다), 아직 모르면 처음 적을 때, 적어 둔 프로세스가 없어졌는데
+  // 이 세션이 다시 적을 때(시작 훅 없이 새 프로세스에서 이어진 대화) 찾는다. 터미널을 세션으로 보는 도구는 터미널이 곧 세션이라 찾지 않는다
   const fresh = patch.startedAt !== undefined && patch.startedAt !== old?.startedAt;
-  if (!key.startsWith(TERMINAL_KEY) && next.tool !== 'unknown' && (fresh || old?.proc === undefined)) {
+  const stale = Boolean(old?.proc) && procGone(old!.proc!);
+  if (!key.startsWith(TERMINAL_KEY) && next.tool !== 'unknown' && (fresh || stale || old?.proc === undefined)) {
     next.proc = agentProcess(toolById(next.tool)?.command);
   }
   writeJson(sessionFile(dir, key), next);

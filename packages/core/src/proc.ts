@@ -92,3 +92,17 @@ export function procAlive(p: Proc): boolean | undefined {
 }
 
 export const sameProc = (a: Proc | null | undefined, b: Proc | null | undefined) => Boolean(a && b && a.pid === b.pid && a.start === b.start);
+
+/**
+ * 그 번호의 프로세스가 없는가 (ps 없이 바로 묻는다. 훅마다 불러도 가볍다). 있으면(다른 프로그램이 번호를 다시 쓴 것일 수도) false.
+ * 시험이 프로세스 표를 바꿔 꼈으면 그 표로 본다
+ */
+export function procGone(p: Proc): boolean {
+  if (table !== psTable) return procAlive(p) === false;
+  try {
+    process.kill(p.pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}

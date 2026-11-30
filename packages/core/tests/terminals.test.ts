@@ -463,6 +463,9 @@ test('세션이 닫혔나는 그 프로세스로 본다: /fork 복사본은 같�
     at(3); hook('C', { hook_event_name: 'SessionStart', source: 'clear' });
     assert.ok(sessionStates(dir, ['O'], ENV).closed.has('O'));
     assert.equal(sessionStates(dir, ['C'], ENV).closed.has('C'), false);
+    // 요약돼 다시 시작한 것(compact)은 같은 대화라 프로세스를 그대로 둔다
+    at(3.5); hook('C', { hook_event_name: 'SessionStart', source: 'compact' });
+    assert.deepEqual(readSession(dir, 'C')?.proc, { pid: 4242, start: 'A' });
     // 한 프로세스가 여러 대화를 여는 도구(서버): 같은 프로세스라도 다른 터미널(또는 터미널 없음)의 세션은 닫지 않는다
     at(4); handleHook('claude', { session_id: 'G', hook_event_name: 'SessionStart', source: 'startup' }, dir, 'record', ENV, ROOT);
     assert.equal(sessionStates(dir, ['C'], ENV).closed.has('C'), false);
@@ -473,6 +476,11 @@ test('세션이 닫혔나는 그 프로세스로 본다: /fork 복사본은 같�
     // 같은 번호를 다른 프로그램이 다시 쓰고 있다 (시작한 때가 다르다): 닫힘
     setProcessTable(() => [row(9000, 'C', 'vim')]);
     assert.ok(sessionStates(dir, ['F'], ENV).closed.has('F'));
+    // 시작 훅 없이 새 프로세스에서 이어진 대화(훅이 도는 첫 기록): 적어 둔 프로세스가 없어졌으니 다시 찾는다 → 살아 있음
+    use(row(5000, 'D', 'claude'));
+    at(6); hook('C', { hook_event_name: 'UserPromptSubmit', prompt: '이어서' });
+    assert.deepEqual(readSession(dir, 'C')?.proc, { pid: 5000, start: 'D' });
+    assert.equal(sessionStates(dir, ['C'], ENV).closed.has('C'), false);
     // ps가 없는 곳(Windows): 프로세스를 모르니 터미널로 짐작한다 (t25를 지금 쓰는 세션은 가장 최근에 적은 C → F는 닫힘)
     setProcessTable(() => null);
     assert.deepEqual([...sessionStates(dir, ['C', 'F'], ENV).closed.keys()], ['F']);
@@ -513,12 +521,16 @@ test('muwi node <id> bg: 무엇을 기다리는지 꼭 적고, 하는 중인 노
   assert.equal(muwi(['node', 'read', 'start', '--work', 'shop-1']).code, 0);
   const r = muwi(['node', 'read', 'bg', '전체 e2e', '--work', 'shop-1']);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /● read 백그라운드 기다림: 전체 e2e \(shop-1\)/);
-  assert.match(muwi(['status']).out, /● read {2}읽기 \(백그라운드 기다림: 전체 e2e · \S+째\)/);
-  assert.match(muwi(['show', 'shop-1']).out, /백그라운드 기다림: 전체 e2e · \S+째/);
+  assert.match(r.out, /● read 백그라운드 기다림 · 전체 e2e \(shop-1\)/);
+  assert.match(muwi(['status']).out, /● read {2}읽기 \(백그라운드 기다림 · 전체 e2e · \S+째\)/);
+  assert.match(muwi(['show', 'shop-1']).out, /백그라운드 기다림 · 전체 e2e · \S+째/);
+  // 세션이 입력을 기다리면(권한 확인 등) 그 글이 먼저다 (백그라운드 기다림이어도 사람이 필요하다)
+  const asking = { FAKE_TERMINALS_LIVE: JSON.stringify([{ terminal: 't2', agent: 'blocked' }]) };
+  assert.match(muwi(['status'], asking).out, /응답 대기[\s\S]*● read {2}읽기 \(세션이 입력을 기다림\)/);
+  assert.match(muwi(['show', 'shop-1'], asking).out, /세션이 입력을 기다림/);
   // 계획을 고쳐도(노드를 더함) 그 노드에 일어난 일이 아니라 그대로다
   assert.equal(muwi(['add', 'lint', '린트', '--after', 'impl', '--why', '빠뜨림', '--work', 'shop-1']).code, 0);
-  assert.match(muwi(['show', 'shop-1']).out, /백그라운드 기다림: 전체 e2e/);
+  assert.match(muwi(['show', 'shop-1']).out, /백그라운드 기다림 · 전체 e2e/);
   // 다음 기록에서 풀린다
   assert.equal(muwi(['node', 'read', 'done', '읽음', '--work', 'shop-1']).code, 0);
   assert.doesNotMatch(muwi(['show', 'shop-1']).out, /백그라운드 기다림/);

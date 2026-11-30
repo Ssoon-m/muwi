@@ -424,7 +424,7 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
 }
 
 /** 백그라운드 기다림의 글: 무엇을 기다리는지와 기다린 시간 (오래된 표시가 눈에 띄게) */
-const bgText = (bg: { note: string; at: string }) => `백그라운드 기다림: ${bg.note} · ${dur(Math.max(0, clock.now().getTime() - Date.parse(bg.at)))}째`;
+const bgText = (bg: { note: string; at: string }) => `백그라운드 기다림 · ${bg.note} · ${dur(Math.max(0, clock.now().getTime() - Date.parse(bg.at)))}째`;
 
 /** 하는 중인 노드가 백그라운드에서 도는 일을 기다린다 (markBg). 붙은 작업은 바꾸지 않는다 */
 function cmdBg(id: string, text: string | undefined, a: Args, dir: string) {
@@ -440,7 +440,7 @@ function cmdBg(id: string, text: string | undefined, a: Args, dir: string) {
     throw new Fail(`없는 노드예요: ${id}. 있는 노드: ${plan.nodes.map(n => n.id).join(', ')}`);
   }
   if (result === 'idle') throw new Fail(`하는 중인 노드에만 적어요: ${id}. 먼저 muwi node ${id} start`);
-  out(`● ${id} 백그라운드 기다림: ${note} (${work}). 끝나면 이 노드의 다음 기록(done 등)을 적어요`);
+  out(`● ${id} 백그라운드 기다림 · ${note} (${work}). 이어 할 때는 다시 start, 끝나면 done을 적어요`);
 }
 
 function cmdFlag(a: Args, dir: string) {
@@ -650,7 +650,7 @@ function printShow(v: WorkView) {
   const width = Math.max(...v.nodes.map(n => n.id.length));
   for (const n of v.nodes) {
     // 하던 세션이 닫혔으면 그렇게 적는다. 상태는 그대로 두지만 지금 하고 있는 쪽이 없다
-    const who = [whoLine(v, n), n.tries.length === 1 ? closerText(v, n.tries[0]) : '', n.closed ? '세션이 닫힘' : n.moved ? `다른 작업으로 감 (${n.moved})` : n.bg ? bgText(n.bg) : n.quiet ? QUIET_NAME[n.quiet] : ''].filter(Boolean).join(' · ');
+    const who = [whoLine(v, n), n.tries.length === 1 ? closerText(v, n.tries[0]) : '', n.closed ? '세션이 닫힘' : n.moved ? `다른 작업으로 감 (${n.moved})` : n.quiet === 'asking' ? QUIET_NAME.asking : n.bg ? bgText(n.bg) : n.quiet ? QUIET_NAME[n.quiet] : ''].filter(Boolean).join(' · ');
     const flow = n.paused ? '잠시 멈춤' : n.early ? '순서 앞당김 (앞 노드가 끝나기 전에 시작)' : '';
     const meta = [flow, n.attempts > 1 ? `${n.attempts}회차` : '', n.spentMs > 0 ? dur(n.spentMs) : '', who].filter(Boolean).join(' · ');
     out(`  ${n.paused ? '⏸' : MARK[n.status]} ${n.id.padEnd(width)}  ${n.title}${n.after.length ? `  ← ${n.after.join(', ')}` : ''}${meta ? `  (${meta})` : ''}`);
@@ -727,7 +727,7 @@ function cmdStatus(a: Args, dir: string) {
     if ((w.past || w.archived) && !a.flags.all) continue;
     // 끝났는데 사람이 아직 안 본 작업은 "새 결과"로 보여 준다
     out(`${(w.archived ? '보관' : w.unread ? '새 결과' : STATE_NAME[w.state]).padEnd(7)} ${w.work}  ${w.counts.done}/${w.counts.total}${w.spentMs > 0 ? ` · ${dur(w.spentMs)}` : ''}${w.title ? `  ${w.title}` : ''}`);
-    for (const n of w.active) out(`          ${MARK[n.status]} ${n.id}  ${n.title}${n.closed ? ' (세션이 닫힘)' : n.moved ? ` (다른 작업으로 감: ${n.moved})` : n.bg ? ` (${bgText(n.bg)})` : n.quiet ? ` (${QUIET_NAME[n.quiet]})` : ''}${n.note ? ` : ${n.note}` : ''}`);
+    for (const n of w.active) out(`          ${MARK[n.status]} ${n.id}  ${n.title}${n.closed ? ' (세션이 닫힘)' : n.moved ? ` (다른 작업으로 감: ${n.moved})` : n.quiet === 'asking' ? ` (${QUIET_NAME.asking})` : n.bg ? ` (${bgText(n.bg)})` : n.quiet ? ` (${QUIET_NAME[n.quiet]})` : ''}${n.note ? ` : ${n.note}` : ''}`);
     // 하는 노드가 없으면 그 작업의 세션이 무얼 하는지
     const between = w.movedTo ? movedName(w.movedTo) : w.between ? BETWEEN_NAME[w.between] : undefined;
     if (between) out(`          · ${between}`);

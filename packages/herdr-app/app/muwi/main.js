@@ -704,7 +704,11 @@ export default class Muwi extends View {
    * 백그라운드에서 도는 일을 기다리는 노드는 세션이 말을 멈춰도 멈춘 것이 아니다 (입력을 기다리는 것은 그대로)
    */
   nodeQuiet(view, n) {
-    return n.status === "doing" && !n.closed && !n.moved ? bgQuiet(n, this.quietIn(this.terminalOf(view, n), n.quiet)) : null;
+    if (n.status !== "doing" || n.closed || n.moved) return null;
+    // 그 터미널을 지금 쓰는 세션이 따로 있으면(같은 터미널로 적힌 /fork 복사본 등) 터미널의 상태는 그 세션의 것이다. muwi가 읽은 값을 쓴다
+    const terminal = this.terminalOf(view, n);
+    const owner = terminal ? this.data?.owners?.[terminal] : null;
+    return bgQuiet(n, owner && n.session && owner !== n.session ? n.quiet ?? null : this.quietIn(terminal, n.quiet));
   }
 
   select(work, cx) {
@@ -1677,7 +1681,7 @@ export default class Muwi extends View {
       // 하던 세션이 살아서 다른 작업으로 넘어갔다: 어디로 갔는지 (같은 대화에서 새 일을 시켰다)
       : w.movedTo ? `다른 작업으로 감 · ${this.titleOf(w.movedTo)}`
       // 하는 노드가 여럿이면(나란히 맡긴 점검들) 첫 노드와 나머지 수
-      : first ? `${first.title}${w.active.length > 1 ? ` 외 ${w.active.length - 1}` : ""}${first.closed ? " · 세션이 닫힘" : first.moved ? " · 다른 작업으로 감" : first.bg ? ` · ${bgText(first.bg, now)}` : w.quiet ? ` · ${QUIET_NAME[w.quiet]}` : first.note ? ` · ${first.note}` : ""}`
+      : first ? `${first.title}${w.active.length > 1 ? ` 외 ${w.active.length - 1}` : ""}${first.closed ? " · 세션이 닫힘" : first.moved ? " · 다른 작업으로 감" : w.quiet === "asking" ? ` · ${QUIET_NAME.asking}` : first.bg ? ` · ${bgText(first.bg, now)}` : w.quiet ? ` · ${QUIET_NAME[w.quiet]}` : first.note ? ` · ${first.note}` : ""}`
       // 하는 노드가 없다 (몇 단계째인지는 오른쪽에 나온다)
       : (w.between && BETWEEN_NAME[w.between]) || "다음 노드 전";
     // 끝났거나 멈춘 작업(과 보관한 작업)은 마우스를 올리면 보관(꺼내기) 버튼이 나온다.
@@ -1917,7 +1921,8 @@ export default class Muwi extends View {
     if (n.moved) return ["다른 작업으로 감", times].filter(Boolean).join(" · ");
     if (n.status === "waiting" || n.status === "blocked") return n.note ?? STATUS_NAME[n.status];
     if (n.status === "doing") {
-      return [n.who?.kind === "subagent" ? "서브에이전트" : null, times, n.bg ? bgText(n.bg, now) : stopped ? QUIET_NAME[stopped] : null].filter(Boolean).join(" · ") || "작업 중";
+      // 입력을 기다리면(권한 확인 등) 그것이 먼저다. 백그라운드 기다림이어도 사람이 필요하다
+      return [n.who?.kind === "subagent" ? "서브에이전트" : null, times, stopped === "asking" ? QUIET_NAME.asking : n.bg ? bgText(n.bg, now) : stopped ? QUIET_NAME[stopped] : null].filter(Boolean).join(" · ") || "작업 중";
     }
     if (n.status === "done") return [times, n.note].filter(Boolean).join(" · ");
     // 시작했다가 앞에 먼저 할 노드가 끼어들어 잠시 멈췄다
