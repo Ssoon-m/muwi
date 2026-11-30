@@ -756,6 +756,16 @@ test('muwi move: 선 없는 계획에서도 옮겨 잇고, 끝난 노드도 상�
   assert.match(lone.err, /a를 b 앞에 두려면 --after d,a처럼 함께 적어요/);
   assert.equal(muwi(['move', 'b', '--after', 'd,a', '--why', 'x', '--work', 'two']).code, 0);
   assert.deepEqual(readPlan(dir, 'two')!.nodes.find(n => n.id === 'b')!.after, ['d', 'a']);
+  // 함께 적을 자리가 지금 자리와 같으면(떨어질 노드를 빼는 것이 옮기는 까닭) 그 자리 대신 먼저 다른 노드와 잇는 방법을 알린다
+  const JOIN = JSON.stringify({ nodes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 't', title: 'T', after: ['a', 'b'] }] });
+  muwi(['plan', '--work', 'join', JOIN]);
+  const drop = muwi(['move', 't', '--after', 'b', '--why', 'x', '--work', 'join']);
+  assert.equal(drop.code, 2);
+  assert.doesNotMatch(drop.err, /--after b,a처럼/);
+  assert.match(drop.err, /a를 t 앞에서 빼려면 먼저 a를 다른 노드와 이어요 \(muwi move a --after <앞 노드>, 또는 다른 노드를 a 뒤로 muwi move <노드> --after a\)/);
+  // 알린 대로 a를 먼저 이으면 받는다
+  assert.equal(muwi(['move', 'a', '--after', 'b', '--why', 'x', '--work', 'join']).code, 0);
+  assert.equal(muwi(['move', 't', '--after', 'b', '--why', 'x', '--work', 'join']).code, 0);
 });
 
 test('muwi move: 앞 노드가 그대로면 흐름과 다르게 적힌 목록도 건드리지 않고 아무것도 적지 않는다. 뒤 노드가 서로 앞뒤면 군더더기 선을 더하지 않는다', () => {
@@ -766,6 +776,8 @@ test('muwi move: 앞 노드가 그대로면 흐름과 다르게 적힌 목록도
   const same = muwi(['move', 'b', '--after', 'a']);
   assert.equal(same.code, 0, same.err);
   assert.match(same.out, /바뀐 것이 없어요: b의 앞 노드는 이미 a예요/);
+  // 받은 값이 아니라 계획에 적힌 앞 노드를 보여 준다 (겹친 id, 다른 순서)
+  assert.match(muwi(['move', 'b', '--after', 'a,a']).out, /바뀐 것이 없어요: b의 앞 노드는 이미 a예요/);
   assert.doesNotMatch(same.out, /옮겼어요/);
   assert.deepEqual(readPlan(dir, 'w')!.nodes.map(n => n.id), ['b', 'a', 'c']);
   assert.equal(readEvents(dir, 'w').length, count);
@@ -775,7 +787,7 @@ test('muwi move: 앞 노드가 그대로면 흐름과 다르게 적힌 목록도
     { id: 'e', title: 'E', after: ['c', 'd'] }, { id: 'd', title: 'D', after: ['c'] },
   ] });
   muwi(['plan', '--work', 'dia', DIAMOND]);
-  assert.equal(muwi(['move', 'c', '--after', 'x', '--why', 'b와 나란히', '--work', 'dia']).code, 0);
+  assert.match(muwi(['move', 'c', '--after', 'x,x', '--why', 'b와 나란히', '--work', 'dia']).out, /노드를 옮겼어요: c ← x \(dia\)/);
   const after = Object.fromEntries(readPlan(dir, 'dia')!.nodes.map(n => [n.id, n.after.join(',')]));
   assert.deepEqual(after, { x: '', b: 'x', c: 'x', e: 'c,d', d: 'b,c' });
   const ev = readEvents(dir, 'dia').filter(e => e.type === 'plan').at(-1) as any;

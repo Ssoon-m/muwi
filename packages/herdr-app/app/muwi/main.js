@@ -2232,6 +2232,7 @@ export default class Muwi extends View {
       const early = earlyChip(n);
       const made = madeBy(n);
       // 제목 줄의 칩 (중요한 순서). 제목이 보일 만큼 남기고 들어가지 않는 칩은 "+N" 하나로 합친다 (cards.js의 fitChips).
+      // "+N"은 합친 칩 중 가장 중요한 흐리지 않은 칩의 색이다 (앞당겨 시작이 합쳐져도 강조색으로 보인다)
       // 제목 줄의 폭: 카드 폭에서 좌우 여백(22), 상태 아이콘(17), 아이콘 옆 간격(9)을 뺀 것
       const chips = fitChips([
         // 다시 한 노드는 눈에 띄게: 여기서 뭔가 걸렸다는 신호다 ("두 번 함", "다시 하는 중")
@@ -2243,7 +2244,7 @@ export default class Muwi extends View {
         made && { text: made, tone: t.accent, faint: true },
         // 첫 계획 뒤에 넣은 노드
         n.added && { text: "추가됨", tone: t.accent, faint: true },
-      ].filter(Boolean), p.w - 48);
+      ].filter(Boolean), p.w - 48, n.title);
       const chip = (text, tone, faint) => div().flex_none().px(4.5 * z).rounded(4 * z).border(1).border_color(tint(tone, faint ? 0.3 : 0.6))
         .text_size(9.5 * z).text_color(faint ? tint(tone, 0.7) : tone).child(text);
       cards.push(h_flex().id(`node-${n.id}`).absolute().left(x).top(y).w(w).h(h).px(11 * z).gap(9 * z).items_center().rounded(8 * z)
@@ -2268,7 +2269,7 @@ export default class Muwi extends View {
             .child(div().flex_1().min_w(0).truncate().text_size(12.5 * z).text_color(n.status === "todo" ? t.muted : t.foreground)
               .when(active, (el) => el.font_semibold()).child(n.title))
             // 합친 칩("+N")은 마우스를 올리면 무엇을 합쳤는지 보여 준다
-            .children(chips.map((x) => (x.more ? chip(x.text, t.muted, true).id(`chips-${n.id}`).tooltip(x.hidden.join(" · ")) : chip(x.text, x.tone, x.faint)))))
+            .children(chips.map((x) => (x.more ? chip(x.text, x.tone ?? t.muted, x.faint).id(`chips-${n.id}`).tooltip(x.hidden.join(" · ")) : chip(x.text, x.tone, x.faint)))))
           .child(h_flex().gap(6 * z).items_center().text_size(10.5 * z)
             .child(div().flex_1().min_w(0).truncate().text_color(active ? color : t.dim).child(meta || " "))
             .when(n.flags.length > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child("⚑")))

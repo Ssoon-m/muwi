@@ -137,7 +137,7 @@ function printPlan(plan: Plan) {
     out('  하는 순서가 있으면 뒤 노드의 after에 앞 노드를 적어요 (노드마다 muwi move <id> --after <앞 노드> --why "…", 또는 계획을 다시 내서 muwi plan --why "…"). 나란히 해도 되는 일이면 그대로 둬요.');
   } else if (alone.length) {
     out(`⚠ 다른 노드와 이어지지 않은 노드가 있어요: ${alone.join(', ')}. 그래프에 선 없이 따로 떨어져 보여요.`);
-    out('  순서가 있으면 그 노드의 after에 앞 노드를 적어요 (muwi move <id> --after <앞 노드> --why "…"). 일부러 따로 둔 것이면 그대로 둬요.');
+    out('  순서가 있으면 그 노드의 after에 앞 노드를, 그 노드 뒤에 올 노드가 있으면 그 노드의 after에 이 노드를 적어요 (muwi move <id> --after <앞 노드> --why "…"). 일부러 따로 둔 것이면 그대로 둬요.');
   }
 }
 
@@ -418,15 +418,20 @@ function cmdMove(a: Args, dir: string) {
     const lone = loneNodes(input).filter(x => !before.has(x));
     if (lone.length) {
       const names = lone.join(', ');
-      throw new Fail(
-        `옮기면 ${names}가 어느 노드와도 이어지지 않아요 (그래프에 선 없이 떨어진 카드가 돼요). ${id}가 ${names}의 하나뿐인 다음 노드예요. ${names}를 ${id} 앞에 두려면 --after ${[...after, ...lone].join(',')}처럼 함께 적어요.`,
-        2,
-      );
+      const keep = [...new Set([...after, ...lone])];
+      const now = old.nodes.find(n => n.id === id)!.after;
+      // 함께 적으라고 알릴 자리가 지금 자리와 같으면(떨어질 노드를 빼는 것이 옮기는 까닭이면) 그 자리는 알리지 않는다. 따라 해도 바뀐 것이 없다
+      const how = keep.length === now.length && keep.every(x => now.includes(x))
+        ? `${names}를 ${id} 앞에서 빼려면 먼저 ${names}를 다른 노드와 이어요 (muwi move ${lone[0]} --after <앞 노드>, 또는 다른 노드를 ${lone[0]} 뒤로 muwi move <노드> --after ${lone[0]}).`
+        : `${names}를 ${id} 앞에 두려면 --after ${keep.join(',')}처럼 함께 적어요.`;
+      throw new Fail(`옮기면 ${names}가 어느 노드와도 이어지지 않아요 (그래프에 선 없이 떨어진 카드가 돼요). ${id}가 ${names}의 하나뿐인 다음 노드예요. ${how}`, 2);
     }
     return input;
   }, a);
-  if (!changed) return out(`바뀐 것이 없어요: ${id}의 앞 노드는 이미 ${after.join(', ')}예요`);
-  out(`노드를 옮겼어요: ${id} ← ${after.join(', ')} (${work})`);
+  // 받은 값이 아니라 계획에 적힌 앞 노드를 보여 준다 (겹친 id, 다른 순서)
+  const now = plan.nodes.find(n => n.id === id)?.after ?? [];
+  if (!changed) return out(`바뀐 것이 없어요: ${id}의 앞 노드는 이미 ${now.join(', ')}예요`);
+  out(`노드를 옮겼어요: ${id} ← ${now.join(', ')} (${work})`);
   printPlan(plan);
 }
 
