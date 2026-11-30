@@ -69,6 +69,12 @@ test('넘긴 구간: 같은 노드·회차를 끝난 때 다른 줄이 이어받
       // 같은 줄에서 작업 중 → 응답 대기 (넘긴 것이 아니다)
       seg('ask', 1, 's1', 'doing', 6, 7),
       seg('ask', 1, 's1', 'waiting', 7, 8),
+      // 응답 대기 중에 다른 줄이 이어받았다: 사람을 기다린 시간이라 넘김으로 보지 않는다
+      seg('q', 1, 's1', 'waiting', 10, 11),
+      seg('q', 1, 'x1', 'doing', 11, 12, { done: true }),
+      // 같은 때 다른 줄에서 다음 회차가 시작했다: 같은 회차가 아니라 넘김이 아니다
+      seg('redo', 1, 's1', 'doing', 13, 14),
+      seg('redo', 2, 'x1', 'doing', 14, 15, { done: true }),
     ],
     lanes: [{ key: 's1', sub: false, name: '세션' }, { key: 'x1', sub: true, name: '서브 1' }],
     marks: [],
@@ -77,6 +83,8 @@ test('넘긴 구간: 같은 노드·회차를 끝난 때 다른 줄이 이어받
   const by = Object.fromEntries(main.bars.map((b: any) => [`${b.node}:${b.kind}`, b]));
   assert.deepEqual([by['review:doing'].handed, by['review:doing'].label], ['서브 1', 'REVIEW · 서브 1에게 넘김']);
   assert.equal(by['ask:doing'].handed, undefined);
+  assert.equal(by['q:waiting'].handed, undefined);
+  assert.equal(by['redo:doing'].handed, undefined);
   assert.equal(sub.bars[0].handed, undefined);
 });
 
