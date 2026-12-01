@@ -382,7 +382,7 @@ export default class Muwi extends View {
     this.renaming = null;
     /** 방금 바꾼 작업 제목 ({work, title, at}). 다시 읽어 올 때까지 옛 제목이 번쩍 보이지 않게 이걸 보여 준다 */
     this.renamed = null;
-    /** 입력칸을 떠난 뒤에 실패한 제목 바꾸기 ({work, text}). 그 작업의 기록 칸 머리에 나온다 */
+    /** 입력칸을 떠난 뒤에 실패한 제목 바꾸기 ({work, text, at}). 이 칸의 머리줄, 기록 칸 머리, 목록 줄에 15초 동안 나온다 */
     this.renameError = null;
     /** 마우스가 맨 위 제목 줄 위에 있다 (✎를 보여 준다) */
     this.hoverHead = false;
@@ -439,6 +439,7 @@ export default class Muwi extends View {
         field(SAMPLE.selected, "head", { error: "바꾸지 못했어요: 견본" }),
         field(b, "row", { error: "바꾸지 못했어요: 견본" }),
         saving(e, "row"),
+        saving(c, "head"),
       ];
       this.copied = { text: b.work, id: 0 };
       this.renameError = { work: d.work, text: "제목을 바꾸지 못했어요: 견본", at: 0 };
@@ -1244,8 +1245,9 @@ export default class Muwi extends View {
     const failed = this.renameError?.work === view.work ? this.renameError : null;
     return v_flex().gap(4)
       .child(r && !r.busy
-        ? v_flex().gap(3)
-          .child(this.renameField(r, 12.5))
+        // 바깥 누름은 입력칸과 그 아래 글을 함께 본다 (아래 글을 눌러도 닫히지 않게)
+        ? this.closeOutside(v_flex().id(`record-edit-${view.work}`).gap(3), r)
+          .child(this.renameField(r, 12.5, null, false))
           .child(div().text_size(10).text_color(r.error ? t.blocked : t.dim)
             .child(r.error ?? "Enter로 바꾸고 Esc로 그만둬요. 그래프 칸에서 보는 이름이라 AI의 일은 그대로예요"))
         : this.watchBusy(h_flex().id(`record-title-${view.work}`).gap(6).items_start(), r)
@@ -1277,9 +1279,9 @@ export default class Muwi extends View {
    * 바깥을 누르면 그만둔다 (muwi 칸은 포커스를 받지 않는 곳이 많아 blur만으로는 닫히지 않는다).
    * 입력칸을 누른 것이 목록 줄 누르기(터미널로 가기)로 올라가지 않게 막는다. h: 입력칸 높이 (줄 높이에 맞출 때)
    */
-  renameField(r, size, h = null) {
+  renameField(r, size, h = null, outside = true) {
     return div().id(`rename-field-${r.where}-${r.work}`).w_full().min_w(0)
-      .on_mouse_down_out((_e, cx) => { if (this.renaming === r && !r.busy) this.endRename(cx); })
+      .map((el) => (outside ? this.closeOutside(el, r) : el))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => cx.stop_propagation())
       .on_key_down((e, cx) => {
@@ -1290,7 +1292,12 @@ export default class Muwi extends View {
       .child(Input.new(r.state).w_full().text_size(size).when(h !== null, (el) => el.h(h)));
   }
 
-  /** 바꾸는 중에 다른 곳을 누르면, 결과(실패)를 입력칸이 아니라 그 작업의 머리와 목록 줄에 띄운다 */
+  /** 이 요소 바깥을 누르면 제목 고치기를 그만둔다 (바꾸는 중이면 끝날 때까지 둔다) */
+  closeOutside(el, r) {
+    return el.on_mouse_down_out((_e, cx) => { if (this.renaming === r && !r.busy) this.endRename(cx); });
+  }
+
+  /** 바꾸는 중에 다른 곳을 누르면, 결과(실패)를 입력칸이 아니라 이 칸의 머리줄·기록 칸 머리·목록 줄에 띄운다 */
   watchBusy(el, r) {
     return r?.busy ? el.on_mouse_down_out(() => { r.left = true; }) : el;
   }
@@ -1362,9 +1369,12 @@ export default class Muwi extends View {
    */
   startRename(target, where, cx) {
     this.endRename(cx);
-    const value = target.title ?? "";
+    // 방금 바꾸고 아직 다시 읽기 전이면 바꾼 제목에서 시작한다 (옛 제목이 나오지 않게)
+    const fresh = this.renamed?.work === target.work && Date.now() - this.renamed.at < 10000 ? this.renamed.title : null;
+    const current = fresh ?? target.title;
+    const value = current ?? "";
     const state = InputState.new({ value, placeholder: "작업 제목" });
-    const r = { work: target.work, where, current: target.title, state, busy: false, next: null, error: null, left: false };
+    const r = { work: target.work, where, current, state, busy: false, next: null, error: null, left: false };
     if (this.renameError?.work === target.work) this.renameError = null;
     state.on("submit", (_e, cx) => this.saveRename(r, cx));
     // 바깥을 누르면 그만둔다 (바꾸는 중이면 끝날 때까지 둔다)
@@ -1413,8 +1423,16 @@ export default class Muwi extends View {
           cx.notify();
           return;
         }
-        // 그 사이에 다른 곳으로 갔으면 그 작업의 기록 칸 머리와 목록 줄에 띄운다 (목록 줄에서는 15초 뒤에 지운다)
-        this.renameError = { work: r.work, text: `제목을 바꾸지 못했어요 (${next}): ${why}`, at: Date.now() };
+        // 그 사이에 다른 곳으로 갔으면 이 칸의 머리줄, 기록 칸 머리, 목록 줄에 15초 동안 띄운다
+        const failed = { work: r.work, text: `제목을 바꾸지 못했어요 (${next}): ${why}`, at: Date.now() };
+        this.renameError = failed;
+        cx.spawn(async (cx) => {
+          await cx.sleep(15000);
+          if (this.renameError === failed) {
+            this.renameError = null;
+            cx.notify();
+          }
+        });
       } else {
         this.renamed = { work: r.work, title: next, at: Date.now() };
         this.stale = true;
@@ -1432,6 +1450,7 @@ export default class Muwi extends View {
     const place = this.placeControl(t);
     // 맨 위 제목 줄에서 고치는 중인 제목 (실패하면 둘째 줄에 이유)
     const edit = view ? this.editAt(view.work, "head") : null;
+    const headErr = edit?.error ?? (view && this.renameError?.work === view.work ? this.renameError.text : null);
     const legend = (text, color) => h_flex().gap(5).items_center()
       .child(div().size(8).rounded_full().bg(color))
       .child(div().text_size(10.5).text_color(t.dim).child(text));
@@ -1444,11 +1463,12 @@ export default class Muwi extends View {
             ? el.child(div().flex_1().min_w(0).max_w(560).child(this.renameField(edit, 13, 24)))
             : this.watchBusy(el, edit)
               .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(edit ? t.dim : t.foreground)
-                .child(edit ? edit.next : view ? this.shownTitle(view) : this.planless ? "계획 없는 세션" : "작업 그래프"))
-              .when(Boolean(view) && !edit && (this.hoverHead || checking()), (el2) => el2.child(this.renameButton(t, view, "head", 18)))))
-          .when(Boolean(view), (el) => el.child(this.pill(t, STATE_NAME[view.state] ?? view.state, c[view.state] ?? t.muted))))
+                .child(edit ? edit.next : view ? this.shownTitle(view) : this.planless ? "계획 없는 세션" : "작업 그래프"))))
+          .when(Boolean(view), (el) => el.child(this.pill(t, STATE_NAME[view.state] ?? view.state, c[view.state] ?? t.muted)))
+          // ✎는 상태 배지 뒤에 둔다 (마우스를 올릴 때 배지가 밀리지 않게)
+          .when(Boolean(view) && !edit && (this.hoverHead || checking()), (el) => el.child(this.renameButton(t, view, "head", 18))))
         .child(h_flex().min_w(0).gap(6).items_center().text_size(10.5)
-          .child(div().min_w(0).truncate().text_color(edit?.error ? t.blocked : t.dim).child(edit?.error ? edit.error :
+          .child(div().id("head-meta").min_w(0).truncate().text_color(headErr ? t.blocked : t.dim).when(Boolean(headErr), (el) => el.tooltip(headErr)).child(headErr ? headErr :
             // 지금 보는 터미널의 세션은 계획 없이 일한다
             !view && this.planless ? "지금 칸의 세션은 계획 없이 진행 중이에요"
               : view ? [`${view.work} · ${view.counts.done}/${view.counts.total} 끝`,
@@ -1912,7 +1932,11 @@ export default class Muwi extends View {
   workRow(t, c, item, selected, now, compact) {
     const w = item.w;
     const on = w.work === selected;
-    const click = (_e, cx) => this.openWork(w, cx);
+    const click = (_e, cx) => {
+      // 제목을 바꾸는 중에 줄을 눌러 터미널로 가면 떠난 것으로 친다 (실패해도 키보드를 입력칸으로 가져오지 않는다)
+      if (this.renaming?.busy) this.renaming.left = true;
+      this.openWork(w, cx);
+    };
     if (compact) {
       return h_flex().id(`work-${w.work}`).h(26).flex_none().items_center().justify_center().rounded(6)
         .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover)).cursor_pointer()
@@ -1935,7 +1959,7 @@ export default class Muwi extends View {
     const pinned = this.pinList().includes(w.work);
     // 목록 줄에서 고치는 중인 제목. 실패 이유(떠난 뒤의 실패는 15초 동안)는 둘째 줄에
     const edit = this.editAt(w.work, "row");
-    const lost = this.renameError?.work === w.work && (checking() || Date.now() - this.renameError.at < 15000) ? this.renameError.text : null;
+    const lost = this.renameError?.work === w.work ? this.renameError.text : null;
     const err = edit?.error ?? lost;
     return h_flex().id(`work-${w.work}`).px(8).py(6).gap(8).items_center().rounded(7)
       .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover)).cursor_pointer()
@@ -1952,7 +1976,9 @@ export default class Muwi extends View {
             .text_color(edit ? t.dim : on || w.unread ? t.foreground : t.muted).when(on || w.unread, (el) => el.font_medium())
             .child(edit ? edit.next : this.shownTitle(w)))
         .child(h_flex().gap(6).items_center().text_size(10.5)
-          .child(div().flex_1().min_w(0).truncate().text_color(err ? t.blocked : item.ask ? c.waiting : c[w.state] ?? t.dim).child(err ?? line))
+          // 실패 이유는 한 줄로 잘리므로 마우스를 올리면 다 보인다
+          .child(div().id(`row-line-${w.work}`).flex_1().min_w(0).truncate().text_color(err ? t.blocked : item.ask ? c.waiting : c[w.state] ?? t.dim)
+            .when(Boolean(err), (el) => el.tooltip(err)).child(err ?? line))
           // 마우스를 올리면 ✎와 📌 (✎를 누르면 첫째 줄이 입력칸이 된다. 줄 누르기는 일어나지 않는다)
           .when((hovered || checking()) && !edit, (el) => el.child(this.renameButton(t, w, "row")))
           .when(pinned || hovered, (el) => el.child(this.pinButton(t, w.work, pinned, `row-pin-${w.work}`)))
@@ -2823,8 +2849,9 @@ export default class Muwi extends View {
           // 노드 제목은 AI가 할 일을 적은 것이라 바꾸지 않는다. AI에게 물을 때는 이 칩(작업/노드)으로 가리킨다
           .child(this.refChip(t, refOf(view.work, n.id)))))
       .when(checking(), (el) => el.children(SAMPLE.works.slice(0, 4).map((w) => this.workHead(t, this.views.get(w.work) ?? { ...view, work: w.work, title: w.title }, c)))
-        // 맨 위 제목 줄의 ✎도 그려 본다 (견본의 맨 위 제목 줄은 고치는 중이라 ✎가 없다)
-        .child(this.head(t, this.views.get(SAMPLE.works[1].work), SAMPLE.works, now)))
+        // 머리줄의 ✎와 저장 중도 그려 본다 (견본의 머리줄은 고치는 중이라 ✎가 없다)
+        .child(this.head(t, this.views.get(SAMPLE.works[1].work), SAMPLE.works, now))
+        .child(this.head(t, this.views.get(SAMPLE.works[2].work), SAMPLE.works, now)))
       .when(Boolean(n.closed), (el) => el.child(v_flex().gap(3).child(label("세션이 닫힘"))
         .child(line("이 노드를 하던 세션이 닫혔어요. 일이 끝났는지는 알 수 없어요. 이어서 하는 방법은 아래에 있어요."))))
       .when(Boolean(n.bg) && n.status === "doing" && !n.closed && !n.moved, (el) => el.child(v_flex().gap(3).child(label("백그라운드 기다림"))
