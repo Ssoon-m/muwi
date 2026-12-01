@@ -1180,3 +1180,119 @@ test('muwi update: npm으로 전역에 깐 muwi가 아니면(저장소에서 돌
   assert.equal(r.code, 1);
   assert.match(r.err, /npm으로 전역에 깐 muwi가 아니라서 여기서 올릴 수 없어요/);
 });
+
+test('muwi title: 사람이 정한 작업 제목은 AI가 계획을 다시 내도 그대로이고, 계획이 바뀐 기록과 작업의 마지막 시각은 그대로다', () => {
+  const { dir, muwi } = bench();
+  assert.equal(muwi(['plan', '--work', 'PROJ-1', PLAN]).code, 0);
+  const before = readPlan(dir, 'PROJ-1')!;
+  const events = readEvents(dir, 'PROJ-1').length;
+
+  const r = muwi(['title', 'PROJ-1', '상세 이동']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /PROJ-1: 제목을 바꿨어요 → 상세 이동/);
+  const named = readPlan(dir, 'PROJ-1')!;
+  assert.deepEqual([named.title, named.titleBy, named.updatedAt], ['상세 이동', 'human', before.updatedAt]);
+  assert.equal(readEvents(dir, 'PROJ-1').length, events);
+  assert.deepEqual(named.nodes, before.nodes);
+
+  // AI가 계획을 통째로 다시 내면서 JSON에 옛 제목이나 새 제목을 적어도, --title을 줘도 사람이 정한 제목은 그대로다. 노드는 바뀐다
+  const next = JSON.parse(PLAN);
+  next.title = 'AI가 다시 지은 제목';
+  next.nodes.push({ id: 'pr', title: 'PR 올리기', after: ['check'] });
+  assert.equal(muwi(['plan', '--work', 'PROJ-1', '--why', 'PR 노드를 넣음', JSON.stringify(next)]).code, 0);
+  assert.equal(muwi(['plan', '--work', 'PROJ-1', '--title', '또 다른 제목', '--why', '제목만', JSON.stringify(next)]).code, 0);
+  assert.equal(muwi(['move', 'check', '--after', 'read', '--why', '화면 확인을 함께 함', '--work', 'PROJ-1']).code, 0);
+  const kept = readPlan(dir, 'PROJ-1')!;
+  assert.equal(kept.title, '상세 이동');
+  assert.equal(kept.titleBy, 'human');
+  assert.deepEqual(kept.nodes.map(n => n.id), ['read', 'impl', 'check', 'pr']);
+  // 제목만 다르게 다시 낸 계획은 바뀐 것이 없다 (기록이 늘지 않는다). 사람이 정한 제목이라 그대로라고 알린다
+  const count = readEvents(dir, 'PROJ-1').length;
+  const same = { title: '또또', nodes: kept.nodes.map(n => ({ id: n.id, title: n.title, after: n.after })) };
+  const again = muwi(['plan', '--work', 'PROJ-1', '--title', '또또', JSON.stringify(same)]);
+  assert.equal(again.code, 0);
+  assert.equal(again.out.trim(), '바뀐 것이 없어요: PROJ-1 (작업 제목은 사람이 정한 "상세 이동"이라 그대로예요)');
+  // 같은 제목을 내면 알리지 않는다
+  assert.equal(muwi(['plan', '--work', 'PROJ-1', JSON.stringify({ ...same, title: '상세 이동' })]).out.trim(), '바뀐 것이 없어요: PROJ-1');
+  assert.equal(readEvents(dir, 'PROJ-1').length, count);
+  assert.equal(readPlan(dir, 'PROJ-1')!.title, '상세 이동');
+
+  // 목록과 기록에도 사람이 정한 제목이 나온다
+  assert.equal(JSON.parse(muwi(['status', '--json', '--all']).out).works.find((w: any) => w.work === 'PROJ-1').title, '상세 이동');
+  assert.match(muwi(['show', 'PROJ-1']).out, /^PROJ-1 · 상세 이동 · /);
+
+  // 같은 제목이면 바뀐 것이 없다. 빈칸은 하나로 줄이고, 따옴표 없이 여러 낱말로 줘도 된다. 사람은 몇 번이고 다시 바꾼다
+  assert.match(muwi(['title', 'PROJ-1', '상세 이동']).out, /PROJ-1: 바뀐 것이 없어요 \(제목: 상세 이동\)/);
+  assert.equal(muwi(['title', 'PROJ-1', '  상세\n  이동   다시 ']).code, 0);
+  assert.equal(readPlan(dir, 'PROJ-1')!.title, '상세 이동 다시');
+  assert.equal(muwi(['title', 'PROJ-1', '연수원', '상세']).code, 0);
+  assert.equal(readPlan(dir, 'PROJ-1')!.title, '연수원 상세');
+  // -로 시작하는 제목은 -- 뒤에 둔다 (그래프 칸도 이렇게 넘긴다)
+  assert.equal(muwi(['title', 'PROJ-1', '--', '--json 고치기']).code, 0);
+  assert.equal(readPlan(dir, 'PROJ-1')!.title, '--json 고치기');
+  assert.equal(muwi(['title', 'PROJ-1', '--', '-h']).code, 0);
+  assert.equal(readPlan(dir, 'PROJ-1')!.title, '-h');
+});
+
+test('muwi title: 사람이 정한 제목은 노드 기록, 노드 넣기·빼기, 보관과 되살리기 뒤에도 남고, 그래프 칸이 읽는 board에도 나온다', () => {
+  const { dir, muwi } = bench();
+  muwi(['plan', '--work', 'w', PLAN]);
+  muwi(['title', 'w', '사람 제목']);
+  const steps = [
+    ['node', 'read', 'start', '--work', 'w'],
+    ['node', 'read', 'bg', '빌드', '--work', 'w'],
+    ['node', 'read', 'done', '읽음', '--work', 'w'],
+    ['add', 'pr', 'PR 올리기', '--after', 'check', '--why', 'PR도 함', '--work', 'w'],
+    ['remove', 'pr', '--why', '이번엔 안 함', '--work', 'w'],
+  ];
+  for (const args of steps) {
+    const r = muwi(args);
+    assert.equal(r.code, 0, `${args.join(' ')}: ${r.err}`);
+    assert.deepEqual([readPlan(dir, 'w')!.title, readPlan(dir, 'w')!.titleBy], ['사람 제목', 'human'], args.join(' '));
+  }
+  const board = JSON.parse(muwi(['board', '--work', 'w']).out);
+  assert.deepEqual([board.works.find((x: any) => x.work === 'w').title, board.selected.title], ['사람 제목', '사람 제목']);
+  // 끝내고 보관한 작업도 제목을 바꾼다. 보관은 그대로다
+  for (const id of ['impl', 'check']) muwi(['node', id, 'done', '--work', 'w']);
+  muwi(['archive', 'w']);
+  assert.equal(muwi(['title', 'w', '보관한 작업']).code, 0);
+  const summary = JSON.parse(muwi(['status', '--json', '--all']).out).works.find((x: any) => x.work === 'w');
+  assert.deepEqual([summary.title, summary.archived], ['보관한 작업', true]);
+  // 지운 작업은 되살리라고 알리고 폴더를 만들지 않는다. 되살리면 사람이 정한 제목이 그대로다
+  muwi(['delete', 'w']);
+  const gone = muwi(['title', 'w', '지운 뒤']);
+  assert.notEqual(gone.code, 0);
+  assert.match(gone.err, /w: 지운 작업이에요 \(휴지통에 있어요\)\. 제목을 바꾸려면 먼저 muwi restore w로 되살려요/);
+  assert.equal(fs.existsSync(path.join(dir, 'w')), false);
+  muwi(['restore', 'w']);
+  assert.deepEqual([readPlan(dir, 'w')!.title, readPlan(dir, 'w')!.titleBy], ['보관한 작업', 'human']);
+});
+
+test('muwi title: AI가 지은 제목과 같은 제목을 사람이 정해도 사람이 정한 제목이 된다. 정하기 전에는 AI가 바꾼다', () => {
+  const { dir, muwi } = bench();
+  muwi(['plan', '--work', 'w', PLAN]);
+  assert.equal(muwi(['plan', '--work', 'w', '--title', 'AI가 바꾼 제목', PLAN]).code, 0);
+  assert.equal(readPlan(dir, 'w')!.title, 'AI가 바꾼 제목');
+  assert.match(muwi(['title', 'w', 'AI가 바꾼 제목']).out, /제목을 바꿨어요/);
+  assert.equal(readPlan(dir, 'w')!.titleBy, 'human');
+  muwi(['plan', '--work', 'w', '--title', '다시 AI', PLAN]);
+  assert.equal(readPlan(dir, 'w')!.title, 'AI가 바꾼 제목');
+});
+
+test('muwi title: 작업과 새 제목을 꼭 받고, 없는 작업은 만들지 않는다', () => {
+  const { dir, muwi } = bench();
+  muwi(['plan', '--work', 'w', PLAN]);
+  for (const args of [['title'], ['title', 'w'], ['title', 'w', '   ']]) {
+    const r = muwi(args);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /사용법: muwi title <작업> "<새 제목>"/);
+  }
+  const missing = muwi(['title', 'nope', '제목']);
+  assert.notEqual(missing.code, 0);
+  assert.match(missing.err, /없는 작업이에요: nope/);
+  assert.equal(fs.existsSync(path.join(dir, 'nope')), false);
+  assert.match(muwi(['title', '../w', '제목']).err, /작업 이름에는 글자, 숫자, \. _ -만 써요/);
+  assert.notEqual(muwi(['title', 'w', '제목', '--why', '이유']).code, 0);
+  assert.equal(readPlan(dir, 'w')!.title, '연수원명 클릭 시 상세 이동');
+  assert.equal(readPlan(dir, 'w')!.titleBy, undefined);
+});

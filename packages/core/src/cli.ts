@@ -73,6 +73,8 @@ const HELP = `사용법: muwi <명령>
                                        --archived: 보관한 작업을 모두 지운다
   muwi restore [<작업>…]               지운 작업을 휴지통에서 되살린다 (보관함으로 돌아온다). 작업 없이 부르면 휴지통 목록
   muwi show [<작업>] [--json]           작업 하나의 기록: 노드, 읽은 skill, 계획이 바뀐 이유, 문제 표시
+  muwi title <작업> "<새 제목>"         작업 제목을 바꾼다 (사람이 바꾸라고 할 때). 사람이 정한 제목은 계획을 다시 내도 그대로다
+                                       -로 시작하는 제목은 앞에 --를 둔다 (muwi title <작업> -- "<새 제목>")
   muwi session                         이 세션이 붙어 있는 작업과 읽은 skill
   muwi guide                           기록 방법(지침)을 보여 준다. muwi가 업데이트되면 muwi 명령의 출력 끝에도 한 번 나온다
   muwi board [--work <작업>] [--down] [--fit WxH]   보기가 읽는 기록 (JSON)
@@ -169,7 +171,7 @@ type Paused = { id: string; by: string[] };
  * make는 잠금을 잡은 뒤에 지금 계획을 받아 새 계획을 만든다 (그 사이에 다른 세션이 바꾼 것을 덮어쓰지 않게).
  * whole: 계획을 통째로 다시 낸 것. 이미 시작했거나 끝난 노드가 빠져 있으면 받지 않는다
  */
-function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInput, a: Args, whole = false): { plan: Plan; created: boolean; changed: boolean; paused: Paused[] } {
+function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInput, a: Args, whole = false): { plan: Plan; created: boolean; changed: boolean; paused: Paused[]; keptTitle?: boolean } {
   const key = sessionKey();
   const by = a.flags.human || str(a, 'by') === 'human' ? 'human' : 'ai';
   const why = str(a, 'why')?.trim() || undefined;
@@ -198,10 +200,14 @@ function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInp
       return { plan, created: true, changed: true, paused: [] };
     }
     const diff = diffPlan(old.nodes, input.nodes);
-    const title = str(a, 'title') ?? input.title ?? old.title;
+    // 사람이 정한 제목(muwi title)은 AI가 계획을 다시 내도(JSON의 title, --title) 덮지 않는다. 제목은 사람이 보는 이름표라 AI의 일과 상관없다
+    const title = old.titleBy === 'human' ? old.title : str(a, 'title') ?? input.title ?? old.title;
+    // 다른 제목을 냈는데 사람이 정한 제목이라 그대로 둔 것 (출력에서 알린다. 다시 내지 않게)
+    const asked = str(a, 'title') ?? input.title;
+    const keptTitle = old.titleBy === 'human' && asked !== undefined && asked !== old.title;
     const request = str(a, 'request') ?? old.request;
     const sameOrder = old.nodes.map(n => n.id).join('\n') === input.nodes.map(n => n.id).join('\n');
-    if (isEmptyDiff(diff) && sameOrder && title === old.title && request === old.request) return { plan: old, created: false, changed: false, paused: [] };
+    if (isEmptyDiff(diff) && sameOrder && title === old.title && request === old.request) return { plan: old, created: false, changed: false, paused: [], keptTitle };
     const gone = old.nodes.filter(n => diff.removed.includes(n.id));
     // 통째로 낸 계획은 "여기 없는 노드는 뺀다"는 뜻이 된다. 다른 세션이 넣고 하는 중인 노드를 모른 채 내면 그 노드가 사라진다
     const lost = whole ? gone.filter(n => n.status !== 'todo') : [];
@@ -314,13 +320,14 @@ function cmdPlan(a: Args, dir: string) {
     }
   }
   const saved = savePlan(dir, work, () => input, a, true);
-  const { created, changed, paused } = saved;
+  const { created, changed, paused, keptTitle } = saved;
   join(dir, work);
   pausePlanned(dir, work, paused, a.flags.json ? () => {} : out);
   const plan = paused.length ? (readPlan(dir, work) ?? saved.plan) : saved.plan;
   if (a.flags.json) return out(JSON.stringify({ work, created, changed, nodes: plan.nodes, ...(paused.length ? { paused } : {}) }, null, 2));
-  if (!changed) return out(`바뀐 것이 없어요: ${work}`);
-  out(`${created ? '계획을 적었어요' : '계획을 바꿨어요'}: ${work} (노드 ${plan.nodes.length}개)`);
+  const kept = keptTitle ? ` (작업 제목은 사람이 정한 "${plan.title}"이라 그대로예요)` : '';
+  if (!changed) return out(`바뀐 것이 없어요: ${work}${kept}`);
+  out(`${created ? '계획을 적었어요' : '계획을 바꿨어요'}: ${work} (노드 ${plan.nodes.length}개)${kept}`);
   printPlan(plan);
   if (created) out('노드를 시작할 때 muwi node <id> start, 끝낼 때 muwi node <id> done "<결과 한 줄>"');
   if (created) warnUnhooked(dir);
@@ -566,6 +573,32 @@ function cmdDelete(a: Args, dir: string) {
     }
   }
   if (failed.length) throw new Fail(`지우지 못했어요: ${failed.join(', ')}`);
+}
+
+/**
+ * 작업 제목을 사람이 정한다 (그래프 칸의 ✎, 또는 사람이 바꾸라고 할 때). 제목은 사람이 보는 이름표라 AI는 일하는 데 쓰지 않는다:
+ * 작업은 이름(--work)으로 찾고, 할 일은 시킨 말과 노드 제목에 있다. 노드 제목은 AI의 것이라 바꾸지 않는다.
+ * 사람이 정한 제목은 AI가 계획을 다시 내도 덮지 않는다. 계획이 바뀐 기록에 남기지 않고, 작업의 마지막 시각도 바꾸지 않는다 (목록의 순서가 그대로다)
+ */
+function cmdTitle(a: Args, dir: string) {
+  const [work, ...words] = a.pos;
+  const title = words.join(' ').replace(/\s+/g, ' ').trim();
+  if (!work || !title) throw new Fail('사용법: muwi title <작업> "<새 제목>"');
+  const bad = checkWorkName(work);
+  if (bad) throw new Fail(bad);
+  // 잠그기 전에 본다: 잠금은 작업 폴더를 만든다
+  if (!readPlan(dir, work)) {
+    if (listTrash(dir).some(t => t.work === work)) throw new Fail(`${work}: 지운 작업이에요 (휴지통에 있어요). 제목을 바꾸려면 먼저 muwi restore ${work}로 되살려요`);
+    throw new Fail(`없는 작업이에요: ${work} (muwi status --all로 목록을 봐요)`);
+  }
+  const same = withLock(workDir(dir, work), () => {
+    const plan = readPlan(dir, work);
+    if (!plan) throw new Fail(`없는 작업이에요: ${work}`);
+    if (plan.title === title && plan.titleBy === 'human') return true;
+    writePlan(dir, { ...plan, title, titleBy: 'human' });
+    return false;
+  });
+  out(same ? `${work}: 바뀐 것이 없어요 (제목: ${title})` : `${work}: 제목을 바꿨어요 → ${title}`);
 }
 
 /** 지운 작업을 휴지통에서 되살린다 (가장 최근에 지운 것). 보관한 채로 돌아오므로 보관함에 있다. 작업 없이 부르면 휴지통 목록 */
@@ -968,7 +1001,7 @@ const help = () => {
 
 /** 코어의 명령. 보기가 같은 이름의 명령을 더해도 코어가 먼저다 */
 const CORE = new Set([
-  'plan', 'add', 'remove', 'move', 'node', 'flag', 'viewed', 'delete', 'restore', 'show', 'status', 'session', 'guide', 'board',
+  'plan', 'add', 'remove', 'move', 'node', 'flag', 'viewed', 'delete', 'restore', 'show', 'title', 'status', 'session', 'guide', 'board',
   'run', 'wait', 'peek', 'tell', 'tidy', 'resume', 'hook', 'setup', 'config', 'version', '--version', '-v', 'help', '--help', '-h',
 ]);
 
@@ -986,6 +1019,7 @@ const FLAGS: Record<string, string[]> = {
   delete: ['archived'],
   restore: [],
   show: ['work', 'json'],
+  title: [],
   status: ['json', 'all'],
   board: ['work', 'fit', 'down'],
   run: ['work', 'show', 'down', 'name', 'agent', 'cwd'],
@@ -1022,6 +1056,7 @@ async function run(cmd: string | undefined, a: Args, dir: string) {
     case 'delete': return cmdDelete(a, dir);
     case 'restore': return cmdRestore(a, dir);
     case 'show': return cmdShow(a, dir);
+    case 'title': return cmdTitle(a, dir);
     case 'status': return cmdStatus(a, dir);
     case 'board': return cmdBoard(a, dir);
     case 'run': return cmdRun(a, dir);

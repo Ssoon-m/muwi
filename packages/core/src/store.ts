@@ -56,6 +56,8 @@ export type Plan = {
   schema?: number;
   /** 무슨 작업인지 한 줄 */
   title?: string;
+  /** 사람이 정한 제목이면 human (muwi title). AI가 계획을 다시 내도 이 제목을 덮지 않는다 */
+  titleBy?: 'human';
   /** 사람이 시킨 말 그대로 */
   request?: string;
   /** 작업을 시작한 폴더 */
