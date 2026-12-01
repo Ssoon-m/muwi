@@ -1206,10 +1206,14 @@ test('muwi title: 사람이 정한 작업 제목은 AI가 계획을 다시 내�
   assert.equal(kept.title, '상세 이동');
   assert.equal(kept.titleBy, 'human');
   assert.deepEqual(kept.nodes.map(n => n.id), ['read', 'impl', 'check', 'pr']);
-  // 제목만 다르게 다시 낸 계획은 바뀐 것이 없다 (기록이 늘지 않는다)
+  // 제목만 다르게 다시 낸 계획은 바뀐 것이 없다 (기록이 늘지 않는다). 사람이 정한 제목이라 그대로라고 알린다
   const count = readEvents(dir, 'PROJ-1').length;
   const same = { title: '또또', nodes: kept.nodes.map(n => ({ id: n.id, title: n.title, after: n.after })) };
-  assert.equal(muwi(['plan', '--work', 'PROJ-1', '--title', '또또', JSON.stringify(same)]).code, 0);
+  const again = muwi(['plan', '--work', 'PROJ-1', '--title', '또또', JSON.stringify(same)]);
+  assert.equal(again.code, 0);
+  assert.equal(again.out.trim(), '바뀐 것이 없어요: PROJ-1 (작업 제목은 사람이 정한 "상세 이동"이라 그대로예요)');
+  // 같은 제목을 내면 알리지 않는다
+  assert.equal(muwi(['plan', '--work', 'PROJ-1', JSON.stringify({ ...same, title: '상세 이동' })]).out.trim(), '바뀐 것이 없어요: PROJ-1');
   assert.equal(readEvents(dir, 'PROJ-1').length, count);
   assert.equal(readPlan(dir, 'PROJ-1')!.title, '상세 이동');
 
@@ -1223,6 +1227,45 @@ test('muwi title: 사람이 정한 작업 제목은 AI가 계획을 다시 내�
   assert.equal(readPlan(dir, 'PROJ-1')!.title, '상세 이동 다시');
   assert.equal(muwi(['title', 'PROJ-1', '연수원', '상세']).code, 0);
   assert.equal(readPlan(dir, 'PROJ-1')!.title, '연수원 상세');
+  // -로 시작하는 제목은 -- 뒤에 둔다 (그래프 칸도 이렇게 넘긴다)
+  assert.equal(muwi(['title', 'PROJ-1', '--', '--json 고치기']).code, 0);
+  assert.equal(readPlan(dir, 'PROJ-1')!.title, '--json 고치기');
+  assert.equal(muwi(['title', 'PROJ-1', '--', '-h']).code, 0);
+  assert.equal(readPlan(dir, 'PROJ-1')!.title, '-h');
+});
+
+test('muwi title: 사람이 정한 제목은 노드 기록, 노드 넣기·빼기, 보관과 되살리기 뒤에도 남고, 그래프 칸이 읽는 board에도 나온다', () => {
+  const { dir, muwi } = bench();
+  muwi(['plan', '--work', 'w', PLAN]);
+  muwi(['title', 'w', '사람 제목']);
+  const steps = [
+    ['node', 'read', 'start', '--work', 'w'],
+    ['node', 'read', 'bg', '빌드', '--work', 'w'],
+    ['node', 'read', 'done', '읽음', '--work', 'w'],
+    ['add', 'pr', 'PR 올리기', '--after', 'check', '--why', 'PR도 함', '--work', 'w'],
+    ['remove', 'pr', '--why', '이번엔 안 함', '--work', 'w'],
+  ];
+  for (const args of steps) {
+    const r = muwi(args);
+    assert.equal(r.code, 0, `${args.join(' ')}: ${r.err}`);
+    assert.deepEqual([readPlan(dir, 'w')!.title, readPlan(dir, 'w')!.titleBy], ['사람 제목', 'human'], args.join(' '));
+  }
+  const board = JSON.parse(muwi(['board', '--work', 'w']).out);
+  assert.deepEqual([board.works.find((x: any) => x.work === 'w').title, board.selected.title], ['사람 제목', '사람 제목']);
+  // 끝내고 보관한 작업도 제목을 바꾼다. 보관은 그대로다
+  for (const id of ['impl', 'check']) muwi(['node', id, 'done', '--work', 'w']);
+  muwi(['archive', 'w']);
+  assert.equal(muwi(['title', 'w', '보관한 작업']).code, 0);
+  const summary = JSON.parse(muwi(['status', '--json', '--all']).out).works.find((x: any) => x.work === 'w');
+  assert.deepEqual([summary.title, summary.archived], ['보관한 작업', true]);
+  // 지운 작업은 되살리라고 알리고 폴더를 만들지 않는다. 되살리면 사람이 정한 제목이 그대로다
+  muwi(['delete', 'w']);
+  const gone = muwi(['title', 'w', '지운 뒤']);
+  assert.notEqual(gone.code, 0);
+  assert.match(gone.err, /w: 지운 작업이에요 \(휴지통에 있어요\)\. 제목을 바꾸려면 먼저 muwi restore w로 되살려요/);
+  assert.equal(fs.existsSync(path.join(dir, 'w')), false);
+  muwi(['restore', 'w']);
+  assert.deepEqual([readPlan(dir, 'w')!.title, readPlan(dir, 'w')!.titleBy], ['보관한 작업', 'human']);
 });
 
 test('muwi title: AI가 지은 제목과 같은 제목을 사람이 정해도 사람이 정한 제목이 된다. 정하기 전에는 AI가 바꾼다', () => {

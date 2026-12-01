@@ -33,9 +33,10 @@ muwi가 남기는 파일의 위치와 형식을 정리했습니다. 기록을 �
 | `work` | 작업 이름 |
 | `schema` | 기록 형식의 판. 지금은 `3`입니다 |
 | `title` | 작업 제목 |
+| `titleBy` | 사람이 `muwi title`로 제목을 정했으면 `human`. 이때는 AI가 계획을 다시 내도 `title`을 바꾸지 않습니다 |
 | `request` | 사용자가 시킨 말 |
 | `cwd` | 작업을 시작한 폴더 |
-| `createdAt`, `updatedAt` | 만든 시각, 마지막으로 바뀐 시각 |
+| `createdAt`, `updatedAt` | 만든 시각, 마지막으로 바뀐 시각. `muwi title`로 제목만 바꾸면 `updatedAt`은 그대로입니다 (목록의 순서가 바뀌지 않게) |
 | `nodes` | 노드 목록 |
 
 | 노드의 필드 | 설명 |
@@ -50,7 +51,7 @@ muwi가 남기는 파일의 위치와 형식을 정리했습니다. 기록을 �
 
 훅은 `by`를 읽어서, 방금 일어난 일이 어느 노드의 것인지 알아냅니다.
 
-`plan.json`은 지금 상태이고, 이력은 `events.jsonl`에 있습니다. muwi는 둘을 같은 잠금 안에서 함께 적습니다. 그래서 `events.jsonl`의 `plan`·`node` 사건을 처음부터 따라가면 노드마다 `plan.json`의 `status`, `attempt`와 같은 값이 나옵니다 (`replayNodes`, `packages/core/src/view.ts`).
+`plan.json`은 지금 상태이고, 이력은 `events.jsonl`에 있습니다. 작업 제목이 바뀐 것은 이력에 남지 않습니다 (사람이 바꾼 것도, AI가 계획을 다시 내며 바꾼 것도). muwi는 둘을 같은 잠금 안에서 함께 적습니다. 그래서 `events.jsonl`의 `plan`·`node` 사건을 처음부터 따라가면 노드마다 `plan.json`의 `status`, `attempt`와 같은 값이 나옵니다 (`replayNodes`, `packages/core/src/view.ts`).
 
 ## events.jsonl
 

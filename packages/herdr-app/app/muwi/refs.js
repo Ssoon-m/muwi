@@ -15,6 +15,15 @@ export function refOf(work, id) {
  * 비었거나 지금 제목과 같으면 null (바꾸지 않고 입력칸을 닫는다)
  */
 export function newTitle(typed, current) {
-  const title = String(typed ?? "").replace(/\s+/g, " ").trim();
-  return title && title !== current ? title : null;
+  const clean = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+  const title = clean(typed);
+  return title && title !== clean(current) ? title : null;
+}
+
+/**
+ * Windows의 cmd.exe가 명령으로 읽을 수 있는 글자가 있는지. 그래프 칸은 Windows에서 muwi.cmd를 cmd.exe /c로 돌리는데,
+ * 빈칸 없는 인자는 따옴표 없이 넘어가서 & | < > ^ % ! "를 cmd가 해석할 수 있다
+ */
+export function cmdUnsafe(text) {
+  return /[&|<>^%!"]/.test(String(text));
 }

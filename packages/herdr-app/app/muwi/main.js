@@ -10,7 +10,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { Input, InputState, v_flex, h_flex } from "gpui-base";
 import { earlyChip, earlyLine, fitChips, redoChip, redoLine, skippedEdge } from "./cards.js";
-import { newTitle, refOf } from "./refs.js";
+import { cmdUnsafe, newTitle, refOf } from "./refs.js";
 import { LANE, justShelved, laneTargets, layoutLanes, togglePin } from "./lanes.js";
 import { claimSeen, seenWorks, talksOf } from "./seen.js";
 import { inBox, keepHover, markUnder, markWidth, MIN_BAR, STEP, timelineLayout } from "./timeline.js";
@@ -378,10 +378,12 @@ export default class Muwi extends View {
     /** 복사 칩을 눌러 방금 복사한 글 ({text, id}). 잠깐 "복사했어요"로 보인다 */
     this.copied = null;
     this.copySeq = 0;
-    /** 작업 제목을 고치는 중 ({work, current, state, busy, next, error}). 기록 칸 머리의 ✎로 시작한다 */
+    /** 작업 제목을 고치는 중 ({work, current, state, busy, next, error, left}). 기록 칸 머리의 ✎로 시작한다 */
     this.renaming = null;
-    /** 방금 바꾼 작업 제목 ({work, title, at}). 다시 읽어 올 때까지 옛 제목이 번쩍 보이지 않게 잠깐 이걸 보여 준다 */
+    /** 방금 바꾼 작업 제목 ({work, title, at}). 다시 읽어 올 때까지 옛 제목이 번쩍 보이지 않게 이걸 보여 준다 */
     this.renamed = null;
+    /** 입력칸을 떠난 뒤에 실패한 제목 바꾸기 ({work, text}). 그 작업의 기록 칸 머리에 나온다 */
+    this.renameError = null;
     /** 접어 둔 묶음 (작업 목록의 "응답 대기" 같은 것) */
     this.folded = new Set();
     /** 키보드가 있는 터미널과 그 작업. 바뀔 때만 따라간다 (사람이 고른 것을 덮어쓰지 않게) */
@@ -423,6 +425,13 @@ export default class Muwi extends View {
       for (const w of SAMPLE.works) this.views.set(w.work, { ...SAMPLE.selected, work: w.work, title: w.title, state: w.state });
       this.node = "impl";
       this.tab = "node";
+      // check는 노드 탭으로 시작하므로 작업 탭 머리를 노드 탭 아래에 따로 그려 본다 (detail):
+      // 첫 작업은 제목을 고치는 중(입력칸과 실패 이유), 둘째는 ✎와 복사한 칩, 셋째는 저장 중, 넷째는 떠난 뒤의 실패
+      const [a, b, c, d] = SAMPLE.works;
+      this.renaming = { work: a.work, current: a.title, state: InputState.new({ value: a.title, placeholder: "작업 제목" }), busy: false, next: null, error: "바꾸지 못했어요: 견본", left: false };
+      this.copied = { text: b.work, id: 0 };
+      this.checkBusy = { work: c.work, current: c.title, busy: true, next: "바꾸는 중인 제목" };
+      this.renameError = { work: d.work, text: "제목을 바꾸지 못했어요: 견본" };
       // 타임라인까지 그려 본다
       for (const w of SAMPLE.works) this.timelineOpen.add(w.work);
       // herdr-app check는 견본으로 보관함과 알림 줄까지 그려 본다
@@ -1120,7 +1129,7 @@ export default class Muwi extends View {
       .border_b(1).border_color(t.border).bg(on ? tint(t.accent, 0.1) : t.chrome).cursor_pointer()
       .on_click((e, cx) => ((e?.click_count ?? 1) >= 2 ? flip(cx) : this.pick(work, cx)))
       .child(div().flex_none().size(8).rounded_full().bg(color))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_semibold().text_color(on ? t.foreground : t.muted).child(v?.title ?? work))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_semibold().text_color(on ? t.foreground : t.muted).child(v ? this.shownTitle(v) : work))
       .child(div().flex_none().text_size(10.5).text_color(t.dim).child(v ? this.rowMeta(v, now) : ""))
       // 보는 중인 작업은 늘 크게 보이므로 고정 단추 대신 "보는 중"을 붙인다 (이미 고정한 작업이면 풀 수 있게 남긴다)
       .when(viewing, (el) => el.child(div().flex_none().h(18).px(6).flex().items_center().rounded(5).text_size(10)
@@ -1220,35 +1229,55 @@ export default class Muwi extends View {
    * 작업 제목은 사람이 보는 이름표라 바꿔도 AI의 일과 상관없다 (AI는 작업 이름과 시킨 말, 노드 제목으로 일한다)
    */
   workHead(t, view, c) {
-    const r = this.renaming?.work === view.work ? this.renaming : null;
-    const just = this.renamed?.work === view.work && view.title !== this.renamed.title && Date.now() - this.renamed.at < 3000 ? this.renamed.title : null;
-    const title = r?.busy ? r.next : just ?? view.title ?? view.work;
+    const busy = checking() && this.checkBusy?.work === view.work ? this.checkBusy : null;
+    const r = busy ?? (this.renaming?.work === view.work ? this.renaming : null);
+    const failed = this.renameError?.work === view.work ? this.renameError : null;
     return v_flex().gap(4)
       .child(r && !r.busy
-        ? v_flex().gap(3)
-          // Esc는 입력칸이 쓰지 않아 감싼 곳으로 올라온다
-          .child(div().w_full().on_key_down((e, cx) => { if (e.key === "escape") this.endRename(cx); })
-            .child(Input.new(r.state).w_full().text_size(12.5)))
+        // 바깥을 누르면 그만둔다 (muwi 칸은 포커스를 받지 않는 곳이 많아 blur만으로는 닫히지 않는다)
+        ? v_flex().gap(3).on_mouse_down_out((_e, cx) => { if (this.renaming === r && !r.busy) this.endRename(cx); })
+          // Esc는 입력칸이 쓰지 않아 감싼 곳으로 올라온다. 여기서 멈춘다 (Herdr로 올라가지 않게)
+          .child(div().w_full().on_key_down((e, cx) => {
+            if (e.key !== "escape") return;
+            cx.stop_propagation();
+            this.endRename(cx);
+          }).child(Input.new(r.state).w_full().text_size(12.5)))
           .child(div().text_size(10).text_color(r.error ? t.blocked : t.dim)
             .child(r.error ?? "Enter로 바꾸고 Esc로 그만둬요. 그래프 칸에서 보는 이름이라 AI의 일은 그대로예요"))
         : h_flex().gap(6).items_start()
-          .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(r ? t.dim : t.foreground).child(title))
+          // 바꾸는 중에 다른 곳을 누르면, 결과(실패)를 입력칸이 아니라 이 작업의 머리에 띄운다
+          .when(Boolean(r), (el) => el.on_mouse_down_out(() => { if (r) r.left = true; }))
+          .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(r ? t.dim : t.foreground).child(r ? r.next : this.shownTitle(view)))
           .when(!r, (el) => el.child(div().id(`rename-${view.work}`).flex_none().h(18).px(5).flex().items_center().rounded(4)
             .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
             .tooltip("작업 제목 바꾸기")
             .on_click((_e, cx) => this.startRename(view, cx))
             .child("✎"))))
+      .when(Boolean(failed), (el) => el.child(h_flex().gap(6).items_start().text_size(10)
+        .child(div().flex_1().min_w(0).text_color(t.blocked).child(failed.text))
+        .child(div().id(`rename-error-${view.work}`).flex_none().px(4).text_color(t.dim).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground)).tooltip("닫기")
+          .on_click((_e, cx) => { this.renameError = null; cx.notify(); })
+          .child("×"))))
       .child(h_flex().gap(6).items_center()
         .child(this.refChip(t, refOf(view.work)))
         .child(this.pill(t, STATE_NAME[view.state] ?? view.state, c[view.state] ?? t.muted)));
   }
 
-  /** 노드 탭 맨 위: 어느 작업의 노드인지 (작업 제목 ›). 누르면 작업 탭으로 간다 */
+  /** 작업 제목: 방금 ✎로 바꿨으면 다시 읽어 올 때까지 바꾼 제목 (옛 제목이 번쩍 보이지 않게) */
+  shownTitle(view) {
+    const r = this.renamed;
+    if (r?.work === view.work && view.title !== r.title && Date.now() - r.at < 10000) return r.title;
+    return view.title ?? view.work;
+  }
+
+  /** 노드 탭 맨 위: 어느 작업의 노드인지 (작업 제목 ›). 누르면 작업 탭으로 간다. 긴 제목은 줄이고 ›는 남긴다 */
   crumb(t, view) {
-    return div().id(`crumb-${view.work}`).min_w(0).truncate().text_size(10.5).text_color(t.dim).cursor_pointer()
+    return h_flex().id(`crumb-${view.work}`).min_w(0).gap(4).text_size(10.5).text_color(t.dim).cursor_pointer()
       .hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => { this.tab = "work"; cx.notify(); })
-      .child(`${view.title ?? view.work} ›`);
+      .child(div().min_w(0).truncate().child(this.shownTitle(view)))
+      .child(div().flex_none().child("›"));
   }
 
   /**
@@ -1265,9 +1294,10 @@ export default class Muwi extends View {
       .child(div().flex_none().text_color(done ? t.accent : t.dim).child(done ? "✓" : "⧉"))
       .child(done
         ? div().flex_none().text_color(t.accent).child("복사했어요")
+        // 노드 칩은 앞의 작업 이름을 줄이고 노드 id를 남긴다. 작업 칩은 작업 이름을 줄인다 (좁은 기록 칸에서 상태를 가리지 않게)
         : h_flex().min_w(0)
           .when(Boolean(ref.dim), (el) => el.child(div().min_w(0).truncate().text_color(t.dim).child(ref.dim)))
-          .child(div().flex_none().text_color(t.foreground).child(ref.strong)));
+          .child(div().min_w(0).text_color(t.foreground).map((el) => (ref.dim ? el.flex_none() : el.truncate())).child(ref.strong)));
   }
 
   /** 복사하고, 칩을 잠깐 "복사했어요"로 바꾼다 */
@@ -1290,7 +1320,8 @@ export default class Muwi extends View {
     this.endRename(cx);
     const value = view.title ?? "";
     const state = InputState.new({ value, placeholder: "작업 제목" });
-    const r = { work: view.work, current: view.title, state, busy: false, next: null, error: null };
+    const r = { work: view.work, current: view.title, state, busy: false, next: null, error: null, left: false };
+    if (this.renameError?.work === view.work) this.renameError = null;
     state.on("submit", (_e, cx) => this.saveRename(r, cx));
     // 바깥을 누르면 그만둔다 (바꾸는 중이면 끝날 때까지 둔다)
     state.on("blur", (_e, cx) => { if (this.renaming === r && !r.busy) this.endRename(cx); });
@@ -1314,23 +1345,38 @@ export default class Muwi extends View {
     if (this.renaming !== r || r.busy) return;
     const next = newTitle(r.state.value(), r.current);
     if (!next) return this.endRename(cx);
+    // Windows는 muwi.cmd를 cmd.exe로 돌려서, 빈칸 없는 제목의 & | < > ^ % ! "를 cmd가 명령으로 읽을 수 있다
+    if (appWindow()?.platform === "windows" && cmdUnsafe(next)) {
+      r.error = "Windows에서는 제목에 & | < > ^ % ! \"를 쓸 수 없어요. 터미널에서 muwi title로 바꿀 수 있어요";
+      cx.notify();
+      return;
+    }
     r.busy = true;
     r.next = next;
     r.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
-      const res = await runMuwi(["title", r.work, next], { timeout: 10000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+      // 제목은 -- 뒤에 둔다 (-로 시작하는 제목을 옵션으로 읽지 않게)
+      const res = await runMuwi(["title", r.work, "--", next], { timeout: 10000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
       r.busy = false;
-      if (this.renaming !== r) return;
+      const here = this.renaming === r && !r.left;
       if (res?.code !== 0) {
-        r.error = `바꾸지 못했어요: ${(res?.stderr || res?.stdout || "").trim().split("\n")[0] || `muwi가 ${res?.code}로 끝났어요`}`;
-        r.state.focus();
-        cx.notify();
-        return;
+        const why = (res?.stderr || res?.stdout || "").trim().split("\n")[0] || `muwi가 ${res?.code}로 끝났어요`;
+        if (here) {
+          // 입력칸을 다시 그리고 키보드를 돌려준다
+          r.error = `바꾸지 못했어요: ${why}`;
+          r.state.focus();
+          cx.notify();
+          return;
+        }
+        // 그 사이에 다른 곳으로 갔으면 그 작업의 머리에 띄운다
+        this.renameError = { work: r.work, text: `제목을 바꾸지 못했어요 (${next}): ${why}` };
+      } else {
+        this.renamed = { work: r.work, title: next, at: Date.now() };
+        this.stale = true;
       }
-      this.renamed = { work: r.work, title: next, at: Date.now() };
-      this.stale = true;
-      this.endRename(cx);
+      if (this.renaming === r) this.endRename(cx);
+      else cx.notify();
     });
   }
 
@@ -1346,7 +1392,7 @@ export default class Muwi extends View {
     return h_flex().id("head").flex_none().h(44).px(16).gap(10).items_center().border_b(1).border_color(t.border).bg(t.chrome)
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(h_flex().gap(8).items_center()
-          .child(div().min_w(0).truncate().text_size(13).font_semibold().child(view ? (view.title ?? view.work) : this.planless ? "계획 없는 세션" : "작업 그래프"))
+          .child(div().min_w(0).truncate().text_size(13).font_semibold().child(view ? this.shownTitle(view) : this.planless ? "계획 없는 세션" : "작업 그래프"))
           .when(Boolean(view), (el) => el.child(this.pill(t, STATE_NAME[view.state] ?? view.state, c[view.state] ?? t.muted))))
         .child(h_flex().min_w(0).gap(6).items_center().text_size(10.5)
           .child(div().min_w(0).truncate().text_color(t.dim).child(
@@ -2713,6 +2759,7 @@ export default class Muwi extends View {
           .child(this.pill(t, n.closed || n.moved ? `멈춤 · ${STATUS_NAME[n.status]}이던 중` : quiet ? `${QUIET_NAME[quiet]} · ${STATUS_NAME[n.status]}이던 중` : n.bg && n.status === "doing" ? "백그라운드 기다림" : STATUS_NAME[n.status], n.status === "todo" ? t.muted : color))
           // 노드 제목은 AI가 할 일을 적은 것이라 바꾸지 않는다. AI에게 물을 때는 이 칩(작업/노드)으로 가리킨다
           .child(this.refChip(t, refOf(view.work, n.id)))))
+      .when(checking(), (el) => el.children(SAMPLE.works.slice(0, 4).map((w) => this.workHead(t, this.views.get(w.work) ?? { ...view, work: w.work, title: w.title }, c))))
       .when(Boolean(n.closed), (el) => el.child(v_flex().gap(3).child(label("세션이 닫힘"))
         .child(line("이 노드를 하던 세션이 닫혔어요. 일이 끝났는지는 알 수 없어요. 이어서 하는 방법은 아래에 있어요."))))
       .when(Boolean(n.bg) && n.status === "doing" && !n.closed && !n.moved, (el) => el.child(v_flex().gap(3).child(label("백그라운드 기다림"))
