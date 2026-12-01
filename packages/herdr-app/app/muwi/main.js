@@ -1131,7 +1131,8 @@ export default class Muwi extends View {
       .child(div().flex_none().size(8).rounded_full().bg(color))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_semibold().text_color(on ? t.foreground : t.muted).child(v ? this.shownTitle(v) : work))
       .child(div().flex_none().text_size(10.5).text_color(t.dim).child(v ? this.rowMeta(v, now) : ""))
-      // 보는 중인 작업은 늘 크게 보이므로 고정 단추 대신 "보는 중"을 붙인다 (이미 고정한 작업이면 풀 수 있게 남긴다)
+      // 보는 중인 작업에는 "보는 중"을 붙인다. 고정하지 않아도 늘 크게 보이지만, 📌도 같이 둔다:
+      // 다른 작업을 보러 가기 전에 지금 보는 작업을 고정해 두면 그 자리에 남는다
       .when(viewing, (el) => el.child(div().flex_none().h(18).px(6).flex().items_center().rounded(5).text_size(10)
         .bg(tint(t.accent, 0.14)).text_color(t.accent).child("보는 중")))
       // 보는 중은 아니지만 키보드가 있는 터미널의 세션이 한 작업 (한 대화에서 여러 일을 시켰다). 보는 중보다 흐리게
@@ -1148,7 +1149,7 @@ export default class Muwi extends View {
           this.jump(talk.terminal);
         })
         .child(svg("mods/muwi/terminal.svg").size(13).text_color(t.muted))))
-      .when(!viewing || pinned, (el) => el.child(this.pinButton(t, work, pinned, `lane-pin-${work}`, 20)))
+      .child(this.pinButton(t, work, pinned, `lane-pin-${work}`, 20))
       .child(div().id(`lane-flip-${work}`).flex_none().size(20).flex().items_center().justify_center().rounded(5)
         .hover((s) => s.bg(t.hover)).tooltip(head.split ? "크게 보기" : "나눠 보기")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
