@@ -829,8 +829,9 @@ test('지침과 사용법 skill은 기록하는 방법만 말한다: 하던 작�
     assert.match(text, /근거를 남기고 싶으면 `muwi node <id> start --why "<근거>"`로 적을 수 있다/);
     // 기록하려고 도구 호출을 따로 하지 않게, 하던 명령에 이어 붙여 적는다
     assert.match(text, /muwi 명령은 어차피 실행하는 명령에 이어 붙여 적는다/);
-    // 동시에 하기로 바꾼 것을 적는 방법만 말한다. 동시에 하라거나 하지 말라고 하지 않는다
-    assert.match(text, /직렬로 계획한 노드를 동시에 하기로 바꾸면 `muwi move <id> --after <앞 노드>`로 나란히 둔다/);
+    // 앞 노드보다 먼저 시작하는 것을 적는 방법만 말한다 (move 하나로. --why의 예에는 없다). 동시에 하라거나 하지 말라고 하지 않는다
+    assert.match(text, /앞 노드가 끝나기 전에 노드를 시작하면\(직렬로 계획한 노드를 동시에 하면\) 그 노드를 시작하기 전에 `muwi move <id> --after <앞 노드>`로 나란히 둔다/);
+    assert.doesNotMatch(text, /start --why[^\n]*앞 노드가 끝나기 전에 시작/);
     assert.doesNotMatch(text, /동시에 해도 되면 옮긴다|나란히 하는 게 낫|동시에 하지 않는다/);
   }
 });
