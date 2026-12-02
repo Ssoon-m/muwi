@@ -1696,10 +1696,13 @@ export default class Muwi extends View {
   workMark(t, w, c, ask = false) {
     // 그 작업을 하는 세션이 입력을 기다린다 (권한 확인 같은 것). 사람이 가 봐야 한다
     if (ask) return div().w(14).flex_none().text_color(c.waiting).font_semibold().child("!");
-    if (w.state === "doing") return div().w(14).flex_none().text_color(c.doing).frames(SPIN, 90);
+    // 보관한 작업이 다시 작업 중이 되면(닫힌 세션을 다시 열었는데 아직 새 기록이 없다) 새 기록에서 보관이 풀리기 전까지 흐리게 돈다
+    if (w.state === "doing") return div().w(14).flex_none().text_color(w.archived ? t.dim : c.doing).frames(SPIN, 90);
+    const mark = { waiting: "⏸", blocked: "✗", stalled: "◌", done: "✓" }[w.state] ?? "•";
+    // 보관한 작업은 사람이 치운 것이라 색을 뺀다. 모양으로 끝·멈춤은 보이고, 새 결과 점은 찍지 않는다
+    if (w.archived) return div().w(14).flex_none().text_color(t.dim).child(mark);
     // 새 결과: 끝났는데 아직 안 봤다 (읽지 않은 메시지처럼 점으로)
     if (w.unread) return div().w(14).flex_none().text_color(t.accent).child("●");
-    const mark = { waiting: "⏸", blocked: "✗", stalled: "◌", done: "✓" }[w.state] ?? "•";
     return div().w(14).flex_none().text_color(c[w.state] ?? t.muted).child(mark);
   }
 
@@ -1775,7 +1778,9 @@ export default class Muwi extends View {
           .child(div().flex_1().text_size(11).text_color(t.dim).child(`지난 작업 ${past.length}개`)))
         .when(open, (el2) => el2.children(past.map((w) => row({ kind: "work", w, agents: [], ask: false })))))
       .when(shelf.length > 0 && !compact, (el) => el
-        .child(h_flex().id("shelf-toggle").px(8).py(6).mt(4).gap(8).items_center().rounded(7).cursor_pointer()
+        // 보관함은 사람이 치운 작업이라 위 목록과 선으로 나눈다 (위에 아무것도 없으면 나눌 것이 없다)
+        .when(groups.length > 0 || past.length > 0, (el2) => el2.child(div().id("shelf-rule").flex_none().h(1).mx(8).mt(6).bg(t.border)))
+        .child(h_flex().id("shelf-toggle").px(8).py(6).mt(2).gap(8).items_center().rounded(7).cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.showShelf = !openShelf; cx.notify(); })
           .child(div().w(14).flex_none().text_size(10).text_color(t.dim).child(openShelf ? "▾" : "▸"))
@@ -1961,6 +1966,9 @@ export default class Muwi extends View {
     const edit = this.editAt(w.work, "row");
     const lost = this.renameError?.work === w.work ? this.renameError.text : null;
     const err = edit?.error ?? lost;
+    // 보관한 작업은 제목과 둘째 줄도 흐리게 (위 목록의 끝난 작업과 구분된다). 고른 줄은 굵기로 보인다
+    const shelved = Boolean(w.archived);
+    const loud = on || (w.unread && !shelved);
     return h_flex().id(`work-${w.work}`).px(8).py(6).gap(8).items_center().rounded(7)
       .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover)).cursor_pointer()
       .on_click(click)
@@ -1973,11 +1981,11 @@ export default class Muwi extends View {
         .child(edit && !edit.busy
           ? this.renameField(edit, 12, 22)
           : this.watchBusy(div().id(`row-title-${w.work}`), edit).truncate().text_size(12)
-            .text_color(edit ? t.dim : on || w.unread ? t.foreground : t.muted).when(on || w.unread, (el) => el.font_medium())
+            .text_color(edit || shelved ? t.dim : loud ? t.foreground : t.muted).when(loud, (el) => el.font_medium())
             .child(edit ? edit.next : this.shownTitle(w)))
         .child(h_flex().gap(6).items_center().text_size(10.5)
           // 실패 이유는 한 줄로 잘리므로 마우스를 올리면 다 보인다
-          .child(div().id(`row-line-${w.work}`).flex_1().min_w(0).truncate().text_color(err ? t.blocked : item.ask ? c.waiting : c[w.state] ?? t.dim)
+          .child(div().id(`row-line-${w.work}`).flex_1().min_w(0).truncate().text_color(err ? t.blocked : shelved ? t.dim : item.ask ? c.waiting : c[w.state] ?? t.dim)
             .when(Boolean(err), (el) => el.tooltip(err)).child(err ?? line))
           // 마우스를 올리면 ✎와 📌 (✎를 누르면 첫째 줄이 입력칸이 된다. 줄 누르기는 일어나지 않는다)
           .when((hovered || checking()) && !edit, (el) => el.child(this.renameButton(t, w, "row")))
