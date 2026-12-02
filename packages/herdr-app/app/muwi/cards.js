@@ -1,14 +1,12 @@
 // 카드에 붙는 표시: 다시 한 일 (muwi board가 주는 노드의 attempts, redo. core의 flow.ts), 앞당겨 시작한 일 (early. 아래).
 // 그래프는 계획 그대로이고, 카드의 표시가 실제로 일어난 일(타임라인)과 잇는다.
 
-const TIMES = { 2: "두", 3: "세", 4: "네", 5: "다섯" };
-
 /** 회차 칩: 다시 한 노드만. 끝났으면 몇 번 했는지, 하는 중이면 다시 하는 중, 그 밖(응답 대기·막힘·잠시 멈춤)은 몇 회차인지 */
 export function redoChip(n) {
   if (!(n.attempts > 1)) return null;
-  if (n.status === "doing") return "다시 하는 중";
-  if (n.status !== "done") return `${n.attempts}회차`;
-  return TIMES[n.attempts] ? `${TIMES[n.attempts]} 번 함` : `${n.attempts}번 함`;
+  if (n.status === "doing") return "Redoing";
+  if (n.status !== "done") return `Attempt ${n.attempts}`;
+  return `${n.attempts} attempts`;
 }
 
 /**
@@ -18,8 +16,8 @@ export function redoChip(n) {
 export function redoLine(n) {
   const r = n.redo?.[n.redo.length - 1];
   if (!r) return null;
-  if (r.from) return { text: `↩ ${r.fromTitle}에서 돌아옴${r.reason ? ` · ${r.reason}` : ""}`, back: true };
-  return { text: `${r.attempt - 1}번째: ${r.prev ?? "결과 없음"}`, back: false };
+  if (r.from) return { text: `↩ Back from ${r.fromTitle}${r.reason ? ` · ${r.reason}` : ""}`, back: true };
+  return { text: `Attempt ${r.attempt - 1}: ${r.prev ?? "no result"}`, back: false };
 }
 
 // 앞당겨 시작한 노드의 표시 (muwi board가 주는 노드의 early. core의 view.ts).
@@ -28,7 +26,8 @@ export function redoLine(n) {
 
 /** 앞당김 칩: 앞 노드가 끝나기 전에 시작한 노드만 */
 export function earlyChip(n) {
-  return n?.early ? "앞당겨 시작" : null;
+  // 카드 제목 줄은 좁아서 짧게 쓴다 (기록 칸에는 "Started early"와 어느 앞 노드인지가 나온다)
+  return n?.early ? "Early" : null;
 }
 
 /** 앞당겨 시작한 노드의 앞 노드 중 아직 끝나지 않은 것 (계획의 after 순서). 앞당기지 않은 노드는 빈 목록 */
@@ -47,28 +46,7 @@ export function earlyLine(n, byId) {
   const from = unfinishedBefore(n, byId);
   if (!from.length) return null;
   const names = from.map((p) => byId[p]?.title || p);
-  return `앞 노드 ${names.join(", ")}${subjectOf(names[names.length - 1])} 끝나기 전에 시작했어요`;
-}
-
-/** 끝의 닫는 괄호·따옴표·마침표·공백 */
-const TAIL = /[\s)\]}>"'`”’.,!?·…」』〉》）]+$/u;
-/** 끝의 괄호 묶음: 앞말을 보충하는 말이라 조사는 괄호 앞말에 맞춘다 */
-const BRACKET = /\s*[(（][^()（）]*[)）][\s.,!?…]*$/u;
-
-/**
- * 받침이 있으면 "이", 없으면 "가". 끝의 괄호 묶음은 통째로 떼고 괄호 앞말로 고른다 (PR 올리기 (승인 받고) → 올리기 → 가).
- * 괄호만 있는 제목은 괄호 안의 말로 고른다. 그 밖에 끝의 닫는 괄호·따옴표·마침표·공백은 떼고 본다.
- * 한글이 아니면 끝 글자를 읽는 소리로 (rr → 알 → 이, ci → 아이 → 가). 읽을 글자가 없으면 "이(가)"
- */
-export function subjectOf(word) {
-  const text = String(word);
-  const bare = text.replace(BRACKET, "").replace(TAIL, "");
-  const last = (bare || text.replace(TAIL, "")).slice(-1);
-  if (!last) return "이(가)";
-  const code = last.charCodeAt(0);
-  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 ? "이" : "가";
-  if (!/[a-z0-9]/i.test(last)) return "이(가)";
-  return /[lmnr013678]/i.test(last) ? "이" : "가";
+  return `Started before the previous node${names.length > 1 ? "s" : ""} finished: ${names.join(", ")}`;
 }
 
 // 카드 제목 줄의 칩. 칩은 줄지 않고 제목만 줄어서, 칩이 여럿이면 제목이 보이지 않을 수 있다.

@@ -37,9 +37,22 @@ export function stackRows(bars) {
 }
 
 /**
+ * 줄 이름: 첫 세션은 Session, 그다음 세션은 Session 2, 3…, 서브에이전트는 Sub 1, 2… (처음 나온 순서).
+ * core가 주는 이름(name)은 터미널에 쓰는 한국어라, 그래프 칸은 sub와 순서로 다시 짓는다 (core의 flow.ts와 같은 규칙)
+ */
+export function laneNames(lanes) {
+  let main = 0, sub = 0;
+  return lanes.map((l) => {
+    if (l.sub) return `Sub ${++sub}`;
+    main += 1;
+    return main > 1 ? `Session ${main}` : "Session";
+  });
+}
+
+/**
  * 시간 축에 놓을 막대와 계획이 바뀐 표시. now: 아직 이어지는 구간을 늘릴 지금 (ms). 일어난 일이 없으면 null.
  * left·width는 시간 축의 너비에 대한 백분율 문자열이다. trackPx: 시간 축의 너비(px). 모르면(null) 어림한다.
- * 줄(lanes): rows(층 수), height(줄 높이). 시간이 겹치는 막대는 층을 나눠 쌓는다 (stackRows)
+ * 줄(lanes): name(laneNames로 지은 이름), rows(층 수), height(줄 높이). 시간이 겹치는 막대는 층을 나눠 쌓는다 (stackRows)
  * 막대: tone(그릴 색: done·doing·waiting·blocked), label(막대에 쓸 글), small(글 없이 작은 막대로 그린다), handed(다른 줄이 이어받아 끝났다. 그 줄의 이름),
  * i(구간의 순번), row(층), 그 구간(segment)의 값.
  * 막대는 가장 작은 너비(MIN_BAR)만큼은 그리고, 오른쪽 끝을 넘지 않게 안으로 들인다.
@@ -60,14 +73,16 @@ export function timelineLayout(timeline, now, trackPx) {
   const several = new Set(segs.filter((x) => x.attempt > 1).map((x) => x.node));
   // 다른 쪽이 이어받아 끝난 작업 중 구간: 같은 노드·회차를 이 구간이 끝난 때 다른 줄에서 시작했다 (core는 그때 앞 구간을 닫는다).
   // 끝낸 것이 아니라 넘긴 것이라 작업 중 색으로 그리면 지금 하는 일처럼 보인다
-  const laneName = new Map((timeline.lanes ?? []).map((l) => [l.key, l.name]));
+  const names = laneNames(timeline.lanes ?? []);
+  const lanes = (timeline.lanes ?? []).map((l, i) => ({ ...l, name: names[i] }));
+  const laneName = new Map(lanes.map((l) => [l.key, l.name]));
   const handedTo = (x) => {
     if (!x.end || x.done || x.cut || x.kind !== "doing") return null;
     const next = segs.find((y) => y.node === x.node && y.attempt === x.attempt && y.kind === "doing" && y.lane !== x.lane && y.start === x.end);
-    return next ? laneName.get(next.lane) ?? "다른 쪽" : null;
+    return next ? laneName.get(next.lane) ?? "another lane" : null;
   };
   const bar = (x) => {
-    const head = x.kind === "waiting" ? `응답 대기 · ${x.title}` : x.kind === "blocked" ? `막힘 · ${x.title}` : `${x.title}${several.has(x.node) ? circled(x.attempt) : ""}`;
+    const head = x.kind === "waiting" ? `Needs you · ${x.title}` : x.kind === "blocked" ? `Blocked · ${x.title}` : `${x.title}${several.has(x.node) ? circled(x.attempt) : ""}`;
     const w = px(x.to - x.from), shown = Math.max(w, MIN_BAR);
     const handed = handedTo(x);
     return {
@@ -77,14 +92,14 @@ export function timelineLayout(timeline, now, trackPx) {
       small: Boolean(x.instant) || w < SMALL_PX,
       ...(handed ? { handed } : {}),
       tone: x.kind === "doing" ? (x.done ? "done" : "doing") : x.kind,
-      label: `${head}${x.gone ? " · 빠짐" : ""}${handed ? ` · ${handed}에게 넘김` : ""}${x.note ? ` · ${x.note}` : ""}`,
+      label: `${head}${x.gone ? " · removed" : ""}${handed ? ` · handed to ${handed}` : ""}${x.note ? ` · ${x.note}` : ""}`,
     };
   };
   return {
     start: t0,
     span,
     track,
-    lanes: (timeline.lanes ?? []).map((l) => {
+    lanes: lanes.map((l) => {
       const { bars, rows } = stackRows(segs.filter((x) => x.lane === l.key).map(bar));
       return { ...l, bars, rows, height: laneHeight(rows) };
     }),

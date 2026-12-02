@@ -32,13 +32,13 @@ const JUMP = "muwi.jump";
 const PINS = "muwi.pins";
 /** 새 결과를 본 것으로 적기 시작한 칸이 있는 작업들 { 작업: 맡은 때 }. 칸이 여럿이어도(사이드바 목록, 그래프 칸) 한 칸만 적는다 (seen.js의 claimSeen) */
 const SEEN = "muwi.seen";
-const PLACE_NAME = { bottom: "아래", top: "위" };
+const PLACE_NAME = { bottom: "Bottom", top: "Top" };
 /** 큰 그래프 아래 타임라인 머리줄의 높이. 배치에 넘기는 크기를 잴 때 뺀다 */
 const TIMELINE_HEAD = 24;
 /** 펼친 타임라인의 가장 큰 높이: 큰 그래프 자리의 이 비율, 그리고 이 픽셀. 넘치는 줄은 안에서 세로로 넘긴다 (시간 축과 계획 바뀜 줄은 그대로) */
 const TIMELINE_SHARE = 0.4, TIMELINE_MAX = 220;
 /** 펼친 타임라인의 좌우 여백, 줄 이름의 너비, 줄 이름과 시간 축 사이. 시간 축의 너비를 셀 때도 쓴다 */
-const TL_PAD = 12, TL_LABEL = 52, TL_GAP = 8;
+const TL_PAD = 12, TL_LABEL = 60, TL_GAP = 8;
 /** 지도 줄의 높이: 펼쳤을 때(지도 한 줄)와 접었을 때. 큰 그래프 줄 수를 셀 때 뺀다 */
 const STRIP_OPEN = 120, STRIP_FOLDED = 25;
 /** 오른쪽 기록 칸의 가장 좁은 너비 */
@@ -80,25 +80,30 @@ function remember(key, value) {
   }
 }
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/** 작업 n개 (영어 단수·복수) */
+const tasks = (n) => `${n} task${n === 1 ? "" : "s"}`;
+/** n개를 가리키는 말 (it·them) */
+const them = (n) => (n === 1 ? "it" : "them");
 /**
  * 보관함 일: muwi 명령, 한 줄 결과에서 실제로 바뀐 작업을 알아보는 말, 알림, 되돌리기.
+ * done은 muwi 명령이 터미널에 내는 한국어 결과에서 찾는 말이라 화면에 나오지 않고, core의 출력과 같아야 한다 (cli.ts).
  * 끝 → 보관 → 삭제 순서다. 삭제는 작업 폴더를 통째로 휴지통에 옮기고 30일 동안 되살릴 수 있다
  */
 const SHELF = {
-  archive: { done: "보관했어요", busy: "보관하는 중…", fail: "보관하지 못했어요", text: (n) => `${n}개 보관했어요. 목록 맨 아래 "보관"에 있어요`, undo: "unarchive" },
-  unarchive: { done: "목록으로 꺼냈어요", busy: "꺼내는 중…", fail: "꺼내지 못했어요", text: (n) => `${n}개를 목록으로 꺼냈어요`, undo: "archive" },
-  delete: { done: "지웠어요", busy: "지우는 중…", fail: "지우지 못했어요", text: (n) => `${n}개 지웠어요. 30일 동안 휴지통에 있어요`, undo: "restore" },
-  restore: { done: "되살렸어요", busy: "되살리는 중…", fail: "되살리지 못했어요", text: (n) => `${n}개 되살렸어요. 맨 아래 "보관"에 있어요`, undo: "delete" },
+  archive: { done: "보관했어요", busy: "Archiving…", fail: "Couldn't archive", text: (n) => `Archived ${tasks(n)}. Find ${them(n)} under "Archived" at the bottom of the list.`, undo: "unarchive" },
+  unarchive: { done: "목록으로 꺼냈어요", busy: "Unarchiving…", fail: "Couldn't unarchive", text: (n) => `Moved ${tasks(n)} back to the list.`, undo: "archive" },
+  delete: { done: "지웠어요", busy: "Deleting…", fail: "Couldn't delete", text: (n) => `Deleted ${tasks(n)}. You can restore ${n === 1 ? "it" : "them"} within 30 days.`, undo: "restore" },
+  restore: { done: "되살렸어요", busy: "Restoring…", fail: "Couldn't restore", text: (n) => `Restored ${tasks(n)}. Find ${them(n)} under "Archived" at the bottom.`, undo: "delete" },
 };
-const STATE_NAME = { waiting: "응답 대기", blocked: "막힘", doing: "작업 중", stalled: "멈춤", done: "끝" };
+const STATE_NAME = { waiting: "Needs you", blocked: "Blocked", doing: "In progress", stalled: "Stalled", done: "Done" };
 /**
  * 하는 노드가 없는 작업(앞 노드를 끝내고 다음 노드를 아직 시작하지 않음)은 그 작업의 세션이 하는 일로 보여 준다 (muwi의 between).
  * 다음 노드를 준비하면 작업 중, 세션이 멈췄으면 응답 대기(사람이 말해야 움직인다), 맡은 세션이 없으면 멈춤
  */
 const BETWEEN_STATE = { working: "doing", asking: "waiting", stopped: "waiting", gone: "stalled", unknown: "doing" };
-const BETWEEN_NAME = { working: "다음 노드 준비 중", asking: "세션이 입력을 기다림", stopped: "세션이 멈춤", gone: "맡은 세션이 없음" };
-const STATUS_NAME = { todo: "아직", doing: "작업 중", waiting: "응답 대기", blocked: "막힘", done: "끝" };
-const AGENT_NAME = { working: "세션 작업 중", blocked: "세션이 입력을 기다림", done: "세션이 멈춤", idle: "세션이 멈춤" };
+const BETWEEN_NAME = { working: "Preparing next node", asking: "Session needs input", stopped: "Session stopped", gone: "No session assigned" };
+const STATUS_NAME = { todo: "To do", doing: "In progress", waiting: "Needs you", blocked: "Blocked", done: "Done" };
+const AGENT_NAME = { working: "Session working", blocked: "Session needs input", done: "Session stopped", idle: "Session stopped" };
 /**
  * 하는 중이라고 적힌 노드를 하던 세션이 일을 멈춘 모습 (muwi의 quiet).
  * 노드의 상태는 AI가 적은 것이라, 세션이 멈추면(사용 한도, 권한 확인, 말을 끝냄) 적어 줄 쪽이 없어 계속 작업 중으로 남는다.
@@ -106,17 +111,20 @@ const AGENT_NAME = { working: "세션 작업 중", blocked: "세션이 입력을
  * 둘 다 사람이 말해야 다시 움직이므로 응답 대기로 보여 준다. 도구가 무엇이든 Herdr가 아는 세션이면 된다
  */
 const quietOf = (status) => (!status || status === "working" ? null : status === "blocked" ? "asking" : "stopped");
-const QUIET_NAME = { asking: "세션이 입력을 기다림", stopped: "세션이 멈춤" };
+const QUIET_NAME = { asking: "Session needs input", stopped: "Session stopped" };
 /**
  * 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)의 글: 무엇을 기다리는지와 기다린 시간.
  * 세션이 말을 멈춰도 멈춘 것이 아니다 (끝나면 세션이 알아서 이어 간다). 오래된 표시가 눈에 띄게 시간을 붙인다
  */
-const bgText = (bg, now) => `백그라운드 기다림 · ${bg.note} · ${dur(Math.max(0, now - Date.parse(bg.at)))}째`;
+const bgText = (bg, now) => `Background wait · ${bg.note} · for ${dur(Math.max(0, now - Date.parse(bg.at)))}`;
 /** 백그라운드 기다림인 노드는 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다. 입력을 기다리는 것(asking)은 사람이 필요한 일이라 그대로 */
 const bgQuiet = (n, q) => (n.bg && q === "stopped" ? null : q);
 /** 세션(터미널)이 일을 멈춘 것을 처음 본 때. 멈춘 노드의 작업 시간을 거기서 세운다. 칸을 다시 그려도 남도록 칸 밖에 둔다 */
 const QUIET_SINCE = new Map();
-const RUN_NAME = { me: "직접", subagent: "서브에이전트", session: "새 세션" };
+const RUN_NAME = { me: "Self", subagent: "Subagent", session: "New session" };
+/** 멈추기 전의 노드 상태 (was in progress) */
+const WAS_NAME = { doing: "was in progress", waiting: "was waiting for you", blocked: "was blocked", todo: "was to do", done: "was done" };
+const wasIn = (status) => WAS_NAME[status] ?? `was ${status}`;
 /** 세션 상태의 급한 정도 (Herdr의 Agents 칸과 같은 순서) */
 const AGENT_RANK = { blocked: 3, working: 2, done: 1, idle: 0 };
 /** Herdr가 직접 내는 레이아웃. muwi layout은 이걸 복제해서 바꾼다 */
@@ -175,10 +183,10 @@ function anyNode(node, match) {
 function ago(iso, now) {
   if (!iso) return "";
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-  if (s < 60) return "방금";
-  if (s < 3600) return `${Math.round(s / 60)}분 전`;
-  if (s < 86400) return `${Math.round(s / 3600)}시간 전`;
-  return `${Math.round(s / 86400)}일 전`;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
 }
 
 /** 걸린 시간: 1h 1m 1s. 진행 중인 노드는 초마다 늘어나므로 반올림하지 않고 버린다 */
@@ -432,18 +440,18 @@ export default class Muwi extends View {
       // 제목을 고치는 자리마다 견본 상태를 그려 본다 (editAt): 기록 칸 머리는 입력칸과 실패 이유·저장 중, 맨 위 제목 줄은 입력칸과 실패 이유,
       // 목록 줄은 입력칸과 실패 이유·저장 중. 둘째 작업은 ✎와 복사한 칩, 넷째는 떠난 뒤의 실패 (기록 칸 머리와 목록 줄)
       const [a, b, c, d, e] = SAMPLE.works;
-      const field = (w, where, extra) => ({ work: w.work, where, current: w.title, state: InputState.new({ value: w.title, placeholder: "작업 제목" }), busy: false, next: null, error: null, left: false, ...extra });
+      const field = (w, where, extra) => ({ work: w.work, where, current: w.title, state: InputState.new({ value: w.title, placeholder: "Task title" }), busy: false, next: null, error: null, left: false, ...extra });
       const saving = (w, where) => ({ work: w.work, where, current: w.title, busy: true, next: "바꾸는 중인 제목", error: null, left: false });
       this.checkEdits = [
-        field(a, "record", { error: "바꾸지 못했어요: 견본" }),
+        field(a, "record", { error: "Couldn't rename: 견본" }),
         saving(c, "record"),
-        field(SAMPLE.selected, "head", { error: "바꾸지 못했어요: 견본" }),
-        field(b, "row", { error: "바꾸지 못했어요: 견본" }),
+        field(SAMPLE.selected, "head", { error: "Couldn't rename: 견본" }),
+        field(b, "row", { error: "Couldn't rename: 견본" }),
         saving(e, "row"),
         saving(c, "head"),
       ];
       this.copied = { text: b.work, id: 0 };
-      this.renameError = { work: d.work, text: "제목을 바꾸지 못했어요: 견본", at: 0 };
+      this.renameError = { work: d.work, text: "Couldn't rename to \"견본\": 견본", at: 0 };
       // 타임라인까지 그려 본다
       for (const w of SAMPLE.works) this.timelineOpen.add(w.work);
       // herdr-app check는 견본으로 보관함과 알림 줄까지 그려 본다
@@ -461,7 +469,7 @@ export default class Muwi extends View {
         this.stale = false;
         this.load(cx);
       } else if (this.ticking() || (this.opening && Date.now() - this.opening.at < OPENING_MS + 1000)) {
-        cx.notify(); // 진행 중인 노드의 작업 시간을 초마다 늘리고, "여는 중…"을 제때 푼다
+        cx.notify(); // 진행 중인 노드의 작업 시간을 초마다 늘리고, "Opening…"을 제때 푼다
       }
     });
     // 키보드가 다른 터미널로 옮겨 가면 곧바로 그 작업으로 바꾼다 (그리는 중에는 공유 상태를 바꾸지 않는다).
@@ -613,7 +621,7 @@ export default class Muwi extends View {
         const fit = s && this.variant() !== "list" ? { w: Math.round(s.width), h: Math.round(s.height) } : null;
         if (fit) args.push("--fit", `${fit.w}x${fit.h}`);
         const r = await runMuwi(args, { timeout: 20000 });
-        if (r.code !== 0) throw new Error(r.stderr.trim() || `muwi가 ${r.code}로 끝났어요`);
+        if (r.code !== 0) throw new Error(r.stderr.trim() || `muwi exited with code ${r.code}`);
         const data = JSON.parse(r.stdout);
         // 고른 작업이 없어졌으면 보는 중으로, 보는 중인 작업이 없어졌으면 보는 중을 비운다.
         // 읽는 사이 사람이 다른 작업을 골랐으면(보는 중이 바뀜) 그 선택을 지우지 않는다
@@ -856,7 +864,7 @@ export default class Muwi extends View {
     if (panes().some((p) => p.terminal === terminal)) run("pane.focus", { terminal });
     else if (this.alive(terminal)) run("terminal.peek", { terminal });
     // 누르는 사이에 터미널이 닫혔다. 앱의 오류(terminal.peek failed) 대신 무슨 일인지 알린다
-    else notify({ title: "그 세션의 터미널이 닫혔어요", body: "기록 칸의 \"이어서 하려면\"에서 이어 갈 수 있어요.", level: "info" });
+    else notify({ title: "That session's terminal is closed", body: "You can pick it up from \"To continue\" in the details pane.", level: "info" });
   }
 
   /**
@@ -866,14 +874,14 @@ export default class Muwi extends View {
   nodeTerminal(view, n) {
     const terminal = this.terminalOf(view, n);
     if (!terminal) return null;
-    if (!this.alive(terminal)) return { why: "터미널이 닫혔어요", closed: terminal };
+    if (!this.alive(terminal)) return { why: "The terminal is closed", closed: terminal };
     // 띄우는 중인 새 세션은 아직 그 터미널의 세션으로 적히기 전이다
     if (n.status === "todo" && n.spawn?.terminal === terminal) return { go: terminal };
     // 그 노드를 한 대화가 아직 그 터미널에 있으면 간다 (그 뒤에 다른 작업을 했어도 그 대화는 이 노드를 기억한다).
     // 그 터미널의 세션을 모르면 그 대화로 본다
     const owner = checking() ? null : this.ownerOf(terminal);
     if (!owner || owner === n.session) return { go: terminal };
-    return { why: "그 터미널에서는 지금 다른 대화가 돌고 있어요" };
+    return { why: "Another conversation is running in that terminal now" };
   }
 
   /** 그 노드를 한 세션의 터미널로 간다 (카드를 두 번 눌렀을 때). 갈 수 없으면 왜 안 가는지 알린다 */
@@ -882,7 +890,7 @@ export default class Muwi extends View {
     if (!to) return;
     if (to.go) return this.jump(to.go);
     if (to.closed) return this.go(to.closed); // 닫혔으면 go가 알린다
-    notify({ title: "그 노드를 한 세션으로 옮겨 가지 않았어요", body: to.why, level: "info" });
+    notify({ title: "Can't go to that node's terminal", body: to.why, level: "info" });
   }
 
   /** 그 터미널이 아직 떠 있는가. 세션을 끝내거나 터미널을 닫으면 없어져서 그리로 갈 수 없다 */
@@ -1023,7 +1031,7 @@ export default class Muwi extends View {
       .when(Boolean(banner), (el) => el.child(banner))
       .when(Boolean(this.error), (el) => el.child(this.problem(t)))
       .when(!this.error && this.data !== null && works.length === 0, (el) => el.child(this.empty(t)))
-      .when(!this.error && this.data === null, (el) => el.child(div().p(16).text_color(t.dim).child("불러오는 중…")))
+      .when(!this.error && this.data === null, (el) => el.child(div().p(16).text_color(t.dim).child("Loading…")))
       .when(works.length > 0, (el) => el.child(body));
   }
 
@@ -1057,13 +1065,13 @@ export default class Muwi extends View {
         .child(svg(`mods/muwi/${mode}.svg`).size(14).text_color(on ? t.foreground : t.dim));
     };
     return h_flex().id("lane-mode").flex_none().gap(2).p(2).items_center().rounded(7).border_1().border_color(t.border).bg(t.chrome)
-      .child(opt("split", "나눠 보기")).child(opt("focus", "크게 보기"));
+      .child(opt("split", "Split view")).child(opt("focus", "Focus view"));
   }
 
   /** 고정 단추 (📌). 누르면 고정하거나 푼다. 그 줄·지도를 누른 것으로 치지 않는다 */
   pinButton(t, work, pinned, id, size = 16) {
     return div().id(id).flex_none().size(size).flex().items_center().justify_center().rounded(4).cursor_pointer()
-      .hover((s) => s.bg(t.hover)).tooltip(pinned ? "고정 풀기" : "고정: 그래프 칸에 크게 둬요")
+      .hover((s) => s.bg(t.hover)).tooltip(pinned ? "Unpin" : "Pin: keeps this task large in the graph pane")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.togglePinOf(work, cx); })
       .child(svg(`mods/muwi/${pinned ? "pin-on" : "pin"}.svg`).size(size - 5).text_color(pinned ? t.accent : t.dim));
@@ -1128,7 +1136,7 @@ export default class Muwi extends View {
       .child(this.laneHead(t, work, v ?? row, on, now, head, checking() ? { terminal: "check", name: "견본" } : row ? this.talkOf(row, links) : null,
         Boolean(head.here) && (row?.talks ?? []).includes(head.here)))
       .child(v ? this.canvas(t, v, now, on) : div().flex_1().p(12).text_size(11).text_color(t.dim)
-        .child(this.asked.has(work) && !this.loading ? "그래프를 읽지 못했어요" : "불러오는 중…"));
+        .child(this.asked.has(work) && !this.loading ? "Couldn't load the graph" : "Loading…"));
   }
 
   /**
@@ -1155,14 +1163,14 @@ export default class Muwi extends View {
       // 보는 중인 작업에는 "보는 중"을 붙인다. 고정하지 않아도 늘 크게 보이지만, 📌도 같이 둔다:
       // 다른 작업을 보러 가기 전에 지금 보는 작업을 고정해 두면 그 자리에 남는다
       .when(viewing, (el) => el.child(div().flex_none().h(18).px(6).flex().items_center().rounded(5).text_size(10)
-        .bg(tint(t.accent, 0.14)).text_color(t.accent).child("보는 중")))
+        .bg(tint(t.accent, 0.14)).text_color(t.accent).child("Viewing")))
       // 보는 중은 아니지만 키보드가 있는 터미널의 세션이 한 작업 (한 대화에서 여러 일을 시켰다). 보는 중보다 흐리게
       .when(!viewing && same, (el) => el.child(div().id(`lane-same-${work}`).flex_none().h(18).px(6).flex().items_center().rounded(5).text_size(10)
-        .border_1().border_color(tint(t.accent, 0.35)).text_color(tint(t.accent, 0.8)).tooltip("지금 보는 터미널의 세션이 한 작업이에요")
-        .child("같은 터미널")))
+        .border_1().border_color(tint(t.accent, 0.35)).text_color(tint(t.accent, 0.8)).tooltip("The session in your current terminal worked on this task.")
+        .child("Same terminal")))
       // 터미널로 이동: 목록의 줄을 누를 때와 같다 (그 작업이 보는 중이 되고, 그 대화의 터미널로 간다. 다른 탭이어도)
       .when(Boolean(talk), (el) => el.child(div().id(`lane-go-${work}`).flex_none().size(20).flex().items_center().justify_center().rounded(5)
-        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`터미널로 이동 (${talk.name})`)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`Go to terminal (${talk.name})`)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -1172,7 +1180,7 @@ export default class Muwi extends View {
         .child(svg("mods/muwi/terminal.svg").size(13).text_color(t.muted))))
       .child(this.pinButton(t, work, pinned, `lane-pin-${work}`, 20))
       .child(div().id(`lane-flip-${work}`).flex_none().size(20).flex().items_center().justify_center().rounded(5)
-        .hover((s) => s.bg(t.hover)).tooltip(head.split ? "크게 보기" : "나눠 보기")
+        .hover((s) => s.bg(t.hover)).tooltip(head.split ? "Focus view: show only this task's graph, large" : "Split view: show the graphs of several tasks side by side")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); flip(cx); })
         .child(svg(`mods/muwi/${head.split ? "focus" : "split"}.svg`).size(13).text_color(t.muted)));
@@ -1193,8 +1201,8 @@ export default class Muwi extends View {
           cx.notify();
         })
         .child(div().flex_none().w(10).text_size(10.5).text_color(t.muted).child(this.stripFolded ? "▸" : "▾"))
-        .child(div().flex_none().text_size(10.5).text_color(t.muted).child(`나머지 ${n}`))
-        .when(urgent > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(c.waiting).child(`· 응답 대기·막힘 ${urgent}`)))
+        .child(div().flex_none().text_size(10.5).text_color(t.muted).child(`${n} more`))
+        .when(urgent > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(c.waiting).child(`· Needs you/Blocked ${urgent}`)))
         .when(this.stripFolded, (el) => el.child(h_flex().flex_1().min_w(0).gap(4).items_center().overflow_hidden()
           .children(below.map((id) => div().flex_none().size(8).rounded_full().bg(c[rowOf(id)?.state] ?? t.muted))))))
       .when(!this.stripFolded, (el) => el.child(h_flex().id("minimaps").flex_none().px(LANE.pad).pb(LANE.pad).gap(LANE.gap).items_start()
@@ -1259,14 +1267,14 @@ export default class Muwi extends View {
         ? this.closeOutside(v_flex().id(`record-edit-${view.work}`).gap(3), r)
           .child(this.renameField(r, 12.5, null, false))
           .child(div().text_size(10).text_color(r.error ? t.blocked : t.dim)
-            .child(r.error ?? "Enter로 바꾸고 Esc로 그만둬요. 그래프 칸에서 보는 이름이라 AI의 일은 그대로예요"))
+            .child(r.error ?? "Enter to rename, Esc to cancel. This name is only for the graph pane; the AI's work is unchanged."))
         : this.watchBusy(h_flex().id(`record-title-${view.work}`).gap(6).items_start(), r)
           .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(r ? t.dim : t.foreground).child(r ? r.next : this.shownTitle(view)))
           .when(!r, (el) => el.child(this.renameButton(t, view, "record", 18))))
       .when(Boolean(failed), (el) => el.child(h_flex().gap(6).items_start().text_size(10)
         .child(div().flex_1().min_w(0).text_color(t.blocked).child(failed.text))
         .child(div().id(`rename-error-${view.work}`).flex_none().px(4).text_color(t.dim).cursor_pointer()
-          .hover((s) => s.text_color(t.foreground)).tooltip("닫기")
+          .hover((s) => s.text_color(t.foreground)).tooltip("Close")
           .on_click((_e, cx) => { this.renameError = null; cx.notify(); })
           .child("×"))))
       .child(h_flex().gap(6).items_center()
@@ -1316,7 +1324,7 @@ export default class Muwi extends View {
   renameButton(t, target, where, size = 16) {
     return div().id(`rename-${where}-${target.work}`).flex_none().h(size).px(4).flex().items_center().justify_center().rounded(4)
       .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip("작업 제목 바꾸기")
+      .tooltip("Rename task")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.startRename(target, where, cx); })
       .child("✎");
@@ -1347,11 +1355,11 @@ export default class Muwi extends View {
     return h_flex().id(`ref-${ref.text}`).min_w(0).h(18).px(6).gap(4).items_center().rounded(4)
       .border_1().border_color(done ? tint(t.accent, 0.6) : t.border).text_size(10.5).cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .tooltip("눌러서 복사해요. AI에게 물을 때 붙여 넣어요")
+      .tooltip("Click to copy. Paste it when you ask the AI about this.")
       .on_click((_e, cx) => this.copyRef(ref.text, cx))
       .child(div().flex_none().text_color(done ? t.accent : t.dim).child(done ? "✓" : "⧉"))
       .child(done
-        ? div().flex_none().text_color(t.accent).child("복사했어요")
+        ? div().flex_none().text_color(t.accent).child("Copied")
         // 노드 칩은 앞의 작업 이름을 줄이고 노드 id를 남긴다. 작업 칩은 작업 이름을 줄인다 (좁은 기록 칸에서 상태를 가리지 않게)
         : h_flex().min_w(0)
           .when(Boolean(ref.dim), (el) => el.child(div().min_w(0).truncate().text_color(t.dim).child(ref.dim)))
@@ -1383,7 +1391,7 @@ export default class Muwi extends View {
     const fresh = this.renamed?.work === target.work && Date.now() - this.renamed.at < 10000 ? this.renamed.title : null;
     const current = fresh ?? target.title;
     const value = current ?? "";
-    const state = InputState.new({ value, placeholder: "작업 제목" });
+    const state = InputState.new({ value, placeholder: "Task title" });
     const r = { work: target.work, where, current, state, busy: false, next: null, error: null, left: false };
     if (this.renameError?.work === target.work) this.renameError = null;
     state.on("submit", (_e, cx) => this.saveRename(r, cx));
@@ -1411,7 +1419,7 @@ export default class Muwi extends View {
     if (!next) return this.endRename(cx);
     // Windows는 muwi.cmd를 cmd.exe로 돌려서, 빈칸 없는 제목의 & | < > ^ % ! "를 cmd가 명령으로 읽을 수 있다
     if (appWindow()?.platform === "windows" && cmdUnsafe(next)) {
-      r.error = "Windows에서는 제목에 & | < > ^ % ! \"를 쓸 수 없어요. 터미널에서 muwi title로 바꿀 수 있어요";
+      r.error = "On Windows, titles can't contain & | < > ^ % ! \". Rename it with muwi title in a terminal.";
       cx.notify();
       return;
     }
@@ -1425,16 +1433,16 @@ export default class Muwi extends View {
       r.busy = false;
       const here = this.renaming === r && !r.left;
       if (res?.code !== 0) {
-        const why = (res?.stderr || res?.stdout || "").trim().split("\n")[0] || `muwi가 ${res?.code}로 끝났어요`;
+        const why = (res?.stderr || res?.stdout || "").trim().split("\n")[0] || `muwi exited with code ${res?.code}`;
         if (here) {
           // 입력칸을 다시 그리고 키보드를 돌려준다
-          r.error = `바꾸지 못했어요: ${why}`;
+          r.error = `Couldn't rename: ${why}`;
           r.state.focus();
           cx.notify();
           return;
         }
         // 그 사이에 다른 곳으로 갔으면 이 칸의 머리줄, 기록 칸 머리, 목록 줄에 15초 동안 띄운다
-        const failed = { work: r.work, text: `제목을 바꾸지 못했어요 (${next}): ${why}`, at: Date.now() };
+        const failed = { work: r.work, text: `Couldn't rename to "${next}": ${why}`, at: Date.now() };
         this.renameError = failed;
         cx.spawn(async (cx) => {
           await cx.sleep(15000);
@@ -1473,28 +1481,28 @@ export default class Muwi extends View {
             ? el.child(div().flex_1().min_w(0).max_w(560).child(this.renameField(edit, 13, 24)))
             : this.watchBusy(el, edit)
               .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(edit ? t.dim : t.foreground)
-                .child(edit ? edit.next : view ? this.shownTitle(view) : this.planless ? "계획 없는 세션" : "작업 그래프"))))
+                .child(edit ? edit.next : view ? this.shownTitle(view) : this.planless ? "Session without a plan" : "Task graph"))))
           .when(Boolean(view), (el) => el.child(this.pill(t, STATE_NAME[view.state] ?? view.state, c[view.state] ?? t.muted)))
           // ✎는 상태 배지 뒤에 둔다 (마우스를 올릴 때 배지가 밀리지 않게)
           .when(Boolean(view) && !edit && (this.hoverHead || checking()), (el) => el.child(this.renameButton(t, view, "head", 18))))
         .child(h_flex().min_w(0).gap(6).items_center().text_size(10.5)
           .child(div().id("head-meta").min_w(0).truncate().text_color(headErr ? t.blocked : t.dim).when(Boolean(headErr), (el) => el.tooltip(headErr)).child(headErr ? headErr :
             // 지금 보는 터미널의 세션은 계획 없이 일한다
-            !view && this.planless ? "지금 칸의 세션은 계획 없이 진행 중이에요"
-              : view ? [`${view.work} · ${view.counts.done}/${view.counts.total} 끝`,
+            !view && this.planless ? "The session in your current terminal is working without a plan"
+              : view ? [`${view.work} · ${view.counts.done}/${view.counts.total} done`,
                 // 작업 시간: 노드들이 작업한 시간의 합. 끝난 작업은 끝난 때도 같이
-                this.workSpent(view, now) > 0 ? `작업 ${dur(this.workSpent(view, now))}` : null,
+                this.workSpent(view, now) > 0 ? `Worked ${dur(this.workSpent(view, now))}` : null,
                 view.state === "done" ? ago(view.updatedAt, now) : null,
-                view.helpers?.sessions ? `새 세션 ${view.helpers.sessions}` : null,
-                view.helpers?.subagents ? `서브에이전트 ${view.helpers.subagents}` : null,
-                talk ? `대화: ${talk.name} · 열려 있음` : "대화: 닫힘"].filter(Boolean).join(" · ") : `${works.length}개 작업`))
+                view.helpers?.sessions ? `${view.helpers.sessions} new session${view.helpers.sessions === 1 ? "" : "s"}` : null,
+                view.helpers?.subagents ? `${view.helpers.subagents} subagent${view.helpers.subagents === 1 ? "" : "s"}` : null,
+                talk ? `Conversation: ${talk.name} · open` : "Conversation: closed"].filter(Boolean).join(" · ") : tasks(works.length)))
           // 대화가 닫혔으면 새 대화가 muwi 기록을 읽고 이어 가게 연다 (그 작업을 하던 폴더에서)
           .when(Boolean(continuable) && Boolean(view.launcher), (el) => el.child(div().id("head-continue").flex_none().text_color(t.accent).cursor_pointer()
             .hover((s) => s.text_color(t.foreground))
             .on_click((_e, cx) => { this.openTerminal("head-continue", this.launchWith(view.launcher, `${view.work} 작업 이어서 해줘`), view.cwd, view.work); cx.notify(); })
-            .child("새 대화로 이어 가기 ›")))))
+            .child("Continue in a new conversation ›")))))
       .when(Boolean(view) && this.size.width >= 860, (el) => el.child(h_flex().flex_none().gap(12)
-        .child(legend("작업 중", c.doing)).child(legend("응답 대기", c.waiting)).child(legend("막힘", c.blocked)).child(legend("끝", c.done))))
+        .child(legend(STATE_NAME.doing, c.doing)).child(legend(STATE_NAME.waiting, c.waiting)).child(legend(STATE_NAME.blocked, c.blocked)).child(legend(STATE_NAME.done, c.done))))
       .when(Boolean(toggle), (el) => el.child(toggle))
       .when(Boolean(place), (el) => el.child(place));
   }
@@ -1524,7 +1532,7 @@ export default class Muwi extends View {
         .child(PLACE_NAME[where]);
     };
     return h_flex().id("place").flex_none().gap(2).p(2).items_center().rounded(7).border_1().border_color(t.border).bg(t.chrome)
-      .when(this.moving, (el) => el.child(div().px(5).text_size(10.5).text_color(t.dim).child("옮기는 중…")))
+      .when(this.moving, (el) => el.child(div().px(5).text_size(10.5).text_color(t.dim).child("Moving…")))
       .child(opt("top")).child(opt("bottom"));
   }
 
@@ -1547,9 +1555,9 @@ export default class Muwi extends View {
     cx.spawn(async (cx) => {
       try {
         const r = await runMuwi(["layout", "--graph", where], { timeout: 60000 });
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `muwi layout이 ${r.code}로 끝났어요`);
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `muwi layout exited with code ${r.code}`);
       } catch (e) {
-        notify({ title: "그래프 자리를 바꾸지 못했어요", body: String(e?.message ?? e), level: "error" });
+        notify({ title: "Couldn't move the graph pane", body: String(e?.message ?? e), level: "error" });
       } finally {
         this.moving = false;
         cx.notify();
@@ -1563,7 +1571,7 @@ export default class Muwi extends View {
     // 사이드바에서는 Herdr의 Agents 칸 머리와 같은 자리에 맞춘다
     return h_flex().px(sidebar ? 16 : 14).h(sidebar ? 41 : 36).when(sidebar, (el) => el.pt(14).pb(5)).flex_none().items_center().gap(6)
       // Agents 칸과 나란히 있으면 어느 쪽이 muwi인지 보이게 이름을 쓴다
-      .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child(sidebar && this.worksOnly() ? "muwi" : "작업"))
+      .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child(sidebar && this.worksOnly() ? "muwi" : "Tasks"))
       .when(running > 0, (el) => el.child(h_flex().gap(3).items_center().text_size(10.5).text_color(t.working)
         .child(div().frames(SPIN, 90)).child(String(running))))
       .when(waiting > 0, (el) => el.child(
@@ -1573,9 +1581,9 @@ export default class Muwi extends View {
 
   problem(t) {
     return v_flex().p(14).gap(6).text_size(12)
-      .child(div().text_color(t.blocked).font_semibold().child("기록을 읽지 못했어요"))
+      .child(div().text_color(t.blocked).font_semibold().child("Couldn't read muwi records"))
       .child(div().text_color(t.muted).child(this.error ?? ""))
-      .child(div().text_color(t.dim).child("터미널에서 muwi setup을 실행하세요. 이 칸이 쓰는 ~/.local/bin/muwi(Windows는 muwi.cmd)를 넣고, 화면의 자리를 다시 적어 둡니다."));
+      .child(div().text_color(t.dim).child("Run muwi setup in a terminal. It installs ~/.local/bin/muwi (muwi.cmd on Windows), which this pane uses, and saves the pane layout again."));
   }
 
   /**
@@ -1599,19 +1607,19 @@ export default class Muwi extends View {
     const buttons = [];
     // 대화가 남아 있고 그 폴더가 그대로일 때만 다시 열 수 있다 (아니면 "No conversation found" 같은 말로 끝난다)
     if (again && !moved) {
-      buttons.push(this.openRow(t, `resume-${n.id}`, "하던 대화 다시 열기", "전에 하던 대화 내용이 그대로 남아 있어요", again, folder, n.id));
+      buttons.push(this.openRow(t, `resume-${n.id}`, "Reopen conversation", "The earlier conversation is still there as it was.", again, folder, n.id));
     }
     if (n.status !== "done" && tool) {
-      buttons.push(this.openRow(t, `continue-${n.id}`, "새 대화로 이어 가기", unstarted ? "muwi 기록(계획·맡긴 말)을 읽고 이어 가요" : "muwi 기록(계획·결과)을 읽고 이어 가요",
+      buttons.push(this.openRow(t, `continue-${n.id}`, "Continue in a new conversation", unstarted ? "Reads the muwi record (plan and handoff message) and continues." : "Reads the muwi record (plan and results) and continues.",
         this.launchWith(tool, `${view.work} 작업의 ${n.id} 노드 이어서 해줘`), folder, n.id));
     }
     if (!buttons.length) return { rows: [], choices: 0 };
     const note = (text) => div().text_size(10.5).text_color(t.dim).child(text);
     const rows = [
-      ...(unstarted ? [note("맡긴 세션이 일을 시작하기 전에 닫혔어요")] : []),
+      ...(unstarted ? [note("The assigned session closed before it started.")] : []),
       ...buttons,
-      ...(moved ? [note(`원래 폴더(${this.shortPath(moved)})가 없어져서 ${folder ? `${this.shortPath(folder)}에서` : "기본 폴더에서"} 새 탭으로 열려요`)]
-        : folder ? [note(`누르면 ${this.shortPath(folder)}에서 새 탭으로 열려요`)] : []),
+      ...(moved ? [note(`The original folder (${this.shortPath(moved)}) is gone, so it opens in a new tab in ${folder ? this.shortPath(folder) : "the default folder"}.`)]
+        : folder ? [note(`Opens in a new tab in ${this.shortPath(folder)}.`)] : []),
     ];
     return { rows, choices: buttons.length };
   }
@@ -1629,7 +1637,7 @@ export default class Muwi extends View {
         .text_size(11.5).text_color(busy ? t.dim : t.foreground)
         .when(!busy, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)))
         .on_click((_e, cx) => { this.openTerminal(id, argv, folder, name); cx.notify(); })
-        .child(busy ? "여는 중…" : text)))
+        .child(busy ? "Opening…" : text)))
       .child(div().text_size(10.5).text_color(t.dim).child(about));
   }
 
@@ -1655,22 +1663,22 @@ export default class Muwi extends View {
   /** 키보드가 있는 세션이 계획 없이 일할 때 그래프 자리 */
   planlessNote(t) {
     return v_flex().flex_1().min_h(0).items_center().justify_center().gap(6).p(16)
-      .child(div().text_size(13).text_color(t.muted).child("그래프 없음"))
-      .child(div().text_size(11).text_color(t.dim).child("지금 칸의 세션은 계획 없이 일하고 있어요. 질문에 답하거나 한 번에 끝나는 일이에요."))
-      .child(div().text_size(11).text_color(t.dim).child("여러 단계로 하는 일을 시키면 계획이 여기에 그려져요. 다른 작업은 목록에서 고르세요."));
+      .child(div().text_size(13).text_color(t.muted).child("No graph"))
+      .child(div().text_size(11).text_color(t.dim).child("The session in your current terminal is working without a plan: answering a question or doing a one-step job."))
+      .child(div().text_size(11).text_color(t.dim).child("Give it a multi-step job and its plan appears here. Pick another task from the list."));
   }
 
   /** 그래프 칸에 나올 작업이 없을 때 (끝나지 않은 작업도, 고정한 작업도, 보는 중도 없다) */
   idleNote(t) {
     return v_flex().flex_1().min_h(0).items_center().justify_center().gap(6).p(16)
-      .child(div().text_size(13).text_color(t.muted).child("그래프 칸에 나올 작업이 없어요"))
-      .child(div().text_size(11).text_color(t.dim).child("끝나지 않은 작업이 생기면 어느 탭에서든 여기에 그려져요. 끝난 작업과 보관한 작업은 목록에서 눌러 볼 수 있어요."));
+      .child(div().text_size(13).text_color(t.muted).child("No tasks to show in the graph pane"))
+      .child(div().text_size(11).text_color(t.dim).child("Tasks that aren't done appear here, from any tab. Click a done or archived task in the list to view it."));
   }
 
   empty(t) {
     return v_flex().p(16).gap(6)
-      .child(div().text_color(t.muted).child("기록된 작업이 없어요."))
-      .child(div().text_color(t.dim).text_size(11).child("에이전트에게 일을 시키면, 에이전트가 짠 계획이 여기에 그려져요."));
+      .child(div().text_color(t.muted).child("No tasks recorded yet."))
+      .child(div().text_color(t.dim).text_size(11).child("Give an agent a job and the plan it makes appears here."));
   }
 
   /**
@@ -1754,10 +1762,10 @@ export default class Muwi extends View {
     return [
       { id: "need", label: STATE_NAME.waiting, color: c.waiting, items: bucket.need },
       { id: "blocked", label: STATE_NAME.blocked, color: c.blocked, items: bucket.blocked },
-      { id: "fresh", label: "새 결과", color: t.accent, items: bucket.fresh },
+      { id: "fresh", label: "New", color: t.accent, items: bucket.fresh },
       { id: "doing", label: STATE_NAME.doing, color: c.doing, items: bucket.doing },
       { id: "stalled", label: STATE_NAME.stalled, color: t.muted, items: bucket.stalled },
-      { id: "free", label: "열린 세션", color: t.dim, items: bucket.free },
+      { id: "free", label: "Open sessions", color: t.dim, items: bucket.free },
       { id: "done", label: STATE_NAME.done, color: c.done, items: bucket.done },
     ].filter((g) => g.items.length > 0);
   }
@@ -1788,7 +1796,7 @@ export default class Muwi extends View {
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.showPast = !open; cx.notify(); })
           .child(div().w(14).flex_none().text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
-          .child(div().flex_1().text_size(11).text_color(t.dim).child(`지난 작업 ${past.length}개`)))
+          .child(div().flex_1().text_size(11).text_color(t.dim).child(`Older ${past.length}`)))
         .when(open, (el2) => el2.children(past.map((w) => row({ kind: "work", w, agents: [], ask: false })))))
       .when(shelf.length > 0 && !compact, (el) => el
         // 보관함은 사람이 치운 작업이라 위 목록과 선으로 나눈다 (위에 아무것도 없으면 나눌 것이 없다)
@@ -1797,14 +1805,14 @@ export default class Muwi extends View {
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.showShelf = !openShelf; cx.notify(); })
           .child(div().w(14).flex_none().text_size(10).text_color(t.dim).child(openShelf ? "▾" : "▸"))
-          .child(div().flex_1().text_size(11).text_color(t.dim).child(`보관 ${shelf.length}개`))
+          .child(div().flex_1().text_size(11).text_color(t.dim).child(`Archived ${shelf.length}`))
           // 보관한 작업을 한 번에 지운다 (펼쳤을 때만. 무엇을 지우는지 보이게)
           .when(openShelf, (el2) => el2.child(div().id("delete-shelf").flex_none().px(7).py(2).rounded(5).text_size(10.5).text_color(t.dim).cursor_pointer()
             .hover((s) => s.text_color(t.blocked).bg(t.hover))
-            .tooltip(`보관한 작업 ${shelf.length}개를 모두 지워요. 작업 폴더째 30일 동안 휴지통에 있어 되살릴 수 있어요`)
+            .tooltip(shelf.length === 1 ? "Deletes the archived task, folder included. You can restore it within 30 days." : `Deletes all ${shelf.length} archived tasks, folders included. You can restore them within 30 days.`)
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => { cx.stop_propagation(); this.shelfAct("delete", ["--archived"], cx); })
-            .child(this.shelving === "delete" ? SHELF.delete.busy : "모두 삭제"))))
+            .child(this.shelving === "delete" ? SHELF.delete.busy : "Delete all"))))
         .when(openShelf, (el2) => el2.children(shelf.map((w) => row({ kind: "work", w, agents: [], ask: false }))))))
       // 알림은 스크롤 밖, 목록 아래에 붙인다 (목록이 길어도 보인다)
       .when(Boolean(this.shelfToast) && !compact, (el) => el.child(this.toastBar(t)));
@@ -1819,10 +1827,10 @@ export default class Muwi extends View {
       .when(Boolean(n.undo), (el) => el.child(div().id("shelf-undo").flex_none().px(6).py(2).rounded(5).font_medium().text_color(t.accent).cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { const u = n.undo; this.shelfToast = null; this.shelfAct(u.action, u.works, cx); })
-        .child("되돌리기")))
+        .child("Undo")))
       .child(div().id("shelf-toast-close").flex_none().px(4).text_color(t.dim).cursor_pointer()
         .hover((s) => s.text_color(t.foreground))
-        .tooltip("닫기")
+        .tooltip("Close")
         .on_click((_e, cx) => { this.shelfToast = null; cx.notify(); })
         .child("×"));
   }
@@ -1852,8 +1860,12 @@ export default class Muwi extends View {
       let toast;
       if (r?.code !== 0) {
         const why = `${a.fail}: ${(r?.stderr || r?.stdout || "").trim().split("\n")[0]}`;
-        toast = { text: moved.length ? `${a.text(moved.length)}. ${why}` : why, error: true, ...undo };
-      } else toast = moved.length ? { text: a.text(moved.length), ...undo } : { text: (r.stdout ?? "").trim().split("\n")[0] || "바뀐 것이 없어요" };
+        toast = { text: moved.length ? `${a.text(moved.length)} ${why}` : why, error: true, ...undo };
+      } else {
+        // 바뀐 작업이 없다: muwi가 낸 첫 줄(왜 그런지, 한국어)을 붙인다
+        const said = (r.stdout ?? "").trim().split("\n")[0];
+        toast = moved.length ? { text: a.text(moved.length), ...undo } : { text: said ? `Nothing changed: ${said}` : "Nothing changed." };
+      }
       const id = ++this.toastSeq;
       this.shelfToast = { ...toast, id };
       cx.notify();
@@ -1881,11 +1893,11 @@ export default class Muwi extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.shelfAct(act, [w.work], cx); })
       .child(label);
-    if (!w.archived) return button(`shelve-${w.work}`, "보관", "목록에서 치워요. 기록은 그대로예요 (다시 시작하면 돌아와요)", "archive");
+    if (!w.archived) return button(`shelve-${w.work}`, "Archive", "Removes it from the list. Its records stay, and it comes back if work starts again.", "archive");
     // 보관한 작업: 꺼내기와 삭제 (끝 → 보관 → 삭제)
     return h_flex().flex_none().gap(4).items_center()
-      .child(button(`shelve-${w.work}`, "꺼내기", "목록으로 꺼내요", "unarchive"))
-      .child(button(`delete-${w.work}`, "삭제", "작업 폴더째 지워요 (기록과 그 폴더의 파일). 30일 동안 휴지통에 있어 되살릴 수 있어요", "delete", true));
+      .child(button(`shelve-${w.work}`, "Unarchive", "Moves it back to the list.", "unarchive"))
+      .child(button(`delete-${w.work}`, "Delete", "Deletes the task folder (its records and files). You can restore it within 30 days.", "delete", true));
   }
 
   /** 묶음 머리. 누르면 접는다 */
@@ -1900,10 +1912,10 @@ export default class Muwi extends View {
       // 끝난 작업을 한 번에 보관한다
       .when(g.id === "done", (el) => el.child(div().id("shelve-done").flex_none().px(7).py(2).rounded(5).text_size(10.5).font_normal().text_color(t.dim).cursor_pointer()
         .hover((s) => s.text_color(t.foreground).bg(t.hover))
-        .tooltip(`끝난 작업 ${g.items.length}개를 모두 보관해요. 목록에서만 빠지고 기록은 그대로예요 (되돌릴 수 있어요)`)
+        .tooltip(g.items.length === 1 ? "Archives the done task. It leaves the list, but its records stay; you can undo." : `Archives all ${g.items.length} done tasks. They leave the list, but their records stay; you can undo.`)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); this.shelve(["--done"], true, cx); })
-        .child(this.shelving === "archive" ? SHELF.archive.busy : "모두 보관")))
+        .child(this.shelving === "archive" ? SHELF.archive.busy : "Archive all")))
       .when(!open, (el) => el.child(div().text_size(10).text_color(t.dim).child("▸")));
   }
 
@@ -1962,13 +1974,13 @@ export default class Muwi extends View {
         .child(this.workMark(t, w, c, item.ask));
     }
     const first = w.active.find((n) => n.status === "waiting" && !n.closed) ?? w.active.find((n) => n.status === "blocked" && !n.closed) ?? w.active[0];
-    const line = item.ask ? "세션이 입력을 기다림" : w.state === "done" ? "모든 노드가 끝났어요"
+    const line = item.ask ? QUIET_NAME.asking : w.state === "done" ? "All nodes done"
       // 하던 세션이 살아서 다른 작업으로 넘어갔다: 어디로 갔는지 (같은 대화에서 새 일을 시켰다)
-      : w.movedTo ? `다른 작업으로 감 · ${this.titleOf(w.movedTo)}`
+      : w.movedTo ? `Moved to another task · ${this.titleOf(w.movedTo)}`
       // 하는 노드가 여럿이면(나란히 맡긴 점검들) 첫 노드와 나머지 수
-      : first ? `${first.title}${w.active.length > 1 ? ` 외 ${w.active.length - 1}` : ""}${first.closed ? " · 세션이 닫힘" : first.moved ? " · 다른 작업으로 감" : w.quiet === "asking" ? ` · ${QUIET_NAME.asking}` : first.bg ? ` · ${bgText(first.bg, now)}` : w.quiet ? ` · ${QUIET_NAME[w.quiet]}` : first.note ? ` · ${first.note}` : ""}`
+      : first ? `${first.title}${w.active.length > 1 ? ` +${w.active.length - 1} more` : ""}${first.closed ? " · Session closed" : first.moved ? " · Moved to another task" : w.quiet === "asking" ? ` · ${QUIET_NAME.asking}` : first.bg ? ` · ${bgText(first.bg, now)}` : w.quiet ? ` · ${QUIET_NAME[w.quiet]}` : first.note ? ` · ${first.note}` : ""}`
       // 하는 노드가 없다 (몇 단계째인지는 오른쪽에 나온다)
-      : (w.between && BETWEEN_NAME[w.between]) || "다음 노드 전";
+      : (w.between && BETWEEN_NAME[w.between]) || "Between nodes";
     // 끝났거나 멈춘 작업(과 보관한 작업)은 마우스를 올리면 보관(꺼내기) 버튼이 나온다.
     // 고정한 작업은 📌가 붙고, 마우스를 올리면 어느 작업이든 고정 단추가 나온다 (그래프 칸에서 큰 그래프로 먼저 보인다)
     const shelvable = w.archived || w.state === "done" || w.state === "stalled";
@@ -2034,8 +2046,8 @@ export default class Muwi extends View {
 
   /** 줄 오른쪽의 세션 표시. 마우스를 올리면 뜻을 알려 준다 (표시 모양은 Herdr의 Agents 칸과 같다) */
   sessionMark(t, a, id) {
-    const what = { working: "세션 작업 중", blocked: "세션이 입력을 기다림", done: "세션 쉬는 중 (다음 말을 기다림)", idle: "세션 쉬는 중 (다음 말을 기다림)" }[a.status] ?? "세션 있음";
-    return h_flex().id(id).flex_none().items_center().tooltip(`${what} · 누르면 그 터미널로 가요`).child(this.agentStatus(t, a));
+    const what = { working: "Session working", blocked: "Session needs input", done: "Session idle (waiting for your next message)", idle: "Session idle (waiting for your next message)" }[a.status] ?? "Session open";
+    return h_flex().id(id).flex_none().items_center().tooltip(`${what} · Click to go to its terminal`).child(this.agentStatus(t, a));
   }
 
   /** 세션 상태 표시 (Herdr의 Agents 칸과 같은 모양): 일하는 중은 도는 원, 입력을 기다리면 !, 쉬는 중은 빈 원 */
@@ -2065,39 +2077,39 @@ export default class Muwi extends View {
     if (checking() || this.bannerClosed) {
       // 견본과 닫은 뒤에는 화면 안내를 보지 않는다
     } else if (!has && variant === "full" && this.data.suggest) {
-      text = "사이드바의 Agents 칸 위에 작업 목록을 두고, 그래프를 터미널 아래에 고정할 수 있어요. 지금 레이아웃은 그대로 남아요.";
-      act = { label: "바꾸기", run: (cx) => this.applyLayout(cx, true) };
-      later = { label: "묻지 않기", run: (cx) => this.stopAsking(cx) };
+      text = "You can put the task list above the Agents panel in the sidebar and keep the graph below the terminal. Your current layout is kept.";
+      act = { label: "Switch layout", run: (cx) => this.applyLayout(cx, true) };
+      later = { label: "Don't ask again", run: (cx) => this.stopAsking(cx) };
     } else if (has && /^muwi(-\d+)?$/.test(String(shared("layout") ?? ""))) {
       // muwi layout으로 만든 화면이다. 다시 맞출 일이 있는지 본다
       const was = tree?.cloned_from?.version;
       const now = updates()?.app?.version;
-      const later0 = { label: "나중에", run: (cx) => { this.bannerClosed = true; cx.notify(); } };
+      const later0 = { label: "Later", run: (cx) => { this.bannerClosed = true; cx.notify(); } };
       // 옛 판의 배치라 맞추면 사이드바도 바뀐다 (Agents 칸이 돌아온다)
       const oldSide = this.data.oldPlace === shared("layout");
       if (SHIPPED.includes(tree?.cloned_from?.name) && was && now && was !== now) {
-        text = `Herdr가 업데이트됐어요 (${was} → ${now}). muwi 화면을 새 모양에 맞출 수 있어요.${oldSide ? " 사이드바에는 Herdr의 Agents 칸이 돌아오고 muwi 칸은 그 위에서 작업만 보여 줘요." : ""}`;
-        act = { label: "맞추기", run: (cx) => this.applyLayout(cx, false) };
+        text = `Herdr was updated (${was} → ${now}). You can update the muwi layout to match.${oldSide ? " The sidebar gets Herdr's Agents panel back, and the muwi panel above it shows tasks only." : ""}`;
+        act = { label: "Update layout", run: (cx) => this.applyLayout(cx, false) };
         later = later0;
       } else if (anyNode(tree, (n) => n?.id === "muwi-graph") && !anyNode(tree, (n) => n?.id === "muwi-split")) {
         // 옛 배치: 그래프 칸 높이를 바꿀 수 없다
-        text = "muwi 화면 배치가 나아졌어요. 다시 맞추면 터미널과 그래프 사이 경계를 끌어서 그래프 높이를 바꿀 수 있어요.";
-        act = { label: "맞추기", run: (cx) => this.applyLayout(cx, false) };
+        text = "The muwi layout has improved. Update it to resize the graph by dragging the border between the terminal and the graph.";
+        act = { label: "Update layout", run: (cx) => this.applyLayout(cx, false) };
         later = later0;
       } else if (oldSide && anyNode(tree, (n) => n?.content?.mod === "muwi" && n?.content?.props?.variant === "list" && n?.content?.props?.sessions !== false)) {
         // 옛 배치: 작업 목록이 Agents 칸 자리를 차지하고 세션까지 보여 준다
-        text = "muwi 화면 배치가 바뀌었어요. 다시 맞추면 Herdr의 Agents 칸이 돌아오고, muwi 칸은 그 위에서 작업만 보여 줘요.";
-        act = { label: "맞추기", run: (cx) => this.applyLayout(cx, false) };
+        text = "The muwi layout has changed. Update it to get Herdr's Agents panel back; the muwi panel above it shows tasks only.";
+        act = { label: "Update layout", run: (cx) => this.applyLayout(cx, false) };
         later = later0;
       }
     }
     // muwi 새 판: [업데이트]는 새 탭에서 muwi update를 돌린다 (진행과 오류가 보이게). [나중에]는 그 판만 다시 알리지 않는다
     const update = this.data.update;
     if (!text && update?.latest && !this.updateClosed && laterVersion() !== update.latest) {
-      text = `muwi ${update.latest}이 나왔어요 (지금 ${update.current}). 업데이트하면 훅·그래프 칸·커넥터까지 새 판에 맞춰요.`;
-      act = { label: "업데이트", run: () => { const [program, args] = muwiArgv(["update"]); this.openTerminal("muwi-update", [program, ...args], null, "muwi update"); } };
-      more = update.url ? { label: "바뀐 점", run: (cx) => cx.open_url(update.url) } : null;
-      later = { label: "나중에", run: (cx) => { setLaterVersion(update.latest); this.updateClosed = true; cx.notify(); } };
+      text = `muwi ${update.latest} is out (you have ${update.current}). Updating also brings hooks, the graph pane, and connectors up to date.`;
+      act = { label: "Update", run: () => { const [program, args] = muwiArgv(["update"]); this.openTerminal("muwi-update", [program, ...args], null, "muwi update"); } };
+      more = update.url ? { label: "What's new", run: (cx) => cx.open_url(update.url) } : null;
+      later = { label: "Later", run: (cx) => { setLaterVersion(update.latest); this.updateClosed = true; cx.notify(); } };
     }
     if (!text) return null;
     const button = (id, b, primary) => h_flex().id(id).h(24).px(10).flex_none().items_center().rounded(6)
@@ -2117,13 +2129,13 @@ export default class Muwi extends View {
   applyLayout(cx, closeMe) {
     if (this.applying) return;
     this.applying = true;
-    this.bannerNote = "바꾸는 중…";
+    this.bannerNote = "Updating layout…";
     const me = closeMe ? panes().find((p) => p.mod === "muwi" && p.focused)?.pane ?? null : null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const r = await runMuwi(["layout"], { timeout: 60000 });
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `muwi layout이 ${r.code}로 끝났어요`);
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `muwi layout exited with code ${r.code}`);
         this.applying = false;
         this.bannerNote = null;
         this.bannerClosed = true;
@@ -2131,7 +2143,7 @@ export default class Muwi extends View {
         if (me) run("pane.close", { pane: me });
       } catch (e) {
         this.applying = false;
-        this.bannerNote = String(e?.message ?? e);
+        this.bannerNote = `Couldn't update the layout: ${String(e?.message ?? e)}`;
         cx.notify();
       }
     });
@@ -2179,16 +2191,16 @@ export default class Muwi extends View {
    */
   tagOf(n) {
     if (n.who) {
-      if (n.who.kind === "session") return { text: "세션", planned: false };
+      if (n.who.kind === "session") return { text: "Session", planned: false };
       const subs = n.who.agents.length;
-      if (n.who.kind === "subagent") return { text: subs > 1 ? `서브 ×${subs}` : "서브", planned: false };
+      if (n.who.kind === "subagent") return { text: subs > 1 ? `Sub ×${subs}` : "Sub", planned: false };
       // 세션이 직접 했고, 그동안 뜬 서브에이전트가 도왔다
-      if (subs > 0) return { text: subs > 1 ? `+서브 ×${subs}` : "+서브", planned: false };
+      if (subs > 0) return { text: subs > 1 ? `+Sub ×${subs}` : "+Sub", planned: false };
       return null;
     }
     if (n.status !== "todo") return null;
-    if (n.spawn || n.run === "session") return { text: "세션", planned: true };
-    if (n.run === "subagent") return { text: "서브", planned: true };
+    if (n.spawn || n.run === "session") return { text: "Session", planned: true };
+    if (n.run === "subagent") return { text: "Sub", planned: true };
     return null;
   }
 
@@ -2224,22 +2236,22 @@ export default class Muwi extends View {
     const stopped = this.nodeQuiet(view, n);
     const ms = stopped ? this.spentQuiet(n.spentMs, this.terminalOf(view, n)) : this.spent(n.spentMs, n.status === "doing" && !n.closed && !n.moved, now);
     const times = n.spentMs > 0 ? dur(ms) : null;
-    if (n.closed) return ["세션이 닫힘", times, n.status !== "doing" ? n.note : null].filter(Boolean).join(" · ");
-    if (n.moved) return ["다른 작업으로 감", times].filter(Boolean).join(" · ");
+    if (n.closed) return ["Session closed", times, n.status !== "doing" ? n.note : null].filter(Boolean).join(" · ");
+    if (n.moved) return ["Moved to another task", times].filter(Boolean).join(" · ");
     if (n.status === "waiting" || n.status === "blocked") return n.note ?? STATUS_NAME[n.status];
     if (n.status === "doing") {
       // 입력을 기다리면(권한 확인 등) 그것이 먼저다. 백그라운드 기다림이어도 사람이 필요하다
-      return [n.who?.kind === "subagent" ? "서브에이전트" : null, times, stopped === "asking" ? QUIET_NAME.asking : n.bg ? bgText(n.bg, now) : stopped ? QUIET_NAME[stopped] : null].filter(Boolean).join(" · ") || "작업 중";
+      return [n.who?.kind === "subagent" ? RUN_NAME.subagent : null, times, stopped === "asking" ? QUIET_NAME.asking : n.bg ? bgText(n.bg, now) : stopped ? QUIET_NAME[stopped] : null].filter(Boolean).join(" · ") || STATUS_NAME.doing;
     }
     if (n.status === "done") return [times, n.note].filter(Boolean).join(" · ");
     // 시작했다가 앞에 먼저 할 노드가 끼어들어 잠시 멈췄다
-    if (n.paused) return ["잠시 멈춤", times].filter(Boolean).join(" · ");
+    if (n.paused) return ["Paused", times].filter(Boolean).join(" · ");
     if (n.spawn) {
       // 맡긴 세션이 일을 시작하기 전에 터미널이 닫혔다. 더 기다려도 뜨지 않는다
-      if (!this.alive(n.spawn.terminal)) return "맡긴 세션이 닫힘";
+      if (!this.alive(n.spawn.terminal)) return "Assigned session closed";
       // 폴더 신뢰 확인이나 권한 확인에서 멈춰 있으면 그렇게 보여 준다. 사람이 그 칸에서 답해야 한다
       const agent = this.agentOf(view, n);
-      return agent?.status === "blocked" ? AGENT_NAME.blocked : "새 세션이 뜨는 중";
+      return agent?.status === "blocked" ? AGENT_NAME.blocked : "New session starting";
     }
     return "";
   }
@@ -2376,8 +2388,8 @@ export default class Muwi extends View {
           else this.timelineOpen.add(view.work);
           cx.notify();
         })
-        .child(div().text_size(10.5).text_color(t.muted).child(open ? "▾ 타임라인" : "▸ 타임라인"))
-        .when(!open, (el) => el.child(div().text_size(10).text_color(t.dim).child(count ? `실제로 일어난 일 ${count}개` : "아직 일어난 일이 없어요"))))
+        .child(div().text_size(10.5).text_color(t.muted).child(open ? "▾ Timeline" : "▸ Timeline"))
+        .when(!open, (el) => el.child(div().text_size(10).text_color(t.dim).child(count ? `${count} event${count === 1 ? "" : "s"} recorded` : "Nothing has happened yet"))))
       .when(open, (el) => el.child(this.timeline(t, view, now, lane)));
   }
 
@@ -2415,7 +2427,7 @@ export default class Muwi extends View {
     // 시간 축의 너비: 큰 그래프 자리에서 좌우 여백, 줄 이름, 그 사이를 뺀 것. 겹치는 ◆를 합치고 막대를 놓는 데 쓴다
     const area = lane?.areaPx ? unzoom(lane.areaPx) : null;
     const T = timelineLayout(view.timeline, now, area ? area.width - 2 * TL_PAD - TL_LABEL - TL_GAP : null);
-    if (!T) return div().flex_none().bg(t.surface).px(TL_PAD).pb(10).text_size(11).text_color(t.dim).child("아직 일어난 일이 없어요");
+    if (!T) return div().flex_none().bg(t.surface).px(TL_PAD).pb(10).text_size(11).text_color(t.dim).child("Nothing has happened yet");
     // 마우스를 올린 ◆: 다시 그리며 그 표시가 사라졌거나 이 타임라인을 바로 앞에 그리지 않았으면 놓는다 (keepHover)
     const hovered = keepHover(this.markHover, { work: view.work, frame: this.frame, groups: T.marks });
     if (this.markHover?.work === view.work) {
@@ -2428,10 +2440,10 @@ export default class Muwi extends View {
       const faint = x.gone || Boolean(x.handed);
       const color = faint ? t.muted : c[x.tone];
       const picked = !x.gone && this.node === x.node && view.work === this.mainWork;
-      const range = `${clock(x.start)} ~ ${x.end ? clock(x.end) : "지금"} · ${dur(x.to - x.from)}`;
-      const cut = x.cut === "closed" ? "세션이 닫힘" : x.cut === "moved" ? "다른 작업으로 감" : null;
+      const range = `${clock(x.start)} ~ ${x.end ? clock(x.end) : "now"} · ${dur(x.to - x.from)}`;
+      const cut = x.cut === "closed" ? "Session closed" : x.cut === "moved" ? "Moved to another task" : null;
       const tip = [
-        x.label, range, cut, x.result ? `결과: ${x.result}` : null, x.why ? `근거: ${x.why}` : null, x.instant ? "시작과 끝을 한꺼번에 적었어요" : null,
+        x.label, range, cut, x.result ? `Result: ${x.result}` : null, x.why ? `Why: ${x.why}` : null, x.instant ? "Start and end were recorded at once" : null,
       ].filter(Boolean).join("\n");
       // 짧은 막대는 글 없이, 가장 작은 너비(MIN_BAR)는 지켜 그린다 (얇은 선으로 그리면 막대로 보이지 않는다)
       const fill = faint ? 0.12 : picked ? 0.45 : 0.24;
@@ -2456,7 +2468,7 @@ export default class Muwi extends View {
       .child(h_flex().w(TL_LABEL).h(32).flex_none().items_center().text_size(10.5).text_color(t.muted).child(l.name))
       .child(div().relative().flex_1().min_w(0).h(l.height).children([...guides(), ...l.bars.filter((x) => !x.small).map(bar), ...l.bars.filter((x) => x.small).map(bar)]));
     const plan = h_flex().h(22).items_center().gap(TL_GAP)
-      .child(div().w(TL_LABEL).flex_none().text_size(10).text_color(t.dim).child("계획 바뀜"))
+      .child(div().w(TL_LABEL).flex_none().text_size(10).text_color(t.dim).child("Plan"))
       .child(div().id(`timeline-plan-${view.work}`).relative().flex_1().min_w(0).h(22)
         // 마우스 밑의 ◆는 이 줄이 정한다: 줄에서 마우스가 움직이면 그 밑의 ◆를, 줄을 떠나면 놓는다.
         // ◆마다 따로 들으면 ◆가 다시 그려지거나(합쳐지거나 자리가 바뀜) 붙어 있을 때 떠났다는 알림이 빠지거나 엇갈린다
@@ -2483,11 +2495,11 @@ export default class Muwi extends View {
         .children(T.marks.map((g) => {
         // 가까워서 하나로 합친 표시는 바뀐 일을 시간 순서로 모두 보여 준다
         const tip = g.items.map((m) => [
-          `계획 바뀜 · ${m.by === "human" ? "사람" : "AI"} · ${clock(m.at)}`,
-          `이유: ${m.why ?? "없음"}`,
-          m.added.length ? `넣음: ${m.added.join(", ")}` : null,
-          m.removed.length ? `뺌: ${m.removed.join(", ")}` : null,
-          m.changed.length ? `바꿈: ${m.changed.join(", ")}` : null,
+          `Plan changed · ${m.by === "human" ? "Human" : "AI"} · ${clock(m.at)}`,
+          `Reason: ${m.why ?? "none"}`,
+          m.added.length ? `Added: ${m.added.join(", ")}` : null,
+          m.removed.length ? `Removed: ${m.removed.join(", ")}` : null,
+          m.changed.length ? `Changed: ${m.changed.join(", ")}` : null,
         ].filter(Boolean).join("\n")).join("\n\n");
         const first = g.items[0].at;
         // 너비는 합칠 때 어림한 너비 그대로 (그래야 옆 표시와 겹치지 않는다)
@@ -2501,7 +2513,7 @@ export default class Muwi extends View {
       .child(div().w(TL_LABEL).flex_none().text_size(10).text_color(t.dim).child(dur(T.span)))
       .child(div().relative().flex_1().min_w(0).h(18).children([
         ...T.ticks.map((k) => div().absolute().top(2).left(k.left).text_size(9.5).text_color(t.dim).child(clock(new Date(k.at).toISOString()))),
-        div().absolute().top(2).right(0).text_size(9.5).text_color(t.dim).child(T.end.open ? "지금" : clock(new Date(T.end.at).toISOString())),
+        div().absolute().top(2).right(0).text_size(9.5).text_color(t.dim).child(T.end.open ? "now" : clock(new Date(T.end.at).toISOString())),
       ]));
     // 펼친 타임라인의 높이를 막는다: 위아래 여백과 시간 축·계획 바뀜 줄(56)을 뺀 만큼 일한 쪽 줄들을 보이고 나머지는 넘긴다
     const cap = Math.min(TIMELINE_MAX, area ? area.height * TIMELINE_SHARE : TIMELINE_MAX);
@@ -2600,7 +2612,7 @@ export default class Muwi extends View {
         // 여러 도구가 같이 한 작업이면 이 노드를 어느 도구가 했는지 (리뷰는 Codex, 구현은 Claude처럼)
         made && { text: made, tone: t.accent, faint: true },
         // 첫 계획 뒤에 넣은 노드
-        n.added && { text: "추가됨", tone: t.accent, faint: true },
+        n.added && { text: "Added", tone: t.accent, faint: true },
       ].filter(Boolean), p.w - 48, n.title);
       const chip = (text, tone, faint) => div().flex_none().px(4.5 * z).rounded(4 * z).border(1).border_color(tint(tone, faint ? 0.3 : 0.6))
         .text_size(9.5 * z).text_color(faint ? tint(tone, 0.7) : tone).child(text);
@@ -2643,8 +2655,8 @@ export default class Muwi extends View {
       .on_click((_e, cx) => { act(); cx.notify(); })
       .child(label);
     const controls = h_flex().absolute().right(12).bottom(12).gap(6)
-      .child(button("c-now", "◎ 지금", () => { this.centerOn(view, lane); }))
-      .child(button("c-fit", "⤢ 전체", () => { this.fit(view, lane); }))
+      .child(button("c-now", "◎ Now", () => { this.centerOn(view, lane); }))
+      .child(button("c-fit", "⤢ Fit", () => { this.fit(view, lane); }))
       .child(button("c-out", "−", () => { this.zoomBy(1 / 1.2, { x: cw / 2, y: ch / 2 }, L, lane); }))
       .child(button("c-in", "+", () => { this.zoomBy(1.2, { x: cw / 2, y: ch / 2 }, L, lane); }));
 
@@ -2726,19 +2738,19 @@ export default class Muwi extends View {
     const strip = h_flex().id("detail-tabs").flex_none().h(36).px(10).gap(8).items_center()
       .when(open, (el) => el.border_b(1).border_color(t.border))
       .child(h_flex().flex_none().gap(2).p(2).items_center().rounded(7).border_1().border_color(t.border).bg(t.chrome)
-        .child(tab("work", "작업"))
-        .child(tab("node", "노드")))
+        .child(tab("work", "Task"))
+        .child(tab("node", "Node")))
       .child(div().flex_1())
       .when(foldable, (el) => el.child(div().id("detail-fold").h(22).px(8).flex().items_center().rounded(5)
         .text_size(10.5).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => { this.drawer = !open; cx.notify(); })
-        .child(open ? "접기 ▾" : "펴기 ▴")))
+        .child(open ? "Hide ▾" : "Show ▴")))
       // 넓은 칸의 오른쪽 기록 칸은 옆으로 접는다 (그래프가 그만큼 넓어진다)
       .when(!foldable, (el) => el.child(div().id("detail-hide").h(22).px(8).flex().items_center().rounded(5)
         .text_size(10.5).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .tooltip("기록 칸을 접어 그래프를 넓게 봐요")
+        .tooltip("Hides the details pane to give the graph more room.")
         .on_click((_e, cx) => this.setDetailFolded(true, cx))
-        .child("접기 ▸")));
+        .child("Hide ▸")));
     return v_flex().size_full().min_h(0)
       .child(strip)
       .when(open, (el) => el.child(div().flex_1().min_h(0).child(this.detail(t, view, now))));
@@ -2747,7 +2759,7 @@ export default class Muwi extends View {
   /** 접은 기록 칸: 오른쪽 끝의 얇은 띠. 누르면 편다 */
   detailRail(t) {
     return v_flex().id("detail-rail").w(28).flex_none().h_full().pt(8).items_center().border_l(1).border_color(t.border).bg(t.surface)
-      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("기록 칸 펴기 (작업 · 노드)")
+      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Shows the details pane (Task · Node).")
       .on_click((_e, cx) => this.setDetailFolded(false, cx))
       .child(div().text_size(11).text_color(t.dim).child("◂"));
   }
@@ -2767,42 +2779,42 @@ export default class Muwi extends View {
     const line = (text, color) => div().text_size(11.5).text_color(color ?? t.muted).child(text);
     const box = v_flex().id("detail").size_full().min_h(0).overflow_y_scrollbar().p(14).gap(10);
 
-    if (this.tab === "node" && !n) return box.child(this.crumb(t, view)).child(line("그래프에서 노드를 누르면 그 노드의 기록이 보여요", t.dim));
+    if (this.tab === "node" && !n) return box.child(this.crumb(t, view)).child(line("Click a node in the graph to see its record.", t.dim));
     if (!n) {
       const changes = view.changes.filter((ch) => !ch.first).slice(-6).reverse();
       const loose = view.flags.filter((f) => !f.node);
       return box
         .child(this.workHead(t, view, c))
-        .when(Boolean(view.request), (el) => el.child(v_flex().gap(3).child(label("시킨 말")).child(line(view.request, t.foreground))))
-        .child(v_flex().gap(4).child(label("계획이 바뀐 기록"))
-          .when(changes.length === 0, (el) => el.child(line("처음 계획 그대로예요", t.dim)))
+        .when(Boolean(view.request), (el) => el.child(v_flex().gap(3).child(label("Request")).child(line(view.request, t.foreground))))
+        .child(v_flex().gap(4).child(label("Plan changes"))
+          .when(changes.length === 0, (el) => el.child(line("Still the original plan", t.dim)))
           .children(changes.map((ch) => v_flex().gap(1)
             .child(h_flex().gap(6).text_size(10.5)
               .child(div().text_color(t.dim).child(clock(ch.at)))
-              .child(div().text_color(ch.by === "human" ? t.accent : t.dim).child(ch.by === "human" ? "사람" : "AI"))
+              .child(div().text_color(ch.by === "human" ? t.accent : t.dim).child(ch.by === "human" ? "Human" : "AI"))
               .child(div().flex_1().min_w(0).truncate().text_color(t.muted)
                 .child([...ch.added.map((id) => `+${id}`), ...ch.removed.map((id) => `−${id}`), ...ch.changed.map((id) => `~${id}`)].join(" "))))
-            .child(line(ch.why ?? "(이유 없음)")))))
-        .when((view.gone ?? []).length > 0, (el) => el.child(v_flex().gap(3).child(label("빠진 노드"))
-          .children(view.gone.map((g) => line(`${g.title} (${STATUS_NAME[g.status] ?? g.status}) · ${g.why ?? "이유 없음"}`)))))
-        .when(view.outside.length > 0, (el) => el.child(v_flex().gap(3).child(label("노드 밖에서 읽은 skill"))
+            .child(line(ch.why ?? "(no reason given)")))))
+        .when((view.gone ?? []).length > 0, (el) => el.child(v_flex().gap(3).child(label("Removed nodes"))
+          .children(view.gone.map((g) => line(`${g.title} (${STATUS_NAME[g.status] ?? g.status}) · ${g.why ?? "no reason given"}`)))))
+        .when(view.outside.length > 0, (el) => el.child(v_flex().gap(3).child(label("Skills read outside nodes"))
           .child(line([...new Set(view.outside.map((s) => s.skill))].join(", ")))))
-        .when(loose.length > 0, (el) => el.child(v_flex().gap(3).child(label("문제 표시"))
+        .when(loose.length > 0, (el) => el.child(v_flex().gap(3).child(label("Flags"))
           .children(loose.map((f) => line(`⚑ ${f.text}`, t.blocked)))))
-        .when(view.state === "stalled", (el) => el.child(v_flex().gap(8).child(label(view.movedTo ? "이어서 하거나 정리하려면" : "이어서 하려면"))
+        .when(view.state === "stalled", (el) => el.child(v_flex().gap(8).child(label(view.movedTo ? "To continue or clean up" : "To continue"))
           .child(div().text_size(10.5).text_color(t.dim).child(view.movedTo
-            ? `하던 세션이 다른 작업(${this.titleOf(view.movedTo)})으로 넘어갔어요. 남은 노드를 이미 끝냈거나 하지 않을 일이면 보관하세요. 그 세션에 기록을 맞춰 달라고 해도 돼요.`
-            : view.between === "gone" ? "이 작업을 맡은 세션이 없어요" : "하던 세션이 모두 닫혔어요"))
+            ? `The session moved on to another task (${this.titleOf(view.movedTo)}). If the remaining nodes are already done or won't be done, archive this task. You can also ask that session to update the record.`
+            : view.between === "gone" ? "No session is assigned to this task." : "All sessions on this task have closed."))
           // 다른 작업으로 넘어가 남은 작업은 대개 손볼 일이 없다: 여기서 바로 보관한다 (목록 줄의 보관과 같다)
           .when(Boolean(view.movedTo) && !view.archived, (el2) => el2.child(h_flex().child(div().id(`stalled-shelve-${view.work}`).flex_none().px(8).py(3).rounded(5)
             .border_1().border_color(t.border).text_size(11).text_color(t.muted).cursor_pointer()
             .hover((s) => s.text_color(t.foreground).bg(t.hover))
             .on_click((_e, cx) => this.shelfAct("archive", [view.work], cx))
-            .child("보관"))))
-          .when(Boolean(view.launcher), (el2) => el2.child(this.openRow(t, "continue-work", "새 대화로 이어 가기", "muwi 기록(계획·결과)을 읽고 멈춘 노드부터 이어 가요", this.launchWith(view.launcher, `${view.work} 작업 이어서 해줘`),
+            .child("Archive"))))
+          .when(Boolean(view.launcher), (el2) => el2.child(this.openRow(t, "continue-work", "Continue in a new conversation", "Reads the muwi record (plan and results) and continues from the stalled node.", this.launchWith(view.launcher, `${view.work} 작업 이어서 해줘`),
             this.folderOk(view, view.cwd) ? view.cwd : null, view.work)))
           .when(Boolean(view.cwd), (el2) => el2.child(div().text_size(10.5).text_color(t.dim).child(this.folderOk(view, view.cwd)
-            ? `누르면 ${this.shortPath(view.cwd)}에서 새 탭으로 열려요` : `작업 폴더(${this.shortPath(view.cwd)})가 없어져서 기본 폴더에서 새 탭으로 열려요`)))));
+            ? `Opens in a new tab in ${this.shortPath(view.cwd)}.` : `The task folder (${this.shortPath(view.cwd)}) is gone, so it opens in a new tab in the default folder.`)))));
     }
 
     const quiet = this.nodeQuiet(view, n);
@@ -2820,18 +2832,18 @@ export default class Muwi extends View {
     const whoOf = (who) => {
       const count = (list) => {
         const kinds = [...new Set(list.map((a) => a.kind).filter(Boolean))].join(", ");
-        return `서브에이전트 ${list.length}개${kinds ? ` (${kinds})` : ""}`;
+        return `${list.length} subagent${list.length === 1 ? "" : "s"}${kinds ? ` (${kinds})` : ""}`;
       };
       const own = who.agents.filter((a) => a.own);
       const helped = who.agents.filter((a) => !a.own);
-      if (who.kind === "subagent") return own.length ? count(own) : `${count(helped)} · 세션 ${view.sessions?.[who.session]?.label ?? ""}이 시작함`;
+      if (who.kind === "subagent") return own.length ? count(own) : `${count(helped)} · started by session ${view.sessions?.[who.session]?.label ?? ""}`;
       // 이 회차를 시작할 때의 모델 (노드마다 적힌 것). 없으면 그 세션의 지금 모델
-      const base = who.kind === "session" ? `새 세션 ${sessionName(who.session, who.model)}` : `세션 ${sessionName(who.session, who.model)}`;
-      return [base, own.length ? count(own) : null, helped.length ? `${count(helped)}가 도움` : null].filter(Boolean).join(" + ");
+      const base = who.kind === "session" ? `New session ${sessionName(who.session, who.model)}` : `Session ${sessionName(who.session, who.model)}`;
+      return [base, own.length ? ` + ${count(own)}` : "", helped.length ? `, helped by ${count(helped)}` : ""].join("");
     };
     // 실제로 한 쪽. 시작 전이면 뜨는 중인 세션
-    const whoText = n.who ? whoOf(n.who) : n.spawn ? `새 세션 ${n.spawn.terminal} · ${this.alive(n.spawn.terminal) ? "뜨는 중" : "일을 시작하기 전에 닫힘"}` : null;
-    const plannedText = n.run ? `계획: ${RUN_NAME[n.run] ?? n.run}${n.show ? `, ${n.show}` : ""}` : null;
+    const whoText = n.who ? whoOf(n.who) : n.spawn ? `New session ${n.spawn.terminal} · ${this.alive(n.spawn.terminal) ? "starting" : "closed before it started"}` : null;
+    const plannedText = n.run ? `Planned: ${RUN_NAME[n.run] ?? n.run}${n.show ? `, ${n.show}` : ""}` : null;
     /**
      * 한 회차(또는 한 번만 한 노드)의 읽은 skill.
      * "읽은 skill이 없어요"는 훅이 보고 있었는데 읽지 않았을 때만 쓴다. 보지 못했으면 그렇게 적는다.
@@ -2840,15 +2852,15 @@ export default class Muwi extends View {
       const read = x.skills.filter((s) => s.state === "read");
       const loaded = x.skills.filter((s) => s.state === "loaded");
       const rows = [];
-      if (x.seen === false) rows.push(line("읽은 skill을 볼 수 없었어요 (이 세션에서 훅이 돌지 않았어요)", t.blocked));
-      else if (read.length === 0) rows.push(line(x.instant ? "시작과 끝을 한꺼번에 적어서 하는 동안의 기록이 없어요" : "하는 동안 읽은 skill이 없어요", t.dim));
+      if (x.seen === false) rows.push(line("Couldn't see which skills were read (hooks didn't run in this session)", t.blocked));
+      else if (read.length === 0) rows.push(line(x.instant ? "Start and end were recorded at once, so there's no record of the work in between" : "No skills were read while working", t.dim));
       for (const s of read) {
         rows.push(h_flex().gap(6).items_start()
           .child(div().size(6).mt(5).flex_none().rounded_full().bg(t.done))
-          .child(line(`${s.skill}${s.count > 1 ? ` ×${s.count}` : ""}${s.via === "file" ? " (파일을 직접 읽음)" : ""}${s.agent ? " · 서브에이전트가 읽음" : ""}${s.guess ? " · 확실하지 않음" : ""}`, t.foreground).flex_1().min_w(0)));
+          .child(line(`${s.skill}${s.count > 1 ? ` ×${s.count}` : ""}${s.via === "file" ? " (read the file directly)" : ""}${s.agent ? " · read by a subagent" : ""}${s.guess ? " · uncertain" : ""}`, t.foreground).flex_1().min_w(0)));
       }
       if (loaded.length > 0) {
-        rows.push(div().pt(2).text_size(10).text_color(t.dim).child("이미 읽은 상태 (같은 세션이 앞에서 읽음)"));
+        rows.push(div().pt(2).text_size(10).text_color(t.dim).child("Already loaded (the same session read it earlier)"));
         for (const s of loaded) {
           rows.push(h_flex().gap(6).items_start()
             .child(div().size(6).mt(5).flex_none().rounded_full().border(1).border_color(t.muted))
@@ -2864,34 +2876,34 @@ export default class Muwi extends View {
     // 하던 세션의 터미널이 닫혔으면 그 세션에 맞춰 이어 하는 방법을 보여 준다
     const resume = n.closed || (terminal && !this.alive(terminal)) ? this.resumeHints(t, view, n) : { rows: [], choices: 0 };
     const times = [
-      n.startedAt ? `${clock(n.startedAt)} 시작` : null,
-      n.spentMs > 0 ? `${dur(quiet ? this.spentQuiet(n.spentMs, terminal) : this.spent(n.spentMs, running, now))} 작업` : null,
-      n.attempts > 1 ? `${n.attempts}회차` : null,
+      n.startedAt ? `Started ${clock(n.startedAt)}` : null,
+      n.spentMs > 0 ? `Worked ${dur(quiet ? this.spentQuiet(n.spentMs, terminal) : this.spent(n.spentMs, running, now))}` : null,
+      n.attempts > 1 ? `Attempt ${n.attempts}` : null,
     ].filter(Boolean).join(" · ");
     return box
       .child(v_flex().gap(4)
         .child(this.crumb(t, view))
         .child(div().text_size(13).font_semibold().child(n.title))
         .child(h_flex().gap(6).items_center()
-          .child(this.pill(t, n.closed || n.moved ? `멈춤 · ${STATUS_NAME[n.status]}이던 중` : quiet ? `${QUIET_NAME[quiet]} · ${STATUS_NAME[n.status]}이던 중` : n.bg && n.status === "doing" ? "백그라운드 기다림" : STATUS_NAME[n.status], n.status === "todo" ? t.muted : color))
+          .child(this.pill(t, n.closed || n.moved ? `${STATE_NAME.stalled} · ${wasIn(n.status)}` : quiet ? `${QUIET_NAME[quiet]} · ${wasIn(n.status)}` : n.bg && n.status === "doing" ? "Background wait" : STATUS_NAME[n.status], n.status === "todo" ? t.muted : color))
           // 노드 제목은 AI가 할 일을 적은 것이라 바꾸지 않는다. AI에게 물을 때는 이 칩(작업/노드)으로 가리킨다
           .child(this.refChip(t, refOf(view.work, n.id)))))
       .when(checking(), (el) => el.children(SAMPLE.works.slice(0, 4).map((w) => this.workHead(t, this.views.get(w.work) ?? { ...view, work: w.work, title: w.title }, c)))
         // 머리줄의 ✎와 저장 중도 그려 본다 (견본의 머리줄은 고치는 중이라 ✎가 없다)
         .child(this.head(t, this.views.get(SAMPLE.works[1].work), SAMPLE.works, now))
         .child(this.head(t, this.views.get(SAMPLE.works[2].work), SAMPLE.works, now)))
-      .when(Boolean(n.closed), (el) => el.child(v_flex().gap(3).child(label("세션이 닫힘"))
-        .child(line("이 노드를 하던 세션이 닫혔어요. 일이 끝났는지는 알 수 없어요. 이어서 하는 방법은 아래에 있어요."))))
-      .when(Boolean(n.bg) && n.status === "doing" && !n.closed && !n.moved, (el) => el.child(v_flex().gap(3).child(label("백그라운드 기다림"))
-        .child(line(`${n.bg.note} · ${dur(Math.max(0, now - Date.parse(n.bg.at)))}째. 세션이 띄워 둔 일이 끝나기를 기다려요. 끝나면 세션이 알아서 이어 가요.`))))
-      .when(Boolean(n.moved), (el) => el.child(v_flex().gap(3).child(label("다른 작업으로 감"))
-        .child(line(`이 노드를 하던 세션이 다른 작업(${this.titleOf(n.moved)})으로 넘어갔어요. 이미 끝낸 일이면 그 세션에 기록을 맞춰 달라고 하세요.`))))
+      .when(Boolean(n.closed), (el) => el.child(v_flex().gap(3).child(label("Session closed"))
+        .child(line("The session working on this node has closed. There's no way to tell if the work finished. Ways to continue are below."))))
+      .when(Boolean(n.bg) && n.status === "doing" && !n.closed && !n.moved, (el) => el.child(v_flex().gap(3).child(label("Background wait"))
+        .child(line(`${n.bg.note} · for ${dur(Math.max(0, now - Date.parse(n.bg.at)))}. The session is waiting for a job it started to finish. When it's done, the session continues on its own.`))))
+      .when(Boolean(n.moved), (el) => el.child(v_flex().gap(3).child(label("Moved to another task"))
+        .child(line(`The session working on this node moved on to another task (${this.titleOf(n.moved)}). If this work is already done, ask that session to update the record.`))))
       .when(Boolean(n.note), (el) => el.child(v_flex().gap(3)
-        .child(label({ waiting: "기다리는 것", blocked: "막힌 이유", done: "결과" }[n.status] ?? "메모"))
+        .child(label({ waiting: "Waiting for", blocked: "Why blocked", done: "Result" }[n.status] ?? "Note"))
         .child(line(n.note, n.status === "done" ? t.foreground : color))))
-      .when(Boolean(early), (el) => el.child(v_flex().gap(3).child(label("앞당겨 시작")).child(line(early))))
-      .when(Boolean(times), (el) => el.child(v_flex().gap(3).child(label("시간")).child(line(times))))
-      .when(Boolean(whoText || plannedText), (el) => el.child(v_flex().gap(4).child(label("누가"))
+      .when(Boolean(early), (el) => el.child(v_flex().gap(3).child(label("Started early")).child(line(early))))
+      .when(Boolean(times), (el) => el.child(v_flex().gap(3).child(label("Time")).child(line(times))))
+      .when(Boolean(whoText || plannedText), (el) => el.child(v_flex().gap(4).child(label("Who"))
         // 글이 길면 줄을 바꾸고, 버튼은 그 아래에 둔다 (칸이 좁아도 잘리지 않게)
         .when(Boolean(whoText), (el) => el.child(line(`${whoText}${agent ? ` · ${AGENT_NAME[agent.status] ?? agent.status}` : ""}`, t.foreground)))
         // 그 세션이 아직 이 작업에 붙어 있을 때만 갈 수 있다 (그래프와 터미널은 늘 같은 작업을 가리킨다). 못 가면 버튼 대신 이유를 적는다
@@ -2900,30 +2912,30 @@ export default class Muwi extends View {
             .text_size(10.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
             // pane이 있으면 그 pane으로 가고, pane 없이 떠 있는 세션이면 그 자리에서 들여다본다
             .on_click(() => this.jump(to.go))
-            .child("터미널로 가기"))))
+            .child("Go to terminal"))))
         .when(Boolean(whoText && to?.why), (el) => el.child(line(to.why, t.dim)))
         // 계획과 다른 쪽이 했으면 실제로 한 쪽을 나란히 적는다 (잘못이 아니라 사실이다)
         .when(Boolean(plannedText), (el) => el.child(line(
-          n.offPlan && n.who ? `${plannedText} · 실제: ${RUN_NAME[n.who.kind] ?? n.who.kind}`
-            : n.runUnknown ? `${plannedText} · 이 세션에서 훅이 돌지 않아 계획대로 했는지 확인하지 못했어요` : plannedText,
+          n.offPlan && n.who ? `${plannedText} · Actual: ${RUN_NAME[n.who.kind] ?? n.who.kind}`
+            : n.runUnknown ? `${plannedText} · Hooks didn't run in this session, so it couldn't be checked against the plan` : plannedText,
           n.offPlan ? t.muted : t.dim)))
         // 한 번만 한 노드의 근거 (다시 한 노드는 회차별 기록에)
-        .when(tries.length === 1 && Boolean(tries[0].why), (el) => el.child(line(`근거: ${tries[0]?.why}`, t.muted)))))
-      .when(resume.choices > 0, (el) => el.child(v_flex().gap(8).child(label(n.status === "done" ? "그 대화를 다시 열려면" : resume.choices > 1 ? "이어서 하려면 (둘 중 하나)" : "이어서 하려면")).children(resume.rows)))
-      .child(v_flex().gap(4).child(label(tries.length > 1 ? "회차별 기록" : "읽은 skill"))
-        .when(n.attempts === 0, (el) => el.child(line("아직 시작하지 않았어요", t.dim)))
+        .when(tries.length === 1 && Boolean(tries[0].why), (el) => el.child(line(`Why: ${tries[0]?.why}`, t.muted)))))
+      .when(resume.choices > 0, (el) => el.child(v_flex().gap(8).child(label(n.status === "done" ? "To reopen that conversation" : resume.choices > 1 ? "To continue (pick one)" : "To continue")).children(resume.rows)))
+      .child(v_flex().gap(4).child(label(tries.length > 1 ? "Attempts" : "Skills read"))
+        .when(n.attempts === 0, (el) => el.child(line("Not started yet", t.dim)))
         .children(tries.length > 1
           ? tries.map((x) => v_flex().gap(3).pt(2)
             .child(h_flex().gap(6).items_center()
-              .child(div().flex_none().px(5).rounded(4).border(1).border_color(tint(t.accent, 0.6)).text_size(10).text_color(t.accent).child(`${x.n}회차`))
+              .child(div().flex_none().px(5).rounded(4).border(1).border_color(tint(t.accent, 0.6)).text_size(10).text_color(t.accent).child(`Attempt ${x.n}`))
               .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim)
                 .child([x.startedAt ? clock(x.startedAt) : null, x.spentMs > 0 ? dur(this.spent(x.spentMs, running && x === tries[tries.length - 1], now)) : null, x.who ? whoOf(x.who) : null].filter(Boolean).join(" · "))))
-            .when(Boolean(x.why), (el) => el.child(line(`근거: ${x.why}`, t.muted)))
+            .when(Boolean(x.why), (el) => el.child(line(`Why: ${x.why}`, t.muted)))
             .children(skillRows(x))
-            .when(Boolean(x.note), (el) => el.child(line(`${{ waiting: "기다린 것", blocked: "막힌 이유", done: "결과" }[x.status] ?? "메모"}: ${x.note}`))))
+            .when(Boolean(x.note), (el) => el.child(line(`${{ waiting: "Waited for", blocked: "Why blocked", done: "Result" }[x.status] ?? "Note"}: ${x.note}`))))
           : n.attempts > 0 ? skillRows(n) : []))
-      .when(Boolean(n.spawn?.task), (el) => el.child(v_flex().gap(3).child(label("맡긴 말")).child(line(n.spawn.task))))
-      .when(n.flags.length > 0, (el) => el.child(v_flex().gap(3).child(label("문제 표시"))
+      .when(Boolean(n.spawn?.task), (el) => el.child(v_flex().gap(3).child(label("Handoff message")).child(line(n.spawn.task))))
+      .when(n.flags.length > 0, (el) => el.child(v_flex().gap(3).child(label("Flags"))
         .children(n.flags.map((f) => line(`⚑ ${f.text} (${ago(f.at, now)})`, t.blocked)))));
   }
 }
