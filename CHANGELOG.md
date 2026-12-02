@@ -2,6 +2,15 @@
 
 버전마다 바뀐 내용을 적습니다. 0.7.1부터는 패키지별(`@muwi/core`, `@muwi/herdr`, `@muwi/herdr-app`, 여럿에 해당하면 공통)로 나누고, 그 안을 추가, 변경, 뺌, 수정으로 나눕니다.
 
+## 0.18.0 (2026-12-02)
+
+### @muwi/herdr-app
+
+#### 변경
+
+- **그래프 칸(Task graph)의 글이 모두 영어입니다.** 버튼, 묶음·상태 이름, 마우스를 올리면 나오는 설명, 안내, 알림, 빈 화면, 시간 표시(`2d ago`), 타임라인 줄 이름을 영어로 바꿨습니다. 작업은 Task, 노드는 Node, 상태는 Needs you · Blocked · In progress · Stalled · Done입니다. "working"은 세션에만 써서 Herdr Agents 칸의 Working과 겹치지 않습니다. 카드의 앞당겨 시작 칩은 `Early`입니다. 터미널의 muwi 명령 출력과 AI 지침은 한국어 그대로입니다.
+- **사이드바에 Herdr의 Agents 칸이 그대로 남고, muwi 작업 칸은 그 위에 놓입니다.** `muwi layout`이 Agents 칸 자리를 바꾸지 않고 그 위에 작업 목록을 끼웁니다 (Spaces 1 : muwi 2 : Agents 1). 이 칸은 머리에 `muwi`가 나오고 muwi 작업만 보여 줍니다. 세션은 Agents 칸이 보여 줍니다. 0.17.2까지 넣은 화면은 그래프 칸 위쪽의 "Update layout" 안내나 `muwi layout`으로 새 배치로 맞춥니다. 맞추기 전에는 목록이 지금처럼 세션도 보여 주고, 그래프 자리(Top · Bottom)만 바꾸면 사이드바는 그대로 둡니다.
+
 ## 0.17.2 (2026-12-02)
 
 ### @muwi/herdr-app
