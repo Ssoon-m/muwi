@@ -10,6 +10,7 @@ import { setTerminals, setViews } from '@muwi/core/plugins';
 import { readInstall, removeSetup, runSetup } from '@muwi/core/setup';
 import herdr from '@muwi/herdr/terminals';
 import herdrApp from '../src/view.ts';
+import { PLACE_VERSION } from '../src/screen.ts';
 
 /** @muwi/herdr-app의 muwi 명령: Herdr 터미널 연결과 Herdr 앱 보기를 붙인 muwi */
 const CLI = path.resolve(import.meta.dirname, '../bin/muwi.js');
@@ -72,6 +73,30 @@ test('muwi board: 그래프 칸이 터미널과 작업을 잇도록 세션과 �
   assert.match(muwi(['config', 'layout', 'off']).out, /layout\s+off/);
   assert.match(muwi(['config', 'layout', 'maybe']).err, /사용법: muwi config \[layout\] on\|off/);
   assert.equal(JSON.parse(muwi(['board']).out).suggest, false);
+});
+
+test('muwi board: muwi layout이 옛 판의 배치로 만든 레이아웃이면 그 이름을 알려 준다 (그래프 칸이 다시 맞추자고 안내한다)', () => {
+  const { dir, muwi } = bench();
+  const record = (shape?: number) => fs.writeFileSync(path.join(dir, 'layout.json'), JSON.stringify({ name: 'muwi', base: 'main', hash: 'x', list: true, graph: true, at: '', ...(shape ? { shape } : {}) }));
+  // 원래 레이아웃(main): 사이드바의 세로 묶음에 Spaces와 Agents
+  const layouts = path.join(dir, '.config', 'herdr-app', 'layouts');
+  fs.mkdirSync(layouts, { recursive: true });
+  const main = (lists: string) => fs.writeFileSync(path.join(layouts, 'main.json'), JSON.stringify({ id: 'root', type: 'row', children: [
+    { id: 'lists', type: lists, children: [{ id: 'spaces', type: 'block', content: { mod: 'spaces' } }, { id: 'agents', type: 'block', content: { mod: 'agents' } }] },
+    { id: 'main', type: 'block', content: { tab: 'active' } },
+  ] }));
+  main('column');
+  assert.equal(JSON.parse(muwi(['board']).out).oldPlace, undefined);
+  record(2);
+  assert.equal(JSON.parse(muwi(['board']).out).oldPlace, 'muwi');
+  record();
+  assert.equal(JSON.parse(muwi(['board']).out).oldPlace, 'muwi');
+  record(PLACE_VERSION);
+  assert.equal(JSON.parse(muwi(['board']).out).oldPlace, undefined);
+  // Agents 칸을 위에 끼울 수 없는 레이아웃(탭 묶음)이면 맞춰도 사이드바가 그대로라 알리지 않는다
+  record(2);
+  main('stack');
+  assert.equal(JSON.parse(muwi(['board']).out).oldPlace, undefined);
 });
 
 test('muwi setup: Herdr 앱이 있으면 그래프 칸을 넣고 연결과 보기의 경로를 적어 둔다. --remove로 뺀다', t => {
