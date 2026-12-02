@@ -51,13 +51,15 @@ const MAIN: LayoutNode = {
 const find = (node: LayoutNode, id: string): LayoutNode | null =>
   node.id === id ? node : (node.children ?? []).map(c => find(c, id)).find(Boolean) ?? null;
 
-test('레이아웃에 muwi 칸 넣기: Agents 자리에 작업 목록, 터미널 영역 아래에 그래프. 원래 나무는 그대로다', () => {
+test('레이아웃에 muwi 칸 넣기: Agents 칸 위에 작업 목록, 터미널 영역 아래에 그래프. 원래 나무는 그대로다', () => {
   const before = JSON.stringify(MAIN);
   const { tree, list, graph } = placeMuwi(MAIN);
   assert.equal(JSON.stringify(MAIN), before);
   assert.ok(list && graph);
-  // Agents 칸은 자리와 크기를 그대로 두고 내용만 바꾼다
-  assert.deepEqual(find(tree, 'agents'), { id: 'agents', type: 'block', size: { weight: 1 }, min: 90, content: { mod: 'muwi', props: { variant: 'list' } } });
+  // Agents 칸은 그대로 두고(세션은 Herdr가 보여 준다) 그 위에 작업만 그리는 목록을 끼운다
+  assert.deepEqual(find(tree, 'agents'), { id: 'agents', type: 'block', size: { weight: 1 }, min: 90, content: { mod: 'agents' } });
+  assert.deepEqual(find(tree, 'sidebar-lists')!.children!.map(c => c.id), ['spaces', 'muwi-list', 'agents']);
+  assert.deepEqual(find(tree, 'muwi-list'), { id: 'muwi-list', type: 'block', size: { weight: 2 }, min: 90, content: { mod: 'muwi', props: { variant: 'list', sessions: false } } });
   // 그래프는 터미널 영역(오른쪽 패널까지)을 담은 줄 아래, 상태 줄 위에.
   // 둘을 새 세로 묶음으로 감싸서 사이 경계를 끌 수 있게 한다 (작업 영역 묶음은 끌 수 없게 돼 있다)
   assert.deepEqual(find(tree, 'work')!.children!.map(c => c.id), ['tabs', 'muwi-split', 'status']);
@@ -81,6 +83,27 @@ test('레이아웃에 muwi 칸 넣기: 그래프를 터미널 영역의 위에 �
   assert.deepEqual(find(top, 'muwi-graph')!.size, { px: 300 });
   // 어디에 두든 작업 영역의 탭 줄·상태 줄 사이에 들어간다
   assert.deepEqual(find(top, 'work')!.children!.map(c => c.id), ['tabs', 'muwi-split', 'status']);
+});
+
+test('레이아웃에 muwi 칸 넣기: 이미 작업 목록이 있으면 더 넣지 않고, Agents 칸이 세로 묶음 밖이면 그 칸을 목록으로 바꾼다', () => {
+  // 이미 작업 목록이 있는 나무 (그래프 자리를 옮길 때 그래프만 빼고 다시 넣는다)
+  const placed = placeMuwi(MAIN).tree;
+  find(placed, 'work')!.children![1] = find(placed, 'work-body')!;
+  const again = placeMuwi(placed);
+  assert.equal(again.list, true);
+  assert.deepEqual(find(again.tree, 'sidebar-lists')!.children!.map(c => c.id), ['spaces', 'muwi-list', 'agents']);
+  assert.deepEqual(find(again.tree, 'muwi-graph')!.content, { mod: 'muwi', props: { variant: 'graph' } });
+  // 예전 배치(Agents 칸 자리를 바꿔 넣은 목록)도 목록이 있는 것으로 본다
+  const old = structuredClone(MAIN);
+  find(old, 'agents')!.content = { mod: 'muwi', props: { variant: 'list' } };
+  assert.deepEqual(find(placeMuwi(old).tree, 'sidebar-lists')!.children!.map(c => c.id), ['spaces', 'agents']);
+  // Agents 칸이 탭 묶음 안에 있으면 끼우지 않고 그 칸을 목록으로 바꾼다. Agents 칸이 없어지므로 목록이 세션도 보여 준다
+  const stacked = structuredClone(MAIN);
+  find(stacked, 'sidebar-lists')!.type = 'stack';
+  const s = placeMuwi(stacked);
+  assert.equal(s.list, true);
+  assert.deepEqual(find(s.tree, 'sidebar-lists')!.children!.map(c => c.id), ['spaces', 'agents']);
+  assert.deepEqual(find(s.tree, 'agents')!.content, { mod: 'muwi', props: { variant: 'list' } });
 });
 
 test('레이아웃에 muwi 칸 넣기: Agents 칸이 없으면 목록까지 있는 그래프를, 세로 묶음이 없으면 감싸서 넣는다', () => {
@@ -148,7 +171,7 @@ if (first === 'do' && cmd === 'layout.set') {
   fs.rmSync(clicks(st.layout), { force: true });
   st.sets = (st.sets || 0) + 1; save(); console.log('{"ok":true}'); process.exit(0);
 }
-if (first === 'do' && cmd === 'layout.resize') { st.resized = a; save(); console.log('{"ok":true}'); process.exit(0); }
+if (first === 'do' && cmd === 'layout.resize') { st.resized = a; (st.resizes = st.resizes || []).push(a); save(); console.log('{"ok":true}'); process.exit(0); }
 if (first === 'do' && cmd === 'layout.switch') {
   if (!fs.existsSync(path.join(layouts, a.name + '.json'))) { console.error('no layout'); process.exit(1); }
   st.switches = (st.switches || 0) + 1;
@@ -189,7 +212,7 @@ test('muwi layout: 지금 레이아웃을 복제해 muwi 칸을 넣고 바꾼다
   // 원래 레이아웃에서 고른 테마는 복제본에도 그대로 남는다 (복제 뒤 파일을 직접 고치고 layout.set은 쓰지 않는다)
   h.pickTheme('atom-one-dark');
   const applied = applyLayout(h.records, h.env);
-  assert.deepEqual(applied, { name: 'muwi', base: 'main', list: true, graph: true, graphAt: 'bottom' });
+  assert.deepEqual(applied, { name: 'muwi', base: 'main', list: true, graph: true, graphAt: 'bottom', above: true });
   assert.equal(h.state().layout, 'muwi');
   assert.equal(h.state().sets, undefined);
   assert.deepEqual(h.themeOf('muwi'), { light: 'paper', dark: 'atom-one-dark' });
@@ -260,6 +283,37 @@ test('muwi layout: muwi의 배치가 바뀌면 옛 판으로 만든 복제본을
   assert.equal(screenState(h.records, h.env).outdated, false);
 });
 
+test('muwi layout: 2판(Agents 칸 자리를 바꾼 목록)으로 만든 복제본은 원래 레이아웃에서 Agents 칸 위에 목록을 끼운 모양으로 다시 만든다', () => {
+  const h = fakeApp();
+  applyLayout(h.records, h.env);
+  // 2판이 쓴 모양: Agents 칸 자리에 목록 (세션도 보여 준다)
+  const file = path.join(h.records, 'layout.json');
+  const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const v2 = structuredClone(h.layout('muwi')!);
+  const lists = find(v2, 'sidebar-lists')!;
+  lists.children = [lists.children![0], { ...lists.children![2], content: { mod: 'muwi', props: { variant: 'list' } } }];
+  fs.writeFileSync(path.join(h.env.HERDR_APP_HOME!, 'layouts', 'muwi.json'), JSON.stringify(v2, null, 2));
+  fs.writeFileSync(file, JSON.stringify({ ...rec, shape: 2, hash: treeHash(v2) }));
+  assert.equal(screenState(h.records, h.env).outdatedBy, 'muwi');
+  // 맞추기 전에 그래프 자리만 바꾸면 그래프만 옮기고 사이드바(2판 목록)는 그대로 둔다. 기록도 2판 그대로라 안내가 남는다
+  const moved = applyLayout(h.records, h.env, { graphAt: 'top' });
+  assert.deepEqual([moved.moved, moved.graphAt], [true, 'top']);
+  assert.deepEqual(find(h.layout('muwi')!, 'sidebar-lists')!.children!.map(c => c.id), ['spaces', 'agents']);
+  assert.deepEqual(find(h.layout('muwi')!, 'agents')!.content, { mod: 'muwi', props: { variant: 'list' } });
+  assert.deepEqual(find(h.layout('muwi')!, 'muwi-split')!.children!.map(c => c.id), ['muwi-graph', 'work-body']);
+  assert.equal(readLayoutRecord(h.records)!.shape, 2);
+  assert.equal(screenState(h.records, h.env).outdatedBy, 'muwi');
+  // 맞추면 Agents 칸이 돌아오고 그 위에 작업 목록. 그래프 자리는 고른 대로
+  const r = applyLayout(h.records, h.env);
+  assert.deepEqual([r.refreshed, r.above, r.graphAt], [true, true, 'top']);
+  assert.deepEqual(find(h.layout('muwi')!, 'sidebar-lists')!.children!.map(c => c.id), ['spaces', 'muwi-list', 'agents']);
+  assert.deepEqual(find(h.layout('muwi')!, 'agents')!.content, { mod: 'agents' });
+  assert.deepEqual(find(h.layout('muwi')!, 'muwi-list')!.content, { mod: 'muwi', props: { variant: 'list', sessions: false } });
+  // 2판 목록이 쓰던 Agents 칸의 크기가 돌아온 Agents 칸에 붙지 않게 사이드바 칸 높이를 파일의 비율로 돌린다
+  assert.deepEqual(h.state().resizes, [{ id: 'spaces', weight: 1 }, { id: 'muwi-list', weight: 2 }, { id: 'agents', weight: 1 }]);
+  assert.equal(readLayoutRecord(h.records)!.shape, PLACE_VERSION);
+});
+
 test('muwi layout --graph: 그래프 자리를 바꾸면 다시 만들고, 고른 자리를 기억한다', () => {
   const h = fakeApp();
   assert.equal(applyLayout(h.records, h.env).graphAt, 'bottom');
@@ -276,7 +330,8 @@ test('muwi layout --graph: 그래프 자리를 바꾸면 다시 만들고, 고�
   // 아래↔위는 같은 방향이라 크기를 그대로 둔다
   assert.equal(h.state().resized, undefined);
   // 사이드바 목록은 그대로, 그래프는 그래프만 그리는 모양 그대로
-  assert.deepEqual(find(h.layout('muwi')!, 'agents')!.content, { mod: 'muwi', props: { variant: 'list' } });
+  assert.deepEqual(find(h.layout('muwi')!, 'sidebar-lists')!.children!.map(c => c.id), ['spaces', 'muwi-list', 'agents']);
+  assert.deepEqual(find(h.layout('muwi')!, 'agents')!.content, { mod: 'agents' });
   assert.deepEqual(find(h.layout('muwi')!, 'muwi-graph')!.content, { mod: 'muwi', props: { variant: 'graph' } });
   assert.equal(readLayoutRecord(h.records)!.graphAt, 'top');
   // 앱이 파일을 다시 쓰며 키 순서가 바뀌어도 손으로 고친 것으로 보지 않는다
@@ -352,7 +407,8 @@ test('0.10까지의 오른쪽 자리: Herdr가 업데이트돼 다시 만들 레
   assert.equal(screenState(h.records, h.env).outdated, true);
   assert.match(moveOffRight(h.records, h.env)!, /터미널 아래로 옮겼어요/);
   assert.equal(find(h.layout('muwi')!, 'muwi-split')!.type, 'column');
-  assert.deepEqual(h.state().resized, { id: 'muwi-graph', px: 300 });
+  // 옛 판이라 사이드바 칸 높이도 같이 맞춘다
+  assert.deepEqual(h.state().resizes.find((r: { id: string }) => r.id === 'muwi-graph'), { id: 'muwi-graph', px: 300 });
   assert.equal(readLayoutRecord(h.records)!.graphAt, 'bottom');
 });
 
@@ -449,7 +505,7 @@ test('muwi layout 명령: 상태 보기, 바꾸기, 되돌리기를 사람이 �
     const r = spawnSync(process.execPath, [CLI, ...args], { env: { ...h.env, MUWI_DIR: h.records } as NodeJS.ProcessEnv, encoding: 'utf8' });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
-  assert.match(muwi('layout', '--status').out, /지금 레이아웃\(main\)에는 muwi 칸이 없어요[\s\S]*Agents 자리에 작업 목록을, 터미널 아래에 그래프를/);
+  assert.match(muwi('layout', '--status').out, /지금 레이아웃\(main\)에는 muwi 칸이 없어요[\s\S]*Agents 칸 위에 작업 목록을, 터미널 아래에 그래프를/);
   const applied = muwi('layout');
   assert.equal(applied.code, 0, applied.err);
   assert.match(applied.out, /muwi 레이아웃으로 바꿨어요 \(main 레이아웃을 복제했어요\)/);

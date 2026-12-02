@@ -1,6 +1,7 @@
 // muwi 그래프 칸 (Herdr 앱 mod).
 // AI가 적은 작업 계획과 진행 기록을 `muwi board`로 읽어 그린다. 기록도 세션도 바꾸지 않는다.
-//   작업 목록: 급한 순서로 묶는다 (응답 대기가 위, 끝났는데 아직 안 본 작업은 "새 결과"). 계획 없이 일하는 세션도 같이 보여서 Herdr의 Agents 칸을 대신한다
+//   작업 목록: 급한 순서로 묶는다 (응답 대기가 위, 끝났는데 아직 안 본 작업은 "새 결과"). 사이드바에서는 Herdr의 Agents 칸 위에 놓여 작업만 보여 준다.
+//             Agents 칸이 없는 자리(그래프 칸 안의 목록, 예전 배치)에서는 계획 없이 일하는 세션도 같이 보여 준다
 //   그래프: 고른 작업의 계획 그대로. 카드와 선의 좌표는 `muwi board`가 ELK로 계산해서 준다. 기록이 바뀌면 전체를 다시 그린다.
 //   타임라인: 큰 그래프 아래에 펼치는 실제로 일어난 일 (일한 쪽마다 한 줄, 계획이 바뀐 때)
 //     관제탑: 끝나지 않은 작업·고정한 작업·보는 중을 탭과 상관없이 늘 큰 그래프 여럿과 맨 아래 지도 줄로 그린다 (자리 규칙은 lanes.js)
@@ -315,7 +316,7 @@ const SAMPLE = (() => {
 /**
  * 자리마다 다른 모양으로 쓴다 (레이아웃이나 pane의 props.variant)
  *   full (기본): 작업 목록 + 그래프 + 기록. muwi open으로 터미널 아래에 연 칸
- *   list:        작업 목록만 (사이드바의 Agents 자리. muwi layout이 넣는다)
+ *   list:        작업 목록만 (사이드바의 Agents 칸 위. muwi layout이 넣는다. props.sessions가 false면 세션은 그리지 않는다)
  *   graph:       그래프와 기록만 (터미널 아래. 목록은 사이드바에서 고른다)
  * 고른 작업은 shared 상태로 칸끼리 나눠 쓴다. props.work를 주면 그 작업에 고정한다.
  */
@@ -481,6 +482,15 @@ export default class Muwi extends View {
   variant() {
     const v = (blockProps() ?? {}).variant;
     return v === "list" || v === "graph" ? v : "full";
+  }
+
+  /**
+   * 사이드바 목록이 muwi 작업만 보여 주는가 (props.sessions가 false).
+   * muwi layout이 Herdr의 Agents 칸을 그대로 두고 그 위에 넣은 칸이다. 세션은 Agents 칸이 보여 주므로 여기서는 그리지 않는다.
+   * 예전 배치(Agents 칸 자리를 바꿔 넣은 칸)는 Agents 칸이 없어서 작업에 붙지 않은 세션도 이 목록이 보여 준다
+   */
+  worksOnly() {
+    return (blockProps() ?? {}).sessions === false;
   }
 
   /** 칸 전체 크기. 칸 안에 놓는 길이와 같은 단위다 (Herdr 배율을 뺐다) */
@@ -1552,7 +1562,8 @@ export default class Muwi extends View {
     const running = works.filter((w) => w.state === "doing").length;
     // 사이드바에서는 Herdr의 Agents 칸 머리와 같은 자리에 맞춘다
     return h_flex().px(sidebar ? 16 : 14).h(sidebar ? 41 : 36).when(sidebar, (el) => el.pt(14).pb(5)).flex_none().items_center().gap(6)
-      .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child("작업"))
+      // Agents 칸과 나란히 있으면 어느 쪽이 muwi인지 보이게 이름을 쓴다
+      .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child(sidebar && this.worksOnly() ? "muwi" : "작업"))
       .when(running > 0, (el) => el.child(h_flex().gap(3).items_center().text_size(10.5).text_color(t.working)
         .child(div().frames(SPIN, 90)).child(String(running))))
       .when(waiting > 0, (el) => el.child(
@@ -1710,7 +1721,7 @@ export default class Muwi extends View {
    * 작업 목록의 묶음. 급한 순서: 응답 대기 → 막힘 → 새 결과 → 작업 중 → 멈춤 → 열린 세션 → 끝.
    * 하는 노드가 없는 작업은 그 작업의 세션이 하는 일로 묶는다 (shownView).
    * 새 결과: 모두 끝났는데 사람이 아직 보지 않은 작업. 그 작업을 골라 그래프로 보면 "끝"으로 내려간다.
-   * 계획 없이 일하는 세션(작업에 붙지 않은 에이전트)도 넣는다. 그래서 Herdr의 Agents 칸이 없어도 모든 세션이 보인다.
+   * Agents 칸이 따로 없는 자리면(worksOnly가 아니면) 계획 없이 일하는 세션(작업에 붙지 않은 에이전트)도 넣는다. 그래서 Agents 칸이 없어도 모든 세션이 보인다.
    * 세션이 입력을 기다리면(권한 확인 같은 것) 그 작업이나 세션을 "응답 대기"로 올린다
    */
   groups(t, works, links) {
@@ -1720,11 +1731,13 @@ export default class Muwi extends View {
     const open = new Set(current.filter((w) => w.state !== "done").map((w) => w.work));
     const byWork = new Map();
     const free = [];
+    // Agents 칸이 따로 있으면(worksOnly) 작업에 붙지 않은 세션은 그리지 않는다. 작업을 하는 세션은 그 작업 줄의 표시(입력을 기다림)에 쓴다
+    const solo = !this.worksOnly();
     for (const a of checking() ? [] : agents()) {
       const work = links.get(a.address);
       // 끝나지 않은 작업을 하는 세션은 그 작업 줄에 들어간다. 나머지(작업을 끝냈거나 계획 없이 일하는 세션)는 "열린 세션"에
       if (work && open.has(work)) byWork.set(work, [...(byWork.get(work) ?? []), a]);
-      else free.push(a);
+      else if (solo) free.push(a);
     }
     const bucket = { need: [], blocked: [], fresh: [], doing: [], stalled: [], free: [], done: [] };
     for (const w of current) {
@@ -2052,7 +2065,7 @@ export default class Muwi extends View {
     if (checking() || this.bannerClosed) {
       // 견본과 닫은 뒤에는 화면 안내를 보지 않는다
     } else if (!has && variant === "full" && this.data.suggest) {
-      text = "사이드바의 Agents 자리에 작업 목록을 두고, 그래프를 터미널 아래에 고정할 수 있어요. 지금 레이아웃은 그대로 남아요.";
+      text = "사이드바의 Agents 칸 위에 작업 목록을 두고, 그래프를 터미널 아래에 고정할 수 있어요. 지금 레이아웃은 그대로 남아요.";
       act = { label: "바꾸기", run: (cx) => this.applyLayout(cx, true) };
       later = { label: "묻지 않기", run: (cx) => this.stopAsking(cx) };
     } else if (has && /^muwi(-\d+)?$/.test(String(shared("layout") ?? ""))) {
@@ -2060,13 +2073,20 @@ export default class Muwi extends View {
       const was = tree?.cloned_from?.version;
       const now = updates()?.app?.version;
       const later0 = { label: "나중에", run: (cx) => { this.bannerClosed = true; cx.notify(); } };
+      // 옛 판의 배치라 맞추면 사이드바도 바뀐다 (Agents 칸이 돌아온다)
+      const oldSide = this.data.oldPlace === shared("layout");
       if (SHIPPED.includes(tree?.cloned_from?.name) && was && now && was !== now) {
-        text = `Herdr가 업데이트됐어요 (${was} → ${now}). muwi 화면을 새 모양에 맞출 수 있어요.`;
+        text = `Herdr가 업데이트됐어요 (${was} → ${now}). muwi 화면을 새 모양에 맞출 수 있어요.${oldSide ? " 사이드바에는 Herdr의 Agents 칸이 돌아오고 muwi 칸은 그 위에서 작업만 보여 줘요." : ""}`;
         act = { label: "맞추기", run: (cx) => this.applyLayout(cx, false) };
         later = later0;
       } else if (anyNode(tree, (n) => n?.id === "muwi-graph") && !anyNode(tree, (n) => n?.id === "muwi-split")) {
         // 옛 배치: 그래프 칸 높이를 바꿀 수 없다
         text = "muwi 화면 배치가 나아졌어요. 다시 맞추면 터미널과 그래프 사이 경계를 끌어서 그래프 높이를 바꿀 수 있어요.";
+        act = { label: "맞추기", run: (cx) => this.applyLayout(cx, false) };
+        later = later0;
+      } else if (oldSide && anyNode(tree, (n) => n?.content?.mod === "muwi" && n?.content?.props?.variant === "list" && n?.content?.props?.sessions !== false)) {
+        // 옛 배치: 작업 목록이 Agents 칸 자리를 차지하고 세션까지 보여 준다
+        text = "muwi 화면 배치가 바뀌었어요. 다시 맞추면 Herdr의 Agents 칸이 돌아오고, muwi 칸은 그 위에서 작업만 보여 줘요.";
         act = { label: "맞추기", run: (cx) => this.applyLayout(cx, false) };
         later = later0;
       }

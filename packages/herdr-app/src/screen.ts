@@ -1,5 +1,5 @@
 // Herdr 앱 화면(레이아웃)에 muwi 칸을 넣고 빼는 곳 (muwi layout).
-//   사이드바의 Agents 칸 자리 → muwi 작업 목록 (variant list)
+//   사이드바의 Agents 칸 위 → muwi 작업 목록 (variant list. Agents 칸은 그대로 둔다)
 //   터미널 영역 아래 → muwi 그래프 (variant graph. 목록을 넣지 못했으면 목록까지 있는 full)
 // 사람이 쓰던 레이아웃은 고치지 않는다. 지금 레이아웃을 복제(layout.clone)하고 복제본만 바꾼다.
 // 되돌리면 원래 레이아웃으로 바꾸고 복제본을 지운다. 사람이 복제본을 손으로 고쳤으면 지우지 않는다.
@@ -13,14 +13,17 @@ import { readJson, writeJson } from '@muwi/core/store';
 
 export const LAYOUT_NAME = 'muwi';
 export const GRAPH_ID = 'muwi-graph';
+/** 사이드바의 작업 목록 칸 (Agents 칸 위에 끼운다) */
+export const LIST_ID = 'muwi-list';
 /** 터미널 영역과 그래프를 담는 세로 묶음. 이 묶음 안의 경계는 끌어서 높이를 바꿀 수 있다 */
 export const SPLIT_ID = 'muwi-split';
 /**
  * muwi 칸을 넣는 배치의 판. 배치를 바꾸면 올린다. 옛 판으로 만든 복제본은 muwi layout이 다시 만든다
  *   1: 그래프를 터미널 영역 아래에 끼워 넣음 (높이 고정)
  *   2: 터미널 영역과 그래프를 끌 수 있는 경계로 나눔
+ *   3: 사이드바의 Agents 칸을 그대로 두고 그 위에 작업 목록을 끼움 (전에는 Agents 칸 자리를 작업 목록으로 바꿨다)
  */
-export const PLACE_VERSION = 2;
+export const PLACE_VERSION = 3;
 const GRAPH_PX = 300;
 
 /**
@@ -135,19 +138,41 @@ export function hasMuwi(tree: LayoutNode): boolean {
 
 /**
  * 레이아웃 나무에 muwi 칸을 넣은 새 나무를 돌려준다. 넣을 자리를 찾지 못한 쪽은 false.
- *   list: Agents 칸(content.mod "agents")의 내용을 muwi 작업 목록으로 바꿨다. 칸의 자리·크기는 그대로다
+ *   list: Agents 칸(content.mod "agents") 위에 muwi 작업 목록 칸을 끼웠다. Agents 칸은 그대로 두므로 세션은 Herdr가 보여 주고,
+ *         목록은 muwi 작업만 그린다 (props.sessions false). Agents 칸이 세로 묶음 안에 있지 않으면(탭 묶음 등) 끼우지 않고
+ *         예전처럼 그 칸의 내용을 작업 목록으로 바꾼다 (그때 목록이 세션도 보여 준다). 이미 작업 목록이 있으면 더 넣지 않는다
+ *   above: 작업 목록이 Agents 칸 위에 있다 (세션은 Agents 칸이 보여 준다). 바꿔 넣었거나 예전 배치의 목록이면 false
  *   graph: 터미널 영역(content.tab "active")을 담은 칸 아래에 그래프 칸을 넣었다. 둘을 새 세로 묶음으로 감싸서
  *          그 사이 경계를 끌어 높이를 바꿀 수 있게 한다 (Herdr의 기본 레이아웃은 작업 영역의 경계를 끌 수 없게 해 둔다)
  */
-export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: LayoutNode; list: boolean; graph: boolean } {
+export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: LayoutNode; list: boolean; graph: boolean; above: boolean } {
   const root = structuredClone(tree);
   let list = false;
+  let above = false;
   walk(root, n => {
-    if (!list && n.type === 'block' && n.content?.mod === 'agents') {
-      n.content = { mod: 'muwi', props: { variant: 'list' } };
-      list = true;
-    }
+    if (n.content?.mod !== 'muwi' || n.content.props?.variant !== 'list') return;
+    list = true;
+    if (n.content.props.sessions === false) above = true;
   });
+  const agentsAt = list ? null : trailTo(root, n => n.type === 'block' && n.content?.mod === 'agents');
+  if (agentsAt) {
+    const agents = agentsAt[agentsAt.length - 1];
+    const parent = agentsAt.length > 1 ? agentsAt[agentsAt.length - 2] : null;
+    if (parent?.type === 'column') {
+      // 작업 목록이 가장 길어서 Spaces·Agents 칸보다 두 배 자리를 준다 (Herdr의 기본 사이드바는 둘 다 weight 1)
+      parent.children!.splice(parent.children!.indexOf(agents), 0, {
+        id: LIST_ID,
+        type: 'block',
+        size: { weight: 2 },
+        min: 90,
+        content: { mod: 'muwi', props: { variant: 'list', sessions: false } },
+      });
+      above = true;
+    } else {
+      agents.content = { mod: 'muwi', props: { variant: 'list' } };
+    }
+    list = true;
+  }
 
   const trail = trailTo(root, n => n.type === 'block' && n.content?.tab === 'active');
   let graph = false;
@@ -187,7 +212,7 @@ export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: 
     };
     graph = true;
   }
-  return { tree: root, list, graph };
+  return { tree: root, list, graph, above };
 }
 
 export type Screen = {
@@ -199,6 +224,8 @@ export type Screen = {
   muwi: boolean;
   /** muwi 칸을 넣을 자리가 있는가 */
   canList: boolean;
+  /** 작업 목록을 Agents 칸 위에 끼울 수 있는가 (아니면 Agents 칸 자리를 바꾼다) */
+  listAbove: boolean;
   canGraph: boolean;
   /** muwi layout으로 바꾼 기록 */
   record: LayoutRecord | null;
@@ -239,7 +266,7 @@ function shownLayout(env: NodeJS.ProcessEnv): string | null {
 export function screenState(dir: string, env: NodeJS.ProcessEnv = process.env): Screen {
   const record = readLayoutRecord(dir);
   const shown = shownLayout(env);
-  const base: Screen = { app: Boolean(shown), muwi: false, canList: false, canGraph: false, record, outdated: false, edited: false };
+  const base: Screen = { app: Boolean(shown), muwi: false, canList: false, listAbove: false, canGraph: false, record, outdated: false, edited: false };
   if (record) {
     const file = readTree(env, record.name);
     base.edited = Boolean(file && !untouched(record, file));
@@ -258,6 +285,7 @@ export function screenState(dir: string, env: NodeJS.ProcessEnv = process.env): 
     version,
     muwi: hasMuwi(file.tree),
     canList: placed.list,
+    listAbove: placed.above,
     canGraph: placed.graph,
     outdated: herdrMoved || muwiMoved,
     ...(herdrMoved ? { outdatedBy: 'herdr' as const } : muwiMoved ? { outdatedBy: 'muwi' as const } : {}),
@@ -331,7 +359,7 @@ function freeName(env: NodeJS.ProcessEnv, record: LayoutRecord | null): string {
   throw new ScreenError('muwi 레이아웃 이름을 정하지 못했어요. layouts 폴더의 muwi-* 파일을 정리해 주세요.');
 }
 
-export type Applied = { name: string; base: string; list: boolean; graph: boolean; graphAt: GraphAt; already?: boolean; refreshed?: boolean; moved?: boolean };
+export type Applied = { name: string; base: string; list: boolean; graph: boolean; graphAt: GraphAt; above?: boolean; already?: boolean; refreshed?: boolean; moved?: boolean };
 
 /**
  * 지금 레이아웃을 복제해 muwi 칸을 넣고 그 레이아웃으로 바꾼다.
@@ -346,8 +374,10 @@ export function applyLayout(dir: string, env: NodeJS.ProcessEnv = process.env, o
   // 자리를 말하지 않으면 전에 고른 자리를 쓴다 (0.10까지의 오른쪽이면 아래로 옮긴다)
   const where = o.graphAt ?? placeOf(state.record);
   const base = state.shown;
-  // 그래프 자리만 바꾸는 것이면 지금 레이아웃에서 그 칸만 옮긴다. 레이아웃을 바꾸지 않으니 화면이 번쩍이지 않는다
-  if (state.muwi && ours && where !== was && !state.outdated && !state.edited) return moveGraph(dir, env, state.record!, where);
+  // 그래프 자리만 바꾸는 것이면 지금 레이아웃에서 그 칸만 옮긴다. 레이아웃을 바꾸지 않으니 화면이 번쩍이지 않는다.
+  // 2판(Agents 칸 자리를 바꾼 목록)은 그래프 칸이 3판과 같으므로 그래프만 옮기고 사이드바는 그대로 둔다 (사이드바는 "맞추기"로 사람이 바꾼다)
+  const graphOnly = !state.outdated || (state.outdatedBy === 'muwi' && state.record?.shape === 2);
+  if (state.muwi && ours && where !== was && graphOnly && !state.edited) return moveGraph(dir, env, state.record!, where);
   if (state.muwi) {
     const moved = ours && where !== was;
     if (!state.outdated && !moved) {
@@ -403,7 +433,7 @@ export function applyLayout(dir: string, env: NodeJS.ProcessEnv = process.env, o
     at: new Date().toISOString(),
   };
   writeJson(recordFile(dir), record);
-  return { name, base, list: placed.list, graph: placed.graph, graphAt: where };
+  return { name, base, list: placed.list, graph: placed.graph, graphAt: where, above: placed.above };
 }
 
 /**
@@ -430,6 +460,7 @@ function rebuild(dir: string, env: NodeJS.ProcessEnv, state: Screen, where: Grap
     throw new ScreenError(`Herdr 앱이 새 모양을 받아들이지 않아 원래대로 돌렸어요: ${problem}`);
   }
   fitGraph(env, was, where);
+  if ((record.shape ?? 1) < 3 && placed.above) fitSidebar(env, tree);
   const next: LayoutRecord = {
     ...record,
     ...(version ? { version } : {}),
@@ -442,7 +473,31 @@ function rebuild(dir: string, env: NodeJS.ProcessEnv, state: Screen, where: Grap
     at: new Date().toISOString(),
   };
   writeJson(recordFile(dir), next);
-  return { name: record.name, base: record.base, list: placed.list, graph: placed.graph, graphAt: where, ...(where !== was ? { moved: true } : { refreshed: true }) };
+  return { name: record.name, base: record.base, list: placed.list, graph: placed.graph, graphAt: where, above: placed.above, ...(where !== was ? { moved: true } : { refreshed: true }) };
+}
+
+/**
+ * 2판에서 맞출 때 사이드바 칸 높이를 레이아웃 파일의 비율로 돌린다. 2판의 작업 목록은 Agents 칸의 id를 썼으므로
+ * 사람이 끌어 둔 그 칸의 크기가 돌아온 Agents 칸에 붙을 수 있다 (Spaces 1 : 작업 목록 2 : Agents 1)
+ */
+function fitSidebar(env: NodeJS.ProcessEnv, tree: LayoutNode) {
+  const trail = trailTo(tree, n => n.id === LIST_ID);
+  const column = trail && trail.length > 1 ? trail[trail.length - 2] : null;
+  for (const n of column?.children ?? []) {
+    const weight = (n.size as { weight?: number } | undefined)?.weight;
+    if (n.id && typeof weight === 'number') herdrApp(['do', 'layout.resize', JSON.stringify({ id: n.id, weight })], env);
+  }
+}
+
+/**
+ * muwi layout이 옛 판의 배치로 만든 레이아웃의 이름. 다시 맞추면 작업 목록을 Agents 칸 위에 끼울 수 있을 때만 준다
+ * (그래프 칸이 "맞추기" 안내를 띄운다. Agents 칸을 위에 끼울 수 없는 레이아웃이면 맞춰도 사이드바가 그대로라 안내하지 않는다)
+ */
+export function oldPlaceOf(dir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const record = readLayoutRecord(dir);
+  if (!record || (record.shape ?? 1) >= PLACE_VERSION) return null;
+  const base = readTree(env, record.base);
+  return base && placeMuwi(base.tree).above ? record.name : null;
 }
 
 /** 레이아웃 나무에서 muwi가 넣은 묶음(터미널 영역 + 그래프)을 풀어 터미널 영역만 그 자리에 돌려놓는다 */

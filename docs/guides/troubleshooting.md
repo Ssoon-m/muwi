@@ -24,7 +24,7 @@ hc exec '$HOME/.local/bin/muwi --version'   # Herdr가 띄우는 세션에서도
 
 ```sh
 muwi layout --status   # 지금 화면에 muwi 칸이 있는지, 넣을 자리가 있는지
-muwi layout            # 사이드바의 Agents 자리에 작업 목록, 터미널 아래에 그래프
+muwi layout            # 사이드바의 Agents 칸 위에 작업 목록, 터미널 아래에 그래프
 ```
 
 Herdr 앱에서 레이아웃을 다른 것으로 바꿨으면(`ctrl-shift-l`) muwi 칸이 없는 화면일 수 있습니다. `muwi layout`을 다시 실행하면 지금 레이아웃을 복제해서 muwi 칸을 넣습니다. 화면을 바꾸지 않고 보려면 `muwi open`을 쓰세요.

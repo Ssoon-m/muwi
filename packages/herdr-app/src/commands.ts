@@ -23,7 +23,7 @@ export function describeScreen(s: Screen): string {
   }
   if (s.muwi) return `Herdr 앱 화면: 지금 레이아웃(${s.shown})에 muwi 칸이 있어요.`;
   if (!s.canList && !s.canGraph) return `Herdr 앱 화면: 지금 레이아웃(${s.shown})에는 muwi 칸을 넣을 자리가 없어요. 그래프는 muwi open으로 터미널 아래에 열어요.`;
-  const what = [s.canList ? '사이드바의 Agents 자리에 작업 목록을' : null, s.canGraph ? '터미널 아래에 그래프를' : null].filter(Boolean).join(', ');
+  const what = [s.canList ? (s.listAbove ? '사이드바의 Agents 칸 위에 작업 목록을' : '사이드바의 Agents 칸 자리에 작업 목록을') : null, s.canGraph ? '터미널 아래에 그래프를' : null].filter(Boolean).join(', ');
   return [
     `Herdr 앱 화면: 지금 레이아웃(${s.shown})에는 muwi 칸이 없어요.`,
     `  muwi layout을 실행하면 이 레이아웃을 복제해서 ${what} 넣고 그 레이아웃으로 바꿔요. 지금 레이아웃은 그대로 남아요.`,
@@ -62,7 +62,7 @@ function cmdLayout(a: Args, dir: string) {
   if (r.already) return out(`이미 muwi 칸이 있는 레이아웃이에요: ${r.name} (그래프: ${spot})`);
   if (r.moved) return out(`그래프를 ${spot}에 뒀어요.`);
   out(`Herdr 앱 화면을 ${r.name} 레이아웃으로 ${r.refreshed ? '새 모양에 맞춰 다시 만들었어요' : '바꿨어요'} (${r.base} 레이아웃을 복제했어요).`);
-  if (r.list) out('  사이드바: Agents 자리에 작업 목록 (작업에 붙지 않은 열린 세션도 같이 보여요)');
+  if (r.list) out(r.above ? '  사이드바: Agents 칸 위에 muwi 작업 목록 (세션은 Herdr의 Agents 칸이 그대로 보여 줘요)' : '  사이드바: Agents 칸 자리에 작업 목록 (작업에 붙지 않은 열린 세션도 같이 보여요)');
   if (r.graph) out(`  ${spot}: ${r.list ? '그래프 (끝나지 않은 작업을 탭과 상관없이 모두 그리고, 지금 보는 터미널의 작업을 앞에 둬요)' : '작업 목록과 그래프'}`);
   out('그래프 자리는 muwi layout --graph bottom|top 으로 바꿔요. 그래프 칸 위쪽의 버튼으로도 바꿀 수 있어요.');
   out(`되돌리려면 muwi layout --remove (${r.base} 레이아웃으로 돌아가요)`);
