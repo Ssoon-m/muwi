@@ -1,7 +1,7 @@
 // 큰 그래프 아래 타임라인의 자리와 글 (app/muwi/timeline.js). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupMarks, inBox, keepHover, laneHeight, markAt, markText, markUnder, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../app/muwi/timeline.js';
+import { groupMarks, inBox, keepHover, laneHeight, laneNames, markAt, markText, markUnder, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../app/muwi/timeline.js';
 
 const at = (m: number) => `2026-01-01T00:${String(m).padStart(2, '0')}:00.000Z`;
 const seg = (node: string, attempt: number, lane: string, kind: string, start: number, end: number | null, extra = {}) =>
@@ -23,11 +23,19 @@ test('막대: 전체 시간에 대한 자리와 너비, 색, 글. 여러 번 한
   assert.deepEqual(main.bars.map((b: any) => [b.label, b.left, b.width, b.tone, b.small]), [
     ['IMPL① · 구현함', '0.000%', '25.000%', 'done', false],
     ['IMPL②', '50.000%', '50.000%', 'doing', false],
-    ['OLD · 빠짐', '37.500%', '0.000%', 'done', true],
+    ['OLD · removed', '37.500%', '0.000%', 'done', true],
   ]);
-  assert.deepEqual(sub.bars.map((b: any) => [b.label, b.tone, b.i]), [['응답 대기 · ASK', 'waiting', 2]]);
+  assert.deepEqual(sub.bars.map((b: any) => [b.label, b.tone, b.i]), [['Needs you · ASK', 'waiting', 2]]);
   assert.deepEqual(T.marks.map((g: any) => [g.left, g.text, g.items.map((m: any) => m.left)]), [['25.000%', '◆ +1', ['25.000%']]]);
   assert.equal(T.ticks.length, 4);
+  // 줄 이름은 core가 준 한국어 이름(터미널용) 대신 영어로 다시 짓는다
+  assert.deepEqual(T.lanes.map((l: any) => l.name), ['Session', 'Sub 1']);
+});
+
+test('줄 이름: 첫 세션은 Session, 그다음은 Session 2·3, 서브에이전트는 Sub 1·2 (sub와 나온 순서로 짓는다)', () => {
+  const lanes = [{ sub: false, name: '세션' }, { sub: false, name: '세션 2' }, { sub: true, name: '서브 1' }, { sub: false, name: '세션 3' }, { sub: true, name: '서브 2' }];
+  assert.deepEqual(laneNames(lanes), ['Session', 'Session 2', 'Sub 1', 'Session 3', 'Sub 2']);
+  assert.deepEqual(laneNames([]), []);
 });
 
 test('한 줄 안에서 시간이 겹치는 막대는 층을 나눠 쌓는다. 앞 막대가 끝난 첫 층에 놓고, 줄은 층 수만큼 높다', () => {
@@ -81,7 +89,7 @@ test('넘긴 구간: 같은 노드·회차를 끝난 때 다른 줄이 이어받
   }, Date.parse(at(9)), 600);
   const [main, sub] = T.lanes;
   const by = Object.fromEntries(main.bars.map((b: any) => [`${b.node}:${b.kind}`, b]));
-  assert.deepEqual([by['review:doing'].handed, by['review:doing'].label], ['서브 1', 'REVIEW · 서브 1에게 넘김']);
+  assert.deepEqual([by['review:doing'].handed, by['review:doing'].label], ['Sub 1', 'REVIEW · handed to Sub 1']);
   assert.equal(by['ask:doing'].handed, undefined);
   assert.equal(by['q:waiting'].handed, undefined);
   assert.equal(by['redo:doing'].handed, undefined);
