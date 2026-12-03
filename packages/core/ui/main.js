@@ -1,4 +1,5 @@
 // muwi 그래프 칸 (Herdr 앱 mod).
+// Orca에서도 이 파일을 그대로 돌린다: @muwi/orca-app이 gpui-kit·gpui-base·herdr 모듈을 Orca 플러그인 화면 위에 흉내 낸다 (packages/orca-app/app/muwi).
 // AI가 적은 작업 계획과 진행 기록을 `muwi board`로 읽어 그린다. 기록도 세션도 바꾸지 않는다.
 //   작업 목록: 급한 순서로 묶는다 (응답 대기가 위, 끝났는데 아직 안 본 작업은 "새 결과"). 사이드바에서는 Herdr의 Agents 칸 위에 놓여 작업만 보여 준다.
 //             Agents 칸이 없는 자리(그래프 칸 안의 목록, 예전 배치)에서는 계획 없이 일하는 세션도 같이 보여 준다
