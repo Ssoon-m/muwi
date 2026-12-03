@@ -92,6 +92,8 @@ export const terminals = (): Terminals => terminalsNow;
 export const hasTerminals = (): boolean => connectorsNow.length > 0;
 /** 붙은 터미널 연결들 (붙은 순서) */
 export const connectors = (): Terminals[] => connectorsNow.map(c => c.terminals);
+/** 그 주소를 자기 것이라고 하는 연결. 없으면 null */
+export const ownerOf = (terminal: string): Terminals | null => connectors().find(t => t.owns?.(terminal)) ?? null;
 /** 지금 붙은 보기들 */
 export const views = (): View[] => viewsNow.map(v => v.view);
 /** 붙은 보기와 터미널 연결이 든 npm 패키지 이름 (보기 먼저). 사람이 어느 패키지를 깔았는지 알 때 쓴다 */
@@ -170,6 +172,29 @@ function ownersOf(list: Terminals[], terminal: string): Terminals[] {
   return open.length ? open : list;
 }
 
+/** sharingLists 동안 연결마다 받은 목록 */
+let shared: Map<Terminals, TerminalState[] | null> | null = null;
+
+function listOf(t: Terminals, env: NodeJS.ProcessEnv): TerminalState[] | null {
+  if (shared?.has(t)) return shared.get(t)!;
+  const got = t.list?.(env) ?? null;
+  shared?.set(t, got);
+  return got;
+}
+
+/**
+ * fn 동안 연결마다 터미널 목록을 한 번만 묻고 같이 쓴다. muwi board는 그래프마다 세션 상태를 묻고 터미널 상태를 또 묻는다.
+ * 멀티플렉서를 부르는 값이 크다 (Orca CLI는 한 번에 0.15초쯤). 한 명령이 끝나면 버린다
+ */
+export async function sharingLists<T>(fn: () => Promise<T>): Promise<T> {
+  shared = new Map();
+  try {
+    return await fn();
+  } finally {
+    shared = null;
+  }
+}
+
 /**
  * 살아 있는 터미널들. 그 터미널을 맡은 연결에 묻지 못했으면 그 터미널은 모른다(knows가 false).
  * wanted: 알고 싶은 터미널들. 주면 그 터미널을 맡은 연결에만 묻는다 (멀티플렉서를 부르는 값이 크다. Herdr 터미널만 물을 때 Orca를 부르지 않는다).
@@ -182,7 +207,7 @@ export function liveTerminals(
   const list = connectors();
   if (!list.length) return null;
   const need = wanted === undefined ? new Set(list) : new Set([...wanted].flatMap(w => ownersOf(list, w)));
-  const asked = list.filter(t => need.has(t)).map(t => ({ t, got: t.list?.(env) ?? null }));
+  const asked = list.filter(t => need.has(t)).map(t => ({ t, got: listOf(t, env) }));
   if (!asked.length || asked.every(a => a.got === null)) return null;
   const all = new Map(asked.flatMap(a => a.got ?? []).map(s => [s.terminal, s]));
   return {

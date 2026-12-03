@@ -202,10 +202,10 @@
 | `MUWI_SESSION` | 그 도구의 세션 id (없으면 터미널) | 세션 이름을 직접 정합니다 |
 | `MUWI_TERMINALS` | `muwi setup`이 적어 둔 연결 | 터미널 연결 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 연결 앞에 붙습니다. `@muwi/herdr`·`@muwi/herdr-app`의 `muwi`는 Herdr 연결을, `@muwi/orca`·`@muwi/orca-app`의 `muwi-orca`는 Orca 연결을 앞에 붙입니다 |
 | `MUWI_VIEWS` | `muwi setup`이 적어 둔 보기 | 보기 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 보기 앞에 붙습니다. `@muwi/herdr-app`의 `muwi`는 Herdr 앱 보기를, `@muwi/orca-app`의 `muwi-orca`는 Orca 보기를 앞에 붙입니다 |
-| `MUWI_ORCA` | 찾은 `orca` 명령 | Orca 연결과 보기가 부를 `orca` 명령의 경로. 없으면 `$ORCA_CLI_BIN_DIR`, `PATH`, macOS의 `/Applications/Orca.app`에서 찾습니다 |
+| `MUWI_ORCA` | 찾은 `orca` 명령 | Orca 연결과 보기가 부를 `orca` 명령의 경로. 없으면 `$ORCA_CLI_COMMAND`, `$ORCA_CLI_BIN_DIR`, `PATH`의 `orca`(Linux는 `orca-ide`), macOS의 `/Applications/Orca.app` 순서로 찾습니다 |
 | `MUWI_WAIT_POLL_MS` | `2000` | `muwi wait`가 기록을 다시 읽는 간격 (ms) |
 | `MUWI_NO_UPDATE_CHECK` | 없음 | `1`이면 새 버전 알림(대화 자리, 그래프 칸, 터미널)을 끕니다. [업데이트하기](setup.md#업데이트하기) |
 
 ## 내부 명령
 
-`muwi board [--work <작업>…] [--down] [--fit WxH]`와 `muwi hook`은 보기와 훅이 쓰는 명령입니다. 직접 쓸 일이 없습니다. `muwi board`는 보기가 읽는 기록(작업 목록, 고른 작업의 노드와 그래프 좌표, 실제로 일어난 일(타임라인), 이어 하기에 쓸 사실, 최근 세션)을 JSON 한 벌로 냅니다. `--work`를 여러 번 주면 그 작업들의 그래프를 모두 `graphs`로 줍니다 (첫 작업이 고른 작업. 그래프 칸이 여러 작업을 나눠 그릴 때 씁니다). 터미널마다 지금 그 터미널을 쓰는 세션(`owners`)도 줍니다. 모양이 바뀌면 `version`이 올라갑니다. 기록은 바꾸지 않고, 휴지통에서 30일 지난 작업만 비웁니다.
+`muwi board [--work <작업>…] [--down] [--fit WxH] [--here <터미널>]`와 `muwi hook`은 보기와 훅이 쓰는 명령입니다. 직접 쓸 일이 없습니다. `muwi board`는 보기가 읽는 기록(작업 목록, 고른 작업의 노드와 그래프 좌표, 실제로 일어난 일(타임라인), 이어 하기에 쓸 사실, 최근 세션)을 JSON 한 벌로 냅니다. `--work`를 여러 번 주면 그 작업들의 그래프를 모두 `graphs`로 줍니다 (첫 작업이 고른 작업. 그래프 칸이 여러 작업을 나눠 그릴 때 씁니다). 터미널마다 지금 그 터미널을 쓰는 세션(`owners`)도 줍니다. 터미널 연결이 여럿이면(Herdr와 Orca를 함께 쓸 때) 그래프에 나오는 다른 앱의 터미널이 살아 있는지(`terminalStates`: alive, closed, unknown)도 줍니다. 보기는 `--here`에 자기 앱의 터미널 하나를 주고, 그 앱의 터미널은 빠집니다. 모양이 바뀌면 `version`이 올라갑니다. 기록은 바꾸지 않고, 휴지통에서 30일 지난 작업만 비웁니다.

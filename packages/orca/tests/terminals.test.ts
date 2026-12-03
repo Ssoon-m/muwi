@@ -80,7 +80,7 @@ test('목록: 붙어 있는 터미널에 에이전트 상태를 칸 키로 잇�
   });
   try {
     assert.deepEqual(orcaTerminals.list!(f.env), [{ terminal: 'term_a', agent: 'working' }, { terminal: 'term_b', agent: 'blocked' }, { terminal: 'term_c' }]);
-    assert.deepEqual(f.calls(), [['terminal', 'list', '--json'], ['agent', 'list', '--json']]);
+    assert.deepEqual(f.calls(), [['terminal', 'list', '--limit', '100000', '--json'], ['agent', 'list', '--json']]);
   } finally {
     f.done();
   }
@@ -204,6 +204,19 @@ test('Orca 터미널에 칠 명령: 어느 셸에서 쳐도 프로그램이 폴�
   }
 });
 
+test('Orca 터미널에 칠 명령: 프로그램을 찾지 못하면 까닭을 보이고 셸을 띄워 둔다 (터미널이 바로 닫히지 않는다)', { skip: process.platform === 'win32' ? 'Windows에는 sh가 없을 수 있다' : false }, () => {
+  const scripts = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-launch-'));
+  try {
+    const { command, file } = commandLine('/', ['no-such-ai-tool', '해줘'], { MUWI_WORK: 'w' }, { dir: scripts });
+    const r = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, SHELL: '/usr/bin/true' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /muwi: no-such-ai-tool 명령을 찾지 못했어요/);
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    fs.rmSync(scripts, { recursive: true, force: true });
+  }
+});
+
 test('Orca 터미널에 칠 명령: Windows의 Orca 터미널에는 sh가 없어 띄우지 못한다고 알린다', () => {
   assert.throws(() => commandLine('C:\\w', ['claude'], {}, { platform: 'win32' }), /Windows의 Orca 터미널에서는 아직/);
 });
@@ -221,6 +234,8 @@ test('목록: Orca가 목록을 잘라 주면 빠진 터미널이 닫혔는지 �
   const f = fakeOrca({ 'terminal list': ok({ terminals: [{ handle: 'term_a', connected: true }], truncated: true }), 'agent list': ok({ agents: [] }) });
   try {
     assert.equal(orcaTerminals.list!(f.env), null);
+    // Orca의 기본(200개)보다 넉넉히 묻는다
+    assert.deepEqual(f.calls()[0].slice(0, 4), ['terminal', 'list', '--limit', '100000']);
   } finally {
     f.done();
   }

@@ -20,7 +20,7 @@ export function orcaCommands(env: NodeJS.ProcessEnv, platform: NodeJS.Platform =
   const p = platform === 'win32' ? path.win32 : path.posix;
   const home = env.HOME || env.USERPROFILE;
   return [
-    // Orca 터미널 안이면 Orca가 자기 CLI를 알려 준다 (Windows는 ORCA_CLI_COMMAND만 준다)
+    // Orca 터미널 안이면 Orca가 자기 CLI를 알려 준다 (Windows 터미널은 알려 주지 않고 PATH 앞에 CLI 폴더를 붙인다: orca로 찾는다)
     env.ORCA_CLI_COMMAND ?? '',
     env.ORCA_CLI_BIN_DIR ? p.join(env.ORCA_CLI_BIN_DIR, 'orca') : '',
     platform === 'linux' ? 'orca-ide' : 'orca',
@@ -74,14 +74,17 @@ const shWord = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /**
  * 새 터미널에서 실행할 sh 스크립트: 실행되자마자 스스로 지우고, 그 폴더로 가서 환경 변수를 붙여 프로그램을 실행한다.
- * 폴더로 가지 못하면 셸을 띄워 둔다 (터미널이 바로 닫혀 사람이 까닭을 못 보는 일이 없게)
+ * 폴더로 가지 못하거나 프로그램을 찾지 못하면 까닭을 보이고 셸을 띄워 둔다 (터미널이 바로 닫혀 사람이 까닭을 못 보는 일이 없게).
+ * sh는 사람의 셸 함수와 별칭을 모른다: 프로그램은 PATH에 있어야 한다
  */
 export function launcher(cwd: string, argv: string[], vars: Record<string, string>): string {
   const pairs = Object.entries(vars).map(([k, v]) => shWord(`${k}=${v}`));
+  const missing = `muwi: ${argv[0]} 명령을 찾지 못했어요. PATH에 있는 명령이어야 해요 (셸 함수나 별칭은 실행하지 못해요)`;
   return [
     '#!/bin/sh',
     'rm -f -- "$0"',
     `cd ${shWord(cwd)} || exec "\${SHELL:-/bin/sh}"`,
+    `command -v ${shWord(argv[0])} >/dev/null 2>&1 || { printf '%s\\n' ${shWord(missing)} >&2; exec "\${SHELL:-/bin/sh}"; }`,
     `exec ${pairs.length ? `env ${pairs.join(' ')} ` : ''}${argv.map(shWord).join(' ')}`,
     '',
   ].join('\n');

@@ -417,6 +417,28 @@ export default { name: '다른 앱', package: '@muwi/other', place: () => null, 
   assert.deepEqual(JSON.parse(muwi(['board'], both).out).terminalStates, { t2: 'unknown', t7: 'unknown' });
 });
 
+test('muwi board --here: 보기가 준 터미널을 맡은 연결의 터미널은 빼고 다른 앱의 것만 준다. 한 번에 연결마다 목록을 한 번만 묻는다', () => {
+  const { dir, muwi } = bench();
+  const other = path.join(dir, 'other-terminals.mjs');
+  const asked = path.join(dir, 'other-asked');
+  fs.writeFileSync(other, `import fs from 'node:fs';
+export default { name: '다른 앱', package: '@muwi/other', place: () => null, owns: t => t.startsWith('term_'),
+  list: env => (fs.appendFileSync(${JSON.stringify(asked)}, 'x'), []) };
+`);
+  const both = { MUWI_TERMINALS: [FAKE, other].join(path.delimiter), ...live([{ terminal: 't2' }]) };
+  // 다른 앱의 터미널(term_1)에서 도는 세션이 계획을 냈다
+  const plan = JSON.stringify({ title: '다른 앱 작업', nodes: [{ id: 'a', title: 'A' }] });
+  assert.equal(muwi(['plan', '--work', 'orca-1', '--request', '해줘', plan], { MUWI_SESSION: 'orca-lead', TEST_PLACE: 'term_1' }).code, 0);
+  // 세션 상태(닫혔는가)와 터미널 상태가 같은 목록을 쓴다
+  const all = JSON.parse(muwi(['board', '--work', 'orca-1'], both).out);
+  assert.deepEqual(all.terminalStates, { term_1: 'closed' });
+  assert.equal(fs.readFileSync(asked, 'utf8'), 'x');
+  // 그 앱의 보기가 부르면 자기 터미널은 스스로 보므로 빠진다
+  assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--here', 'term_9'], both).out).terminalStates, {});
+  // 다른 앱(Herdr 쪽 보기)이 부르면 그대로 준다
+  assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--here', 't2'], both).out).terminalStates, { term_1: 'closed' });
+});
+
 test('muwi board: --work를 여러 번 주면 그 작업들의 그래프를 모두 준다 (첫 작업이 고른 작업, 없는 작업은 뺀다)', () => {
   const { muwi } = bench();
   const plan = JSON.stringify({ title: 'QA 수정', nodes: [{ id: 'repro', title: '재현' }, { id: 'fix', title: '수정', after: ['repro'] }] });

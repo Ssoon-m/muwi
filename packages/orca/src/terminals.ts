@@ -17,6 +17,9 @@ const DIRECTION: Partial<Record<Spot, string>> = { beside: 'horizontal', below: 
 
 const ADDRESS = /^term_[\w-]+$/;
 
+/** 터미널 목록을 이만큼까지 받는다 */
+const LIST_LIMIT = '100000';
+
 /** 새 탭을 열 작업 공간: 부른 터미널의 작업 공간, 그 폴더를 아는 작업 공간, 지금 보이는 작업 공간 순서로 해 본다 */
 function workspaces(cwd: string, env: NodeJS.ProcessEnv): string[] {
   return [env.ORCA_WORKTREE_ID ? `id:${env.ORCA_WORKTREE_ID}` : '', `path:${cwd}`, 'active'].filter(Boolean);
@@ -60,9 +63,10 @@ const orcaTerminals: Terminals = {
   },
   owns: terminal => ADDRESS.test(terminal),
   list(env) {
-    const listed = orca(['terminal', 'list'], env, 5000);
+    // Orca는 기본 200개까지 준다. 넉넉히 묻는다
+    const listed = orca(['terminal', 'list', '--limit', LIST_LIMIT], env, 5000);
     if (!listed.ok) return null;
-    // 목록이 잘렸으면(Orca는 기본 200개까지 준다) 빠진 터미널이 닫혔는지 모른다. 모른다고 한다
+    // 그래도 잘렸으면 빠진 터미널이 닫혔는지 모른다. 모른다고 한다
     if (listed.result?.truncated) return null;
     const terminals: Record<string, unknown>[] = Array.isArray(listed.result?.terminals) ? listed.result.terminals : [];
     // 에이전트 상태는 Orca의 훅이 알려 준 만큼만 있다. 묻지 못하면 상태 없이 터미널만 준다

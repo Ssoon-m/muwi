@@ -1021,7 +1021,7 @@ const FLAGS: Record<string, string[]> = {
   show: ['work', 'json'],
   title: [],
   status: ['json', 'all'],
-  board: ['work', 'fit', 'down'],
+  board: ['work', 'fit', 'down', 'here'],
   run: ['work', 'show', 'down', 'name', 'agent', 'cwd'],
   wait: ['work', 'timeout'],
   peek: ['work', 'all'],

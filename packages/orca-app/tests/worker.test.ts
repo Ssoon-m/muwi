@@ -101,6 +101,19 @@ test('새 탭에서 칠 명령: 어느 셸에서 쳐도 그 폴더에서 프로�
   assert.throws(() => commandLine(['claude'], null, { dir, win: true }), /needs sh/);
 });
 
+test('새 탭에서 칠 명령: 프로그램을 찾지 못하면 까닭을 보이고 셸을 띄워 둔다 (터미널이 바로 닫히지 않는다)', { skip: process.platform === 'win32' ? 'sh가 없을 수 있다' : false }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-open-'));
+  try {
+    const { command } = commandLine(['no-such-ai-tool', '--resume', 'x'], '/', { dir, win: false });
+    // 셸 대신 바로 끝나는 프로그램을 띄운다
+    const r = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, SHELL: '/usr/bin/true' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /couldn't find no-such-ai-tool/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Orca CLI는 워커를 띄운 Orca 앱에 든 것을 먼저 찾는다', () => {
   const list = orcaCandidates({}, '/Applications/Orca.app/Contents/MacOS/Orca', 'darwin');
   assert.equal(list[0], '/Applications/Orca.app/Contents/Resources/bin/orca');
@@ -119,4 +132,7 @@ test('새 탭을 열 곳: 그 폴더를 담은 작업 공간, 보이는 작업 �
   assert.deepEqual(openPlaces('/w/x', 'r::/b', terms), ['path:/w/x', 'id:r::/b', 'id:r::/a']);
   assert.deepEqual(openPlaces(null, null, terms), ['id:r::/a', 'id:r::/b']);
   assert.deepEqual(openPlaces(null, null, []), []);
+  // 원격(SSH) 작업 공간에는 열지 않는다: 새 터미널이 실행할 스크립트는 이 컴퓨터에 있다
+  const mixed = [{ worktreeId: 'r::/a', executionHostId: 'local' }, { worktreeId: 'ssh::/b', executionHostId: 'ssh:box' }];
+  assert.deepEqual(openPlaces('/w/x', 'ssh::/b', mixed), ['path:/w/x', 'id:r::/a']);
 });

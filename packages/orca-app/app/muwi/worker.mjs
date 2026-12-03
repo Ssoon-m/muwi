@@ -22,6 +22,8 @@ const FOCUS_MS = 2000;
 const AGENTS_MS = 10_000;
 /** 패널이 이만큼 알리지 않으면 닫혔거나 가려진 것으로 본다 */
 const PANEL_GONE_MS = 12_000;
+/** orca terminal list로 받을 터미널 수 (Orca는 기본 200개까지 준다) */
+const LIST_LIMIT = "100000";
 
 /**
  * Orca의 CLI. 이 워커를 띄운 Orca 앱에 든 것을 먼저 쓴다 (Orca는 워커에 ORCA_CLI_*를 넘기지 않는다. 워커는 Orca 앱의 실행 파일로 돈다).
@@ -83,7 +85,16 @@ const shWord = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 export function commandLine(argv, folder, { dir = os.tmpdir(), win = WIN } = {}) {
   if (win) throw Object.assign(new Error("Opening a session in a new Orca terminal needs sh, which Windows terminals don't have"), { code: "not_supported" });
   const file = path.join(dir, `muwi-open-${crypto.randomUUID()}.sh`);
-  const script = ["#!/bin/sh", 'rm -f -- "$0"', ...(folder ? [`cd ${shWord(folder)} || exec "\${SHELL:-/bin/sh}"`] : []), `exec ${argv.map(shWord).join(" ")}`, ""].join("\n");
+  const missing = `muwi: couldn't find ${argv[0]}. It must be a command on PATH (shell functions and aliases can't run here)`;
+  const script = [
+    "#!/bin/sh",
+    'rm -f -- "$0"',
+    ...(folder ? [`cd ${shWord(folder)} || exec "\${SHELL:-/bin/sh}"`] : []),
+    // 프로그램을 못 찾으면 까닭을 보이고 셸을 띄워 둔다 (터미널이 바로 닫히지 않게)
+    `command -v ${shWord(argv[0])} >/dev/null 2>&1 || { printf '%s\\n' ${shWord(missing)} >&2; exec "\${SHELL:-/bin/sh}"; }`,
+    `exec ${argv.map(shWord).join(" ")}`,
+    "",
+  ].join("\n");
   fs.writeFileSync(file, script, { mode: 0o600 });
   return { command: `exec sh ${shellQuote(file)}`, file };
 }
@@ -150,10 +161,12 @@ export function focusFrom(layouts, workspace, before = new Map()) {
 
 /**
  * 새 터미널을 열 작업 공간들 (앞에서부터 해 본다): 그 폴더를 담은 작업 공간, 지금 보이는 작업 공간, 터미널이 있는 작업 공간들.
- * orca의 --worktree active는 화면의 작업 공간이 아니라 부른 프로세스의 폴더를 담은 작업 공간이라 워커(폴더 /)에서는 쓸 수 없다
+ * orca의 --worktree active는 화면의 작업 공간이 아니라 부른 프로세스의 폴더를 담은 작업 공간이라 워커(폴더 /)에서는 쓸 수 없다.
+ * 원격(SSH) 작업 공간은 빼고 이 컴퓨터의 것만 쓴다: 새 터미널이 실행할 스크립트는 이 컴퓨터에 있다
  */
 export function openPlaces(folder, shown, terminals) {
-  const ids = [shown, ...(terminals ?? []).map((t) => t?.worktreeId)].filter((x) => typeof x === "string" && x);
+  const remote = new Set((terminals ?? []).filter((t) => t?.executionHostId && t.executionHostId !== "local").map((t) => t.worktreeId));
+  const ids = [shown, ...(terminals ?? []).map((t) => t?.worktreeId)].filter((x) => typeof x === "string" && x && !remote.has(x));
   return [...new Set([...(folder ? [`path:${folder}`] : []), ...ids.map((id) => `id:${id}`)])];
 }
 
@@ -280,7 +293,7 @@ export default async function activate(orca) {
     // 보이는 작업 공간을 다시 묻는다 (Orca 안의 호출이라 싸다). 그사이 생긴 터미널도 들어온다
     const context = await orca.host.call("workspace.readContext").catch(() => undefined);
     if (context !== undefined) workspace = workspaceOf(context);
-    const r = await orcaCli(["terminal", "list", "--include-visual-layouts"]);
+    const r = await orcaCli(["terminal", "list", "--include-visual-layouts", "--limit", LIST_LIMIT]);
     const got = focusFrom(r.visualLayouts, workspace, picks);
     picks = got.picks;
     return hostState(r.terminals ?? [], agentsByPane, got.focused);
@@ -360,7 +373,9 @@ export default async function activate(orca) {
     const program = muwiProgram(command, args);
     if (!program) throw Object.assign(new Error(`only ${MUWI} runs from the task graph`), { code: "not_permitted" });
     try {
-      const r = await run(program, args, { timeout: Number(input?.timeout) || 30_000, cwd: input?.cwd || undefined });
+      // Orca는 워커에 자기 CLI를 알려 주지 않는다. 워커가 찾아 둔 것을 muwi에 넘긴다 (muwi board가 Orca 터미널을 묻는다)
+      const env = bin ? { ...process.env, MUWI_ORCA: bin } : process.env;
+      const r = await run(program, args, { timeout: Number(input?.timeout) || 30_000, cwd: input?.cwd || undefined, env });
       return { code: 0, stdout: r.stdout, stderr: r.stderr };
     } catch (e) {
       if (typeof e?.status === "number") return { code: e.status, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
@@ -375,7 +390,7 @@ export default async function activate(orca) {
       // 칸 키(tab:leaf)로 왔으면 그 칸의 터미널을 찾는다
       let terminal = args.terminal ?? null;
       if (!terminal && args.pane) {
-        const r = await orcaCli(["terminal", "list"]);
+        const r = await orcaCli(["terminal", "list", "--limit", LIST_LIMIT]);
         terminal = (r.terminals ?? []).find((t) => `${t.tabId}:${t.leafId}` === args.pane)?.handle ?? null;
       }
       if (!terminal) return { focused: false };
@@ -388,7 +403,7 @@ export default async function activate(orca) {
       if (!argv.length) throw Object.assign(new Error("nothing to run"), { code: "invalid_params" });
       const folder = typeof args.folder === "string" && args.folder ? args.folder : null;
       const title = typeof args.name === "string" && args.name ? args.name : argv[0];
-      const now = await orcaCli(["terminal", "list", "--include-visual-layouts"]).catch(() => ({}));
+      const now = await orcaCli(["terminal", "list", "--include-visual-layouts", "--limit", LIST_LIMIT]).catch(() => ({}));
       const shown = focusFrom(now.visualLayouts, workspace, picks).focused?.space ?? null;
       let last = Object.assign(new Error("Orca has no open workspace to put the terminal in"), { code: "not_found" });
       const { command, file } = commandLine(argv, folder);
@@ -428,9 +443,9 @@ export default async function activate(orca) {
 }
 
 /** 프로그램을 실행하고 출력을 받는다. 0이 아닌 코드로 끝나면 status·stdout·stderr를 담아 던진다 */
-function run(command, args, { timeout, cwd } = {}) {
+function run(command, args, { timeout, cwd, env = process.env } = {}) {
   return new Promise((resolve, reject) => {
-    execFile(command, args, { timeout, cwd, maxBuffer: 8 * 1024 * 1024, env: process.env, windowsHide: true, encoding: "utf8" }, (err, stdout, stderr) => {
+    execFile(command, args, { timeout, cwd, maxBuffer: 8 * 1024 * 1024, env, windowsHide: true, encoding: "utf8" }, (err, stdout, stderr) => {
       if (err) {
         if (typeof err.code === "number") return reject(Object.assign(err, { status: err.code, stdout, stderr }));
         return reject(err);

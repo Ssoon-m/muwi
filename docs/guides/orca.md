@@ -47,7 +47,7 @@ Everything in [the graph screen](../reference/graph.md) works the same way. The 
 - **The panel lives in the right sidebar.** `muwi layout` and `muwi open` are Herdr-only commands, and there are no `Top · Bottom` placement buttons.
 - **Following your terminal is a guess.** Orca doesn't tell plugins which pane has keyboard focus. The panel uses the active pane of the tab you are looking at, checked every 2 seconds while the panel is visible. With several tab groups side by side, it follows the group whose active tab changed last. The panel stops checking while it is hidden.
 - **`muwi run --show pane` moves keyboard focus.** Orca moves keyboard focus to a new split, and muwi cannot move it back. New tabs (`--show tab`) and sessions opened without `--show` stay out of your way.
-- **New sessions need `sh`.** muwi writes what the new terminal should run into a short `sh` script and has your shell run it, so any login shell works (zsh, bash, fish). Windows terminals in Orca have no `sh`, so `muwi run` and **Continue** don't work there yet.
+- **New sessions need `sh`.** muwi writes what the new terminal should run into a short `sh` script and has your shell run it, so zsh, bash and fish all work as your login shell. The AI tool must be a command on `PATH`: `sh` doesn't know your shell's functions or aliases. If the tool isn't found, the new terminal says so and leaves you at a shell. Windows terminals in Orca have no `sh`, so `muwi run` and **Continue** don't work there yet.
 
 ## Herdr and Orca together
 

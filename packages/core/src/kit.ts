@@ -23,7 +23,7 @@ process.stdout.on('error', (e: NodeJS.ErrnoException) => {
 });
 
 /** 값을 받는 코어 명령의 옵션 (--work <이름> 같은 것). 나머지 옵션은 켜고 끄는 것으로 읽는다 */
-export const VALUED: ReadonlySet<string> = new Set(['work', 'request', 'title', 'why', 'by', 'file', 'after', 'before', 'result', 'run', 'show', 'from', 'event', 'tool', 'name', 'agent', 'cwd', 'fit', 'timeout']);
+export const VALUED: ReadonlySet<string> = new Set(['work', 'request', 'title', 'why', 'by', 'file', 'after', 'before', 'result', 'run', 'show', 'from', 'event', 'tool', 'name', 'agent', 'cwd', 'fit', 'timeout', 'here']);
 
 /**
  * 명령의 인자를 읽는다. valued: 값을 받는 옵션들 (보기가 더하는 명령은 자기 옵션을 더해서 준다).

@@ -621,6 +621,9 @@ export default class Muwi extends View {
         const s = this.canvasSize;
         const fit = s && this.variant() !== "list" ? { w: Math.round(s.width), h: Math.round(s.height) } : null;
         if (fit) args.push("--fit", `${fit.w}x${fit.h}`);
+        // 이 앱의 터미널 하나: 다른 앱도 함께 쓰면 muwi board가 다른 앱의 터미널 상태만 준다 (이 앱의 터미널은 칸이 바로 본다)
+        const mine = (terminals() ?? [])[0]?.address ?? panes().find((p) => p.terminal)?.terminal;
+        if (mine) args.push("--here", mine);
         const r = await runMuwi(args, { timeout: 20000 });
         if (r.code !== 0) throw new Error(r.stderr.trim() || `muwi exited with code ${r.code}`);
         const data = JSON.parse(r.stdout);
@@ -909,8 +912,8 @@ export default class Muwi extends View {
   }
 
   /**
-   * 다른 앱의 터미널이 살아 있는가. 터미널 연결이 여럿이면(Herdr와 Orca를 함께 쓸 때) muwi board가 그래프에 나오는 터미널의 상태를 준다.
-   * 코어가 닫혔다고 확인한 것만 닫힌 것으로 본다 (그 앱이 꺼져 있어 모르면 살아 있는 것으로 둔다)
+   * 다른 앱의 터미널이 살아 있는가. 터미널 연결이 여럿이면(Herdr와 Orca를 함께 쓸 때) muwi board가 그래프에 나오는 다른 앱의 터미널 상태를 준다
+   * (이 앱의 터미널은 주지 않는다: --here). 코어가 닫혔다고 확인한 것만 닫힌 것으로 본다 (그 앱이 꺼져 있어 모르면 살아 있는 것으로 둔다)
    */
   elsewhere(terminal) {
     const state = this.data?.terminalStates?.[terminal];
