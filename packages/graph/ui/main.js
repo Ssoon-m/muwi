@@ -622,11 +622,13 @@ export default class Muwi extends View {
         const fit = s && this.variant() !== "list" ? { w: Math.round(s.width), h: Math.round(s.height) } : null;
         if (fit) args.push("--fit", `${fit.w}x${fit.h}`);
         // 이 앱의 터미널 하나: 다른 앱도 함께 쓰면 muwi board가 다른 앱의 터미널 상태만 준다 (이 앱의 터미널은 칸이 바로 본다)
-        const mine = this.oldBoard ? null : ((terminals() ?? [])[0]?.address ?? panes().find((p) => p.terminal)?.terminal);
+        // 옛 판이라 --here를 거절했으면 10분 동안은 붙이지 않는다 (그사이 muwi를 올렸으면 다시 붙는다)
+        const old = this.oldBoard && Date.now() - this.oldBoard < 600_000;
+        const mine = old ? null : ((terminals() ?? [])[0]?.address ?? panes().find((p) => p.terminal)?.terminal);
         let r = await runMuwi(mine ? [...args, "--here", mine] : args, { timeout: 20000 });
-        // 옛 판의 muwi는 --here를 모른다 (두 패키지의 판이 어긋났을 때). 빼고 다시 읽고, 다음부터는 붙이지 않는다
+        // 옛 판의 muwi는 --here를 모른다 (두 패키지의 판이 어긋났을 때). 빼고 다시 읽는다
         if (mine && r.code === 2 && r.stderr.includes("--here")) {
-          this.oldBoard = true;
+          this.oldBoard = Date.now();
           r = await runMuwi(args, { timeout: 20000 });
         }
         if (r.code !== 0) throw new Error(r.stderr.trim() || `muwi exited with code ${r.code}`);

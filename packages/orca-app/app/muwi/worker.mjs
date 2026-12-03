@@ -160,19 +160,32 @@ export function focusFrom(layouts, workspace, before = new Map()) {
 }
 
 /**
- * 새 터미널을 열 작업 공간들 (앞에서부터 해 본다): 그 폴더를 담은 작업 공간, 지금 보이는 작업 공간, 터미널이 있는 작업 공간들.
+ * 새 터미널을 열 작업 공간들 (앞에서부터 해 본다):
+ *   1. 경로가 그 폴더와 같은 이 컴퓨터의 작업 공간 (터미널 목록으로 안다), 그다음 path:<폴더> (Orca는 경로가 같은 작업 공간만 찾는다)
+ *   2. 그 폴더를 담은 작업 공간 (안쪽부터: 저장소 안에 worktree가 있으면 worktree가 먼저)
+ *   3. 지금 보이는 작업 공간, 터미널이 있는 작업 공간들
  * orca의 --worktree active는 화면의 작업 공간이 아니라 부른 프로세스의 폴더를 담은 작업 공간이라 워커(폴더 /)에서는 쓸 수 없다.
- * 원격(SSH) 작업 공간은 빼고 이 컴퓨터의 것만 쓴다: 새 터미널이 실행할 스크립트는 이 컴퓨터에 있다
+ * 원격(SSH) 작업 공간은 빼고 이 컴퓨터의 것만 쓴다: 새 터미널이 실행할 스크립트는 이 컴퓨터에 있다.
+ * 경로가 같은 원격 작업 공간이 보이면 path:로는 찾지 않는다 (그쪽이 잡힐 수 있다)
  */
 export function openPlaces(folder, shown, terminals) {
-  const isRemote = (t) => Boolean(t?.executionHostId) && t.executionHostId !== "local";
-  const remote = new Set((terminals ?? []).filter(isRemote).map((t) => t.worktreeId));
-  // 그 폴더를 담은 작업 공간: 이 컴퓨터의 것이 보이면 그것을 id로 먼저. 같은 경로가 원격 작업 공간에도 있으면 path:로는 찾지 않는다
-  const holds = (t) => typeof t?.worktreePath === "string" && t.worktreePath && folder && (folder === t.worktreePath || folder.startsWith(t.worktreePath.replace(/\/?$/, "/")));
-  const home = (terminals ?? []).filter((t) => holds(t) && !isRemote(t)).map((t) => t.worktreeId);
-  const byPath = folder && !(terminals ?? []).some((t) => holds(t) && isRemote(t)) ? [`path:${folder}`] : [];
-  const ids = [...home, shown, ...(terminals ?? []).map((t) => t?.worktreeId)].filter((x) => typeof x === "string" && x && !remote.has(x));
-  return [...new Set([...home.filter((id) => typeof id === "string" && id).map((id) => `id:${id}`), ...byPath, ...ids.map((id) => `id:${id}`)])];
+  const list = (terminals ?? []).filter((t) => typeof t?.worktreeId === "string" && t.worktreeId);
+  const isRemote = (t) => Boolean(t.executionHostId) && t.executionHostId !== "local";
+  const remote = new Set(list.filter(isRemote).map((t) => t.worktreeId));
+  const local = list.filter((t) => !isRemote(t));
+  const trim = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+  const at = folder ? trim(folder) : null;
+  const rootOf = (t) => (typeof t.worktreePath === "string" && t.worktreePath ? trim(t.worktreePath) : null);
+  const same = at ? local.filter((t) => rootOf(t) === at).map((t) => t.worktreeId) : [];
+  const byPath = at && !list.some((t) => isRemote(t) && rootOf(t) === at) ? [`path:${folder}`] : [];
+  const holding = at
+    ? local
+        .filter((t) => rootOf(t) && rootOf(t) !== at && at.startsWith(rootOf(t) === "/" ? "/" : `${rootOf(t)}/`))
+        .sort((a, b) => rootOf(b).length - rootOf(a).length)
+        .map((t) => t.worktreeId)
+    : [];
+  const rest = [shown, ...local.map((t) => t.worktreeId)].filter((x) => typeof x === "string" && x && !remote.has(x));
+  return [...new Set([...same.map((id) => `id:${id}`), ...byPath, ...[...holding, ...rest].map((id) => `id:${id}`)])];
 }
 
 /** Orca의 에이전트 상태 → Herdr의 상태 (waiting도 사람을 기다린다) */

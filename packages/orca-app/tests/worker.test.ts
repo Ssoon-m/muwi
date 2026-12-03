@@ -135,10 +135,20 @@ test('새 탭을 열 곳: 그 폴더를 담은 작업 공간, 보이는 작업 �
   // 원격(SSH) 작업 공간에는 열지 않는다: 새 터미널이 실행할 스크립트는 이 컴퓨터에 있다
   const mixed = [{ worktreeId: 'r::/a', executionHostId: 'local' }, { worktreeId: 'ssh::/b', executionHostId: 'ssh:box' }];
   assert.deepEqual(openPlaces('/w/x', 'ssh::/b', mixed), ['path:/w/x', 'id:r::/a']);
-  // 그 폴더를 담은 이 컴퓨터의 작업 공간이 보이면 id로 먼저 연다. 같은 경로가 원격에도 있으면 path:로는 찾지 않는다
-  const same = [{ worktreeId: 'ssh::/w', worktreePath: '/w', executionHostId: 'ssh:box' }, { worktreeId: 'r::/w', worktreePath: '/w', executionHostId: 'local' }];
-  assert.deepEqual(openPlaces('/w/x', null, same), ['id:r::/w']);
-  assert.deepEqual(openPlaces('/w/x', null, [same[0]]), []);
+  // 경로가 같은 이 컴퓨터의 작업 공간이 보이면 id로 먼저 연다. 경로가 같은 원격 작업 공간이 있으면 path:로는 찾지 않는다
+  const twins = [{ worktreeId: 'ssh::/w', worktreePath: '/w', executionHostId: 'ssh:box' }, { worktreeId: 'r::/w', worktreePath: '/w/', executionHostId: 'local' }];
+  assert.deepEqual(openPlaces('/w', null, twins), ['id:r::/w']);
+  assert.deepEqual(openPlaces('/w', null, [twins[0]]), []);
+  // 원격 작업 공간이 폴더를 담기만 하면 path:는 그대로 해 본다 (Orca의 path:는 경로가 같은 것만 찾는다)
+  assert.deepEqual(openPlaces('/w/app', null, [twins[0]]), ['path:/w/app']);
+  // 저장소 안에 worktree가 있다: worktree의 폴더면 worktree가 먼저, 바깥 저장소는 그 뒤 (안쪽부터)
+  const nested = [{ worktreeId: 'proj', worktreePath: '/proj', executionHostId: 'local' }, { worktreeId: 'feat', worktreePath: '/proj/.worktrees/feat', executionHostId: 'local' }];
+  assert.deepEqual(openPlaces('/proj/.worktrees/feat', null, nested), ['id:feat', 'path:/proj/.worktrees/feat', 'id:proj']);
+  assert.deepEqual(openPlaces('/proj/.worktrees/feat/src', null, nested), ['path:/proj/.worktrees/feat/src', 'id:feat', 'id:proj']);
+  // 바깥 저장소만 터미널이 있으면 path:로 worktree를 먼저 찾고, 없으면 바깥에 연다
+  assert.deepEqual(openPlaces('/proj/.worktrees/feat', null, [nested[0]]), ['path:/proj/.worktrees/feat', 'id:proj']);
+  // 이름의 앞부분만 겹치는 것(/w와 /wx)은 담은 것이 아니다
+  assert.deepEqual(openPlaces('/wx', null, [{ worktreeId: 'w', worktreePath: '/w' }]), ['path:/wx', 'id:w']);
   // executionHostId를 주지 않는 Orca는 이 컴퓨터로 본다
-  assert.deepEqual(openPlaces('/w/x', null, [{ worktreeId: 'r::/w', worktreePath: '/w' }]), ['id:r::/w', 'path:/w/x']);
+  assert.deepEqual(openPlaces('/w/x', null, [{ worktreeId: 'r::/w', worktreePath: '/w' }]), ['path:/w/x', 'id:r::/w']);
 });
