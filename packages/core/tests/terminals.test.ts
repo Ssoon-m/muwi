@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { handleHook } from '../src/hook.ts';
 import { sessionStates } from '../src/live.ts';
 import { markBg, markNode } from '../src/node.ts';
@@ -439,7 +440,7 @@ export default { name: '다른 앱', package: '@muwi/other', place: () => null, 
   assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--here', 't2'], both).out).terminalStates, { term_1: 'closed' });
   // Herdr 쪽 연결도 자기 주소를 가리면, Herdr 칸이 부를 때 Herdr 터미널(t2)은 빠지고 Orca 터미널만 남는다
   const herdrLike = path.join(dir, 'herdr-like.ts');
-  fs.writeFileSync(herdrLike, `import fake from ${JSON.stringify(FAKE)};\nexport default { ...fake, name: 'Herdr 흉내', owns: (t: string) => /^t\\d+$/.test(t) };\n`);
+  fs.writeFileSync(herdrLike, `import fake from ${JSON.stringify(pathToFileURL(FAKE).href)};\nexport default { ...fake, name: 'Herdr 흉내', owns: (t: string) => /^t\\d+$/.test(t) };\n`);
   const owned = { ...both, MUWI_TERMINALS: [herdrLike, other].join(path.delimiter) };
   assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--work', 'shop-1'], owned).out).terminalStates, { term_1: 'closed', t2: 'alive' });
   assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--work', 'shop-1', '--here', 't5'], owned).out).terminalStates, { term_1: 'closed' });
