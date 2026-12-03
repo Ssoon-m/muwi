@@ -80,13 +80,18 @@ function groups(node, out = []) {
 
 /**
  * 키보드가 있을 터미널을 짐작한다. Orca는 작업 공간마다, 탭 묶음마다 고른 탭이 있고, 탭마다 고른 칸이 있다.
- *   작업 공간: 지금 보이는 작업 공간 (workspace.changed가 알려 준 것), 모르면 레이아웃이 하나일 때 그것
+ *   작업 공간: 지금 보이는 작업 공간 (Orca가 알려 준 것: 그 작업 공간의 터미널들과 id). 모르면 레이아웃이 하나일 때 그것.
+ *     id는 identity:·folder: 모양일 수 있어 레이아웃의 worktreeId와 다를 수 있다. 그래서 터미널로 먼저 찾는다
  *   탭 묶음: 하나면 그것, 여럿이면 고른 칸이 가장 최근에 바뀐 묶음 (before: 지난번에 본 묶음마다의 고른 칸)
  * 고른 칸이 터미널이 아니면(편집기, 브라우저) null
  */
 export function focusFrom(layouts, workspace, before = new Map()) {
   const list = Array.isArray(layouts) ? layouts : [];
-  const shown = list.find((l) => workspace && (l.worktreeId === workspace || String(l.worktreeId).startsWith(`${workspace}::`))) ?? (list.length === 1 ? list[0] : null);
+  const ws = typeof workspace === "string" ? { id: workspace, terminals: [] } : workspace ?? null;
+  const handles = new Set(ws?.terminals ?? []);
+  const byTerminals = handles.size ? list.find((l) => leaves(l.root).some((p) => handles.has(p.handle))) : null;
+  const byId = ws?.id ? list.find((l) => l.worktreeId === ws.id || String(l.worktreeId).startsWith(`${ws.id}::`)) : null;
+  const shown = byTerminals ?? byId ?? (list.length === 1 ? list[0] : null);
   const picks = new Map();
   for (const l of list) {
     for (const g of groups(l.root)) {
@@ -109,6 +114,15 @@ export function focusFrom(layouts, workspace, before = new Map()) {
   };
 }
 
+/**
+ * 새 터미널을 열 작업 공간들 (앞에서부터 해 본다): 그 폴더를 담은 작업 공간, 지금 보이는 작업 공간, 터미널이 있는 작업 공간들.
+ * orca의 --worktree active는 화면의 작업 공간이 아니라 부른 프로세스의 폴더를 담은 작업 공간이라 워커(폴더 /)에서는 쓸 수 없다
+ */
+export function openPlaces(folder, shown, terminals) {
+  const ids = [shown, ...(terminals ?? []).map((t) => t?.worktreeId)].filter((x) => typeof x === "string" && x);
+  return [...new Set([...(folder ? [`path:${folder}`] : []), ...ids.map((id) => `id:${id}`)])];
+}
+
 /** Orca의 에이전트 상태 → Herdr의 상태 (waiting도 사람을 기다린다) */
 const STATUS = { working: "working", blocked: "blocked", waiting: "blocked", done: "done" };
 
@@ -120,9 +134,12 @@ export function hostState(terminals, agentsByPane, focused) {
   const live = terminals.filter((t) => typeof t.handle === "string" && t.connected !== false);
   const paneOf = (t) => `${t.tabId}:${t.leafId}`;
   const program = (name) => ({ key: name ?? "agent", name: name ?? "Agent", icon: null, tint: false, tile: null, color: null, shell: false, agent: true });
+  /** 에이전트가 돌지 않는 칸: 셸 */
+  const SHELL = { key: "shell", name: "Shell", icon: null, tint: false, tile: null, color: null, shell: true, agent: false };
+  const agentOf = (t) => agentsByPane.get(paneOf(t)) ?? agentsByPane.get(t.handle);
   const agents = [];
   live.forEach((t, seq) => {
-    const a = agentsByPane.get(paneOf(t)) ?? agentsByPane.get(t.handle);
+    const a = agentOf(t);
     if (!a || !STATUS[a.state]) return;
     agents.push({
       address: t.handle,
@@ -150,9 +167,9 @@ export function hostState(terminals, agentsByPane, focused) {
     name: null,
     cwd: t.worktreePath ?? null,
     branch: t.branch || null,
-    status: STATUS[(agentsByPane.get(paneOf(t)) ?? agentsByPane.get(t.handle))?.state] ?? null,
+    status: STATUS[agentOf(t)?.state] ?? null,
     app: null,
-    program: program(null),
+    program: agentOf(t) ? program(agentOf(t).agent) : SHELL,
     focused: focused?.terminal === t.handle,
     zoomed: false,
     movable: false,
@@ -192,7 +209,9 @@ export default async function activate(orca) {
 
   let panelAt = 0;
   let panelVisible = false;
+  /** 지금 보이는 작업 공간: { id, terminals: 그 작업 공간의 터미널 handle들 }. 모르면 null */
   let workspace = null;
+  const workspaceOf = (context) => (context ? { id: context.workspaceId ?? null, terminals: (context.terminals ?? []).map((t) => t.id) } : null);
   let picks = new Map();
   /** 칸 키나 터미널 → 에이전트 상태 */
   const agentsByPane = new Map();
@@ -222,15 +241,23 @@ export default async function activate(orca) {
     }
   };
 
+  /** 터미널들과 키보드가 있을 터미널을 Herdr 모양으로 */
+  const look = async () => {
+    // 보이는 작업 공간을 다시 묻는다 (Orca 안의 호출이라 싸다). 그사이 생긴 터미널도 들어온다
+    const context = await orca.host.call("workspace.readContext").catch(() => undefined);
+    if (context !== undefined) workspace = workspaceOf(context);
+    const r = await orcaCli(["terminal", "list", "--include-visual-layouts"]);
+    const got = focusFrom(r.visualLayouts, workspace, picks);
+    picks = got.picks;
+    return hostState(r.terminals ?? [], agentsByPane, got.focused);
+  };
+
   const poll = async () => {
     if (polling) return;
     if (!panelVisible || Date.now() - panelAt > PANEL_GONE_MS) return;
     polling = true;
     try {
-      const r = await orcaCli(["terminal", "list", "--include-visual-layouts"]);
-      const got = focusFrom(r.visualLayouts, workspace, picks);
-      picks = got.picks;
-      post(hostState(r.terminals ?? [], agentsByPane, got.focused));
+      post(await look());
     } catch (e) {
       orca.log(`terminal list: ${e?.message ?? e}`);
     } finally {
@@ -249,7 +276,7 @@ export default async function activate(orca) {
     poll();
   });
   orca.events.on("workspace.changed", (e) => {
-    workspace = e?.context?.workspaceId ?? null;
+    workspace = workspaceOf(e?.context);
     poll();
   });
 
@@ -277,10 +304,7 @@ export default async function activate(orca) {
     await refreshAgents();
     let state = { agents: [], panes: [], terminals: [], focused: null };
     try {
-      const r = await orcaCli(["terminal", "list", "--include-visual-layouts"]);
-      const got = focusFrom(r.visualLayouts, workspace, picks);
-      picks = got.picks;
-      state = hostState(r.terminals ?? [], agentsByPane, got.focused);
+      state = await look();
     } catch (e) {
       orca.log(`terminal list: ${e?.message ?? e}`);
     }
@@ -329,15 +353,18 @@ export default async function activate(orca) {
       if (!argv.length) throw Object.assign(new Error("nothing to run"), { code: "invalid_params" });
       const folder = typeof args.folder === "string" && args.folder ? args.folder : null;
       const title = typeof args.name === "string" && args.name ? args.name : argv[0];
-      let last = null;
-      for (const where of [folder ? `path:${folder}` : null, "active"].filter(Boolean)) {
+      const now = await orcaCli(["terminal", "list", "--include-visual-layouts"]).catch(() => ({}));
+      const shown = focusFrom(now.visualLayouts, workspace, picks).focused?.space ?? null;
+      let last = Object.assign(new Error("Orca has no open workspace to put the terminal in"), { code: "not_found" });
+      for (const where of openPlaces(folder, shown, now.terminals)) {
         try {
           const r = await orcaCli(["terminal", "create", "--worktree", where, "--title", title, "--command", commandLine(argv, folder), "--focus"], 60_000);
           setTimeout(poll, 500);
           return { terminal: r.terminal?.handle ?? null };
         } catch (e) {
           last = e;
-          if (e?.code !== "selector_not_found") throw e;
+          // 그 폴더를 담은 작업 공간이 없으면 다음 곳에 연다 (명령이 그 폴더로 옮겨 간다)
+          if (e?.code !== "selector_not_found" && e?.code !== "invalid_argument") throw e;
         }
       }
       throw last;

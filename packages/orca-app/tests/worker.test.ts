@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { commandLine, focusFrom, hostState, isMuwi, orcaCandidates } from '../app/muwi/worker.mjs';
+import { commandLine, focusFrom, hostState, isMuwi, openPlaces, orcaCandidates } from '../app/muwi/worker.mjs';
 
 const leaf = (tab: string, leafId: string, handle: string, active = false) => ({ type: 'terminal', handle, tabId: tab, leafId, connected: true, active });
 /** orca terminal list --include-visual-layouts의 visualLayouts 모양 (작업 공간 하나에 탭 묶음 하나) */
@@ -20,6 +20,9 @@ test('키보드가 있는 터미널: 보이는 작업 공간의 고른 탭에서
   const two = [layout('repo::/w', 'g1', 'tA', tabs), layout('other::/o', 'g2', 'tX', [{ tabId: 'tX', activeLeafId: 'lx', panes: leaf('tX', 'lx', 'term_x', true) }])];
   assert.equal(focusFrom(two, 'other::/o').focused?.terminal, 'term_x');
   assert.equal(focusFrom(two, 'repo::/w').focused?.terminal, 'term_a');
+  // Orca가 주는 id가 identity: 모양이라 레이아웃의 id와 달라도, 그 작업 공간의 터미널로 찾는다
+  assert.equal(focusFrom(two, { id: 'identity:other', terminals: ['term_x'] }).focused?.terminal, 'term_x');
+  assert.equal(focusFrom(two, { id: 'identity:repo', terminals: ['term_gone', 'term_b'] }).focused?.terminal, 'term_a');
   // 어느 작업 공간인지 모르면 짐작하지 않는다
   assert.equal(focusFrom(two, null).focused, null);
   // 고른 칸이 터미널이 아니면 (편집기 탭) 없다
@@ -47,7 +50,7 @@ test('Herdr 모양의 상태: 붙어 있는 터미널만, 에이전트 상태는
   ];
   const s = hostState(terms, new Map([['t1:l1', { state: 'waiting', title: 'Fix it', agent: 'claude' }]]), { terminal: 'term_a' });
   assert.deepEqual(s.agents.map(a => [a.address, a.status, a.title, a.focused, a.space_name]), [['term_a', 'blocked', 'Fix it', true, 'repo']]);
-  assert.deepEqual(s.panes.map(p => [p.pane, p.terminal, p.status]), [['t1:l1', 'term_a', 'blocked'], ['t1:l2', 'term_b', null]]);
+  assert.deepEqual(s.panes.map(p => [p.pane, p.terminal, p.status, p.program.agent]), [['t1:l1', 'term_a', 'blocked', true], ['t1:l2', 'term_b', null, false]]);
   assert.deepEqual(s.terminals.map(t => t.address), ['term_a', 'term_b']);
   assert.equal(s.focused?.agent, 'term_a');
 });
@@ -69,4 +72,11 @@ test('Orca CLI는 워커를 띄운 Orca 앱에 든 것을 먼저 찾는다', () 
   const list = orcaCandidates({}, '/Applications/Orca.app/Contents/MacOS/Orca', 'darwin');
   assert.equal(list[0], '/Applications/Orca.app/Contents/Resources/bin/orca');
   assert.equal(orcaCandidates({ MUWI_ORCA: '/fake/orca.cjs' }, '/x', 'linux')[0], '/fake/orca.cjs');
+});
+
+test('새 탭을 열 곳: 그 폴더를 담은 작업 공간, 보이는 작업 공간, 터미널이 있는 작업 공간 순서 (같은 곳은 한 번)', () => {
+  const terms = [{ worktreeId: 'r::/a' }, { worktreeId: 'r::/b' }, { worktreeId: 'r::/a' }, {}];
+  assert.deepEqual(openPlaces('/w/x', 'r::/b', terms), ['path:/w/x', 'id:r::/b', 'id:r::/a']);
+  assert.deepEqual(openPlaces(null, null, terms), ['id:r::/a', 'id:r::/b']);
+  assert.deepEqual(openPlaces(null, null, []), []);
 });
