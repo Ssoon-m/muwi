@@ -437,6 +437,12 @@ export default { name: '다른 앱', package: '@muwi/other', place: () => null, 
   assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--here', 'term_9'], both).out).terminalStates, {});
   // 다른 앱(Herdr 쪽 보기)이 부르면 그대로 준다
   assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--here', 't2'], both).out).terminalStates, { term_1: 'closed' });
+  // Herdr 쪽 연결도 자기 주소를 가리면, Herdr 칸이 부를 때 Herdr 터미널(t2)은 빠지고 Orca 터미널만 남는다
+  const herdrLike = path.join(dir, 'herdr-like.ts');
+  fs.writeFileSync(herdrLike, `import fake from ${JSON.stringify(FAKE)};\nexport default { ...fake, name: 'Herdr 흉내', owns: (t: string) => /^t\\d+$/.test(t) };\n`);
+  const owned = { ...both, MUWI_TERMINALS: [herdrLike, other].join(path.delimiter) };
+  assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--work', 'shop-1'], owned).out).terminalStates, { term_1: 'closed', t2: 'alive' });
+  assert.deepEqual(JSON.parse(muwi(['board', '--work', 'orca-1', '--work', 'shop-1', '--here', 't5'], owned).out).terminalStates, { term_1: 'closed' });
 });
 
 test('muwi board: --work를 여러 번 주면 그 작업들의 그래프를 모두 준다 (첫 작업이 고른 작업, 없는 작업은 뺀다)', () => {

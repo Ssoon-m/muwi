@@ -135,4 +135,10 @@ test('새 탭을 열 곳: 그 폴더를 담은 작업 공간, 보이는 작업 �
   // 원격(SSH) 작업 공간에는 열지 않는다: 새 터미널이 실행할 스크립트는 이 컴퓨터에 있다
   const mixed = [{ worktreeId: 'r::/a', executionHostId: 'local' }, { worktreeId: 'ssh::/b', executionHostId: 'ssh:box' }];
   assert.deepEqual(openPlaces('/w/x', 'ssh::/b', mixed), ['path:/w/x', 'id:r::/a']);
+  // 그 폴더를 담은 이 컴퓨터의 작업 공간이 보이면 id로 먼저 연다. 같은 경로가 원격에도 있으면 path:로는 찾지 않는다
+  const same = [{ worktreeId: 'ssh::/w', worktreePath: '/w', executionHostId: 'ssh:box' }, { worktreeId: 'r::/w', worktreePath: '/w', executionHostId: 'local' }];
+  assert.deepEqual(openPlaces('/w/x', null, same), ['id:r::/w']);
+  assert.deepEqual(openPlaces('/w/x', null, [same[0]]), []);
+  // executionHostId를 주지 않는 Orca는 이 컴퓨터로 본다
+  assert.deepEqual(openPlaces('/w/x', null, [{ worktreeId: 'r::/w', worktreePath: '/w' }]), ['id:r::/w', 'path:/w/x']);
 });

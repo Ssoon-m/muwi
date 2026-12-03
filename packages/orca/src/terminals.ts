@@ -45,7 +45,7 @@ function launchWith(command: string, o: Parameters<NonNullable<Terminals['launch
     if (!r.ok) {
       last = r.error;
       // 그 작업 공간을 Orca가 모르면 다음 것으로. 다른 실패는 그대로 알린다
-      if (r.code === 'selector_not_found' || r.code === 'invalid_argument') continue;
+      if (r.code === 'selector_not_found' || r.code === 'selector_ambiguous' || r.code === 'invalid_argument') continue;
       throw new Error(r.error);
     }
     const terminal = str(r.result?.terminal?.handle);

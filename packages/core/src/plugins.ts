@@ -187,6 +187,8 @@ function listOf(t: Terminals, env: NodeJS.ProcessEnv): TerminalState[] | null {
  * 멀티플렉서를 부르는 값이 크다 (Orca CLI는 한 번에 0.15초쯤). 한 명령이 끝나면 버린다
  */
 export async function sharingLists<T>(fn: () => Promise<T>): Promise<T> {
+  // 이미 나누고 있으면 그 목록을 같이 쓴다 (안에서 다시 불러도 바깥 것을 지우지 않는다)
+  if (shared) return fn();
   shared = new Map();
   try {
     return await fn();

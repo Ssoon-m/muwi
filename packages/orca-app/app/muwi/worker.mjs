@@ -165,9 +165,14 @@ export function focusFrom(layouts, workspace, before = new Map()) {
  * 원격(SSH) 작업 공간은 빼고 이 컴퓨터의 것만 쓴다: 새 터미널이 실행할 스크립트는 이 컴퓨터에 있다
  */
 export function openPlaces(folder, shown, terminals) {
-  const remote = new Set((terminals ?? []).filter((t) => t?.executionHostId && t.executionHostId !== "local").map((t) => t.worktreeId));
-  const ids = [shown, ...(terminals ?? []).map((t) => t?.worktreeId)].filter((x) => typeof x === "string" && x && !remote.has(x));
-  return [...new Set([...(folder ? [`path:${folder}`] : []), ...ids.map((id) => `id:${id}`)])];
+  const isRemote = (t) => Boolean(t?.executionHostId) && t.executionHostId !== "local";
+  const remote = new Set((terminals ?? []).filter(isRemote).map((t) => t.worktreeId));
+  // 그 폴더를 담은 작업 공간: 이 컴퓨터의 것이 보이면 그것을 id로 먼저. 같은 경로가 원격 작업 공간에도 있으면 path:로는 찾지 않는다
+  const holds = (t) => typeof t?.worktreePath === "string" && t.worktreePath && folder && (folder === t.worktreePath || folder.startsWith(t.worktreePath.replace(/\/?$/, "/")));
+  const home = (terminals ?? []).filter((t) => holds(t) && !isRemote(t)).map((t) => t.worktreeId);
+  const byPath = folder && !(terminals ?? []).some((t) => holds(t) && isRemote(t)) ? [`path:${folder}`] : [];
+  const ids = [...home, shown, ...(terminals ?? []).map((t) => t?.worktreeId)].filter((x) => typeof x === "string" && x && !remote.has(x));
+  return [...new Set([...home.filter((id) => typeof id === "string" && id).map((id) => `id:${id}`), ...byPath, ...ids.map((id) => `id:${id}`)])];
 }
 
 /** Orca의 에이전트 상태 → Herdr의 상태 (waiting도 사람을 기다린다) */
@@ -416,7 +421,7 @@ export default async function activate(orca) {
           } catch (e) {
             last = e;
             // 그 폴더를 담은 작업 공간이 없으면 다음 곳에 연다 (명령이 그 폴더로 옮겨 간다)
-            if (e?.code !== "selector_not_found" && e?.code !== "invalid_argument") throw e;
+            if (e?.code !== "selector_not_found" && e?.code !== "selector_ambiguous" && e?.code !== "invalid_argument") throw e;
           }
         }
         throw last;
