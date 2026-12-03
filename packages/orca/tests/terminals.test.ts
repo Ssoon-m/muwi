@@ -55,6 +55,9 @@ function launched(calls: string[][]): { command: string; script: string | null }
   });
 }
 
+/** Windows의 Orca 터미널에는 sh가 없어 새 세션을 띄우지 않는다 (아래 시험이 그렇게 알리는지 본다) */
+const NO_SH = process.platform === 'win32' ? 'Windows의 Orca 터미널에는 sh가 없어 띄우지 않는다' : false;
+
 const ok = (result: unknown) => ({ ok: true, result });
 const fail = (code: string, message: string) => ({ ok: false, error: { code, message } });
 
@@ -98,7 +101,7 @@ test('목록: Orca가 꺼져 있으면 null (아무 세션도 닫혔다고 하�
   }
 });
 
-test('띄우기: 옆·아래는 부른 칸을 나누고 놓았다고 알린다. 새 탭은 부른 터미널의 작업 공간에 연다', () => {
+test('띄우기: 옆·아래는 부른 칸을 나누고 놓았다고 알린다. 새 탭은 부른 터미널의 작업 공간에 연다', { skip: NO_SH }, () => {
   const f = fakeOrca({
     'terminal split': [ok({ split: { handle: 'term_new1' } }), ok({ split: { handle: 'term_new2' } })],
     'terminal create': ok({ terminal: { handle: 'term_new3', surface: 'visible' } }),
@@ -128,7 +131,7 @@ test('띄우기: 옆·아래는 부른 칸을 나누고 놓았다고 알린다. 
   }
 });
 
-test('띄우기: 놓을 곳이 없으면 탭으로 열되 놓았다고 하지 않는다. Orca가 모르는 작업 공간이면 폴더, 지금 보이는 작업 공간 순서로 해 본다', () => {
+test('띄우기: 놓을 곳이 없으면 탭으로 열되 놓았다고 하지 않는다. Orca가 모르는 작업 공간이면 폴더, 지금 보이는 작업 공간 순서로 해 본다', { skip: NO_SH }, () => {
   const f = fakeOrca({
     'terminal create': [
       fail('selector_not_found', 'No worktree matches id:gone'),
@@ -150,7 +153,7 @@ test('띄우기: 놓을 곳이 없으면 탭으로 열되 놓았다고 하지 �
   }
 });
 
-test('띄우기: 다른 실패는 그대로 알린다', () => {
+test('띄우기: 다른 실패는 그대로 알린다', { skip: NO_SH }, () => {
   const f = fakeOrca({ 'terminal split': fail('runtime_unavailable', 'Orca is not running') });
   try {
     assert.throws(() => orcaTerminals.launch!({ cwd: '/w', name: 'x', argv: ['claude'], env: {}, spot: 'beside', near: 'term_me' }, f.env), /Orca is not running/);
@@ -217,6 +220,16 @@ test('Orca 터미널에 칠 명령: 프로그램을 찾지 못하면 까닭을 �
   }
 });
 
+test('띄우기: Windows에서는 Orca를 부르지 않고 띄우지 못한다고 알린다', { skip: process.platform !== 'win32' && 'Windows에서만 본다' }, () => {
+  const f = fakeOrca({});
+  try {
+    assert.throws(() => orcaTerminals.launch!({ cwd: 'C:\\w', name: 'x', argv: ['claude'], env: {}, spot: 'tab' }, f.env), /Windows의 Orca 터미널에서는 아직/);
+    assert.deepEqual(f.calls(), []);
+  } finally {
+    f.done();
+  }
+});
+
 test('Orca 터미널에 칠 명령: Windows의 Orca 터미널에는 sh가 없어 띄우지 못한다고 알린다', () => {
   assert.throws(() => commandLine('C:\\w', ['claude'], {}, { platform: 'win32' }), /Windows의 Orca 터미널에서는 아직/);
 });
@@ -250,7 +263,7 @@ test('따옴표: 셸이 그대로 읽을 수 있는 낱말은 감싸지 않는�
   assert.equal(shellQuote('a\nb'), "$'a\\nb'");
 });
 
-test('@muwi/orca의 muwi: Orca 터미널 안에서 muwi run이 부른 칸을 나눠 띄우고 맡긴 노드를 적는다', () => {
+test('@muwi/orca의 muwi: Orca 터미널 안에서 muwi run이 부른 칸을 나눠 띄우고 맡긴 노드를 적는다', { skip: NO_SH }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-orca-'));
   const f = fakeOrca({ 'terminal split': ok({ split: { handle: 'term_new' } }) });
   const env = { MUWI_ORCA: f.env.MUWI_ORCA, PATH: process.env.PATH, HOME: dir, MUWI_DIR: dir, MUWI_SESSION: 'lead', ORCA_TERMINAL_HANDLE: 'term_me', ORCA_WORKTREE_ID: 'repo::/w' } as NodeJS.ProcessEnv;
