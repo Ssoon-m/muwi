@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { copyDir } from '@muwi/core/connectors/files';
 import type { ViewInstall } from '@muwi/core/plugins';
 import { config, describeScreen, guardScreen, layoutRemoved } from './commands.ts';
@@ -13,15 +14,20 @@ export const appHome = (env: NodeJS.ProcessEnv) => env.HERDR_APP_HOME || path.jo
 
 /** 이 패키지에 든 그래프 칸 */
 const MOD = path.resolve(import.meta.dirname, '..', 'app', 'muwi');
+/** 화면 없이 계산만 하는 모듈들 (lanes.js 같은 것). Orca의 그래프 칸과 함께 쓰려고 코어에 있다. 칸 폴더에 같이 넣는다 */
+const SHARED = path.dirname(fileURLToPath(import.meta.resolve('@muwi/core/ui/lanes.js')));
 
-/** Herdr 앱 칸을 넣는다. 앱은 저장하는 즉시 다시 불러오므로 main.js를 마지막에 쓴다 */
-function installMod(home: string): string {
-  const to = path.join(home, 'mods', 'muwi');
+/** 그래프 칸을 to에 놓는다 (이 패키지의 칸 + 코어의 계산 모듈). 앱은 저장하는 즉시 다시 불러오므로 main.js를 마지막에 쓴다 */
+export function stageMod(to: string): string {
   const generated = (name: string) => name.endsWith('.d.ts') || name === 'jsconfig.json' || name === '.gitignore';
   copyDir(MOD, to, name => name === 'main.js' || generated(name));
+  copyDir(SHARED, to, () => false);
   fs.copyFileSync(path.join(MOD, 'main.js'), path.join(to, 'main.js'));
   return to;
 }
+
+/** Herdr 앱 칸을 넣는다 */
+const installMod = (home: string): string => stageMod(path.join(home, 'mods', 'muwi'));
 
 /** Herdr 앱 칸이 문제없이 불리는지 앱에 확인받는다. 앱 명령이 없으면 건너뛴다 */
 export function checkMod(modDir: string): string | null {

@@ -13,7 +13,7 @@ process.removeAllListeners('warning'); // stripTypeScriptTypes가 실험 기능�
 const ROOT = path.resolve(import.meta.dirname, '..');
 /** 패키지(packages/<폴더>)마다 그대로 옮길 것 (.ts를 바꾸지 않는다: 도구에 넣는 플러그인 파일처럼 .ts로 남아야 하는 것이 있다) */
 const PACKAGES = {
-  core: ['bin', 'hooks', 'skills', 'connectors', 'src/find-node.sh'],
+  core: ['bin', 'hooks', 'skills', 'connectors', 'ui', 'src/find-node.sh'],
   herdr: ['bin'],
   'herdr-app': ['bin', 'app'],
 };
