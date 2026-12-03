@@ -15,7 +15,9 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const PACKAGES = {
   core: ['bin', 'hooks', 'skills', 'connectors', 'ui', 'src/find-node.sh'],
   herdr: ['bin'],
+  orca: ['bin'],
   'herdr-app': ['bin', 'app'],
+  'orca-app': ['bin', 'app'],
 };
 
 /**

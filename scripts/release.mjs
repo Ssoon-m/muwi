@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 릴리스: 모든 패키지(@muwi/core, @muwi/herdr, @muwi/herdr-app)를 같은 버전으로 올리고, 버전 커밋과 태그를 push한다.
+// 릴리스: 모든 패키지(@muwi/core, @muwi/herdr, @muwi/orca, @muwi/herdr-app, @muwi/orca-app)를 같은 버전으로 올리고, 버전 커밋과 태그를 push한다.
 // npm에 올리는 것은 태그를 받은 GitHub Actions(.github/workflows/release.yml)가 한다.
 // CHANGELOG는 릴리스할 때 사람이 정리한다. 그 버전의 섹션이 없으면 지난 릴리스 이후 커밋을 패키지별로 보여 주고 멈춘다.
 //   pnpm release 0.7.1             CHANGELOG를 확인하고 버전 커밋과 v0.7.1 태그를 push한다
@@ -18,7 +18,9 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const PACKAGES = [
   { folder: 'core', name: '@muwi/core' },
   { folder: 'herdr', name: '@muwi/herdr' },
+  { folder: 'orca', name: '@muwi/orca' },
   { folder: 'herdr-app', name: '@muwi/herdr-app' },
+  { folder: 'orca-app', name: '@muwi/orca-app' },
 ];
 const CHANGELOG = path.join(ROOT, 'CHANGELOG.md');
 const REMOTE = 'origin';
