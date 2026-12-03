@@ -129,7 +129,12 @@ export const cachedLatest = (file: string, name: string): string | undefined => 
  * 그 자리의 Node와 같은 폴더의 npm으로 받는다 (nvm으로 Node를 여럿 쓰면 다른 자리에 깔리는 것을 막는다).
  * bin: 새 판의 muwi 명령 (npm이 그 자리에 건 것). npm으로 전역에 깐 판이 아니면 null
  */
-export function updateTarget(root: string, plugins: (string | undefined)[] = [], platform: NodeJS.Platform = process.platform, execPath = process.execPath): { name: string; prefix: string; npm: string; bin: string } | null {
+export function updateTarget(
+  root: string,
+  plugins: (string | undefined)[] = [],
+  platform: NodeJS.Platform = process.platform,
+  execPath = process.execPath,
+): { name: string; names: string[]; prefix: string; npm: string; bin: string } | null {
   const name = installedPackage(root, plugins);
   if (!name) return null;
   // 사람이 깐 패키지의 폴더: 코어 자신이거나, 코어가 따라 들어온 바깥 패키지(<패키지>/node_modules/@muwi/core)
@@ -143,7 +148,27 @@ export function updateTarget(root: string, plugins: (string | undefined)[] = [],
   const prefix = platform === 'win32' ? above : path.basename(above) === 'lib' ? path.dirname(above) : null;
   if (!prefix) return null;
   const npm = path.join(path.dirname(execPath), platform === 'win32' ? 'npm.cmd' : 'npm');
-  return { name, prefix, npm: fs.existsSync(npm) ? npm : platform === 'win32' ? 'npm.cmd' : 'npm', bin: platform === 'win32' ? path.join(prefix, 'muwi.cmd') : path.join(prefix, 'bin', 'muwi') };
+  // 같은 자리에 사람이 함께 깐 다른 muwi 패키지(Herdr용과 Orca용)도 같은 판으로 올린다. 패키지마다 판이 다르면 안 된다
+  const others = plugins.filter((p): p is string => Boolean(p) && p !== name && nameAt(path.join(modules, ...p!.split('/'))) === p);
+  // 새 판의 muwi setup을 부를 명령: 그 패키지가 npm에 건 명령 (@muwi/orca-app은 muwi-orca)
+  const command = binName(pkgDir);
+  return {
+    name,
+    names: [name, ...new Set(others)],
+    prefix,
+    npm: fs.existsSync(npm) ? npm : platform === 'win32' ? 'npm.cmd' : 'npm',
+    bin: platform === 'win32' ? path.join(prefix, `${command}.cmd`) : path.join(prefix, 'bin', command),
+  };
+}
+
+/** 그 패키지가 npm에 거는 명령 이름. 모르면 muwi */
+function binName(pkgDir: string): string {
+  try {
+    const bin = (JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')) as { bin?: Record<string, string> | string }).bin;
+    return bin && typeof bin === 'object' ? (Object.keys(bin)[0] ?? 'muwi') : 'muwi';
+  } catch {
+    return 'muwi';
+  }
 }
 
 export type UpdateContext = {

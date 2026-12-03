@@ -954,7 +954,7 @@ test('터미널 연결과 보기 없이: 기록과 보기는 되고, 새 세션 
   assert.equal(muwi(['setup'], withView).code, 0);
   const setupFile = path.join(dir, 'setup.json');
   const saved = JSON.parse(fs.readFileSync(setupFile, 'utf8'));
-  assert.equal(saved.terminals, FAKE_TERMINALS);
+  assert.deepEqual(saved.terminals, [FAKE_TERMINALS]);
   assert.deepEqual(saved.views, [{ path: FAKE_VIEW, installed: { mod: path.join(dir, 'fixture-mod') } }]);
   assert.match(muwi(['hello', '다시']).out, /^hello 다시/);
   // 적어 둔 보기가 없어졌으면 보기 없이 돈다. 훅도 그대로 지침을 돌려준다

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ROOT } from './events.ts';
 import { str, type Args, out } from './kit.ts';
 import { terminalOwners } from './live.ts';
-import { terminals, views } from './plugins.ts';
+import { pluginPackages, views } from './plugins.ts';
 import { resumeFacts } from './resume.ts';
 import { recentSessions } from './session.ts';
 import { clock, readJson } from './store.ts';
@@ -66,7 +66,7 @@ export async function cmdBoard(a: Args, dir: string) {
   const extra = Object.assign({}, ...views().map(v => v.board?.(dir) ?? {}));
   // 새 판: 캐시만 본다 (보기가 자주 부르므로 npm에는 하루 한 번 따로 묻는다)
   const current = readJson<{ version?: string }>(path.join(ROOT, 'package.json'))?.version ?? '';
-  const newer = newerKnown({ current, root: ROOT, plugins: [...views().map(v => v.package), terminals().package] });
+  const newer = newerKnown({ current, root: ROOT, plugins: pluginPackages() });
   const update = newer ? { current: newer.current, latest: newer.latest, url: releaseUrl(newer.latest) } : undefined;
   out(JSON.stringify({ version: BOARD_VERSION, dir, now, ...board, sessions, owners, ...extra, ...(update ? { update } : {}), selected, ...(asked.length > 1 ? { graphs } : {}) }));
 }

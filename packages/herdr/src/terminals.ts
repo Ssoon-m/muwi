@@ -24,6 +24,8 @@ const herdr: Terminals = {
   place(env) {
     return env.HC_TERMINAL_ID ? { terminal: env.HC_TERMINAL_ID, ...(env.HERDR_PANE_ID ? { pane: env.HERDR_PANE_ID } : {}) } : null;
   },
+  // hc의 주소: t7, t1b, 다른 컴퓨터의 터미널은 machine/t7
+  owns: terminal => /^(?:[^/\s]+\/)?t[0-9a-z]+$/.test(terminal),
   list(env) {
     const r = hc(['ls', '--json'], env, 3000);
     if (!r.ok) return null;

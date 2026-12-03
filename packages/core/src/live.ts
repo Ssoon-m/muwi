@@ -12,7 +12,7 @@
 // 판단할 수 없으면 닫혔다고 하지 않는다.
 import fs from 'node:fs';
 import path from 'node:path';
-import { terminals } from './plugins.ts';
+import { liveTerminals } from './plugins.ts';
 import { procAlive, sameProc } from './proc.ts';
 import { readJson } from './store.ts';
 import type { Session } from './session.ts';
@@ -54,8 +54,7 @@ export function sessionStates(dir: string, keys: Iterable<string>, env: NodeJS.P
 
   const latest = owners(all);
   // 터미널이 있는 세션이 있을 때만 터미널 연결에 묻는다
-  const list = wanted.some(s => s.terminal) ? (terminals().list?.(env) ?? null) : null;
-  const live = list ? new Map(list.map(t => [t.terminal, t])) : null;
+  const live = wanted.some(s => s.terminal) ? liveTerminals(env) : null;
 
   for (const s of wanted) {
     const seen = Date.parse(s.seenAt ?? '') || 0;
@@ -81,7 +80,8 @@ export function sessionStates(dir: string, keys: Iterable<string>, env: NodeJS.P
         closed.set(s.key, seen);
         continue;
       }
-      if (live) {
+      // 그 터미널을 맡은 연결에 묻지 못했으면 모른다 (다른 멀티플렉서가 꺼져 있다)
+      if (live?.knows(s.terminal)) {
         const t = live.get(s.terminal);
         if (!t || t.agent === 'none') {
           closed.set(s.key, seen);

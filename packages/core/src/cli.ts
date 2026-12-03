@@ -9,7 +9,7 @@ import { ROOT, adoptSpawn, guideUpdate, handleHook, sessionInstructions } from '
 import { cmdBoard } from './board.ts';
 import { cmdPeek, cmdResume, cmdRun, cmdTell, cmdTidy, cmdWait } from './delegate.ts';
 import { Fail, dur, join, needPlan, out, parseArgs, resolveWork, str, type Args } from './kit.ts';
-import { hasTerminals, loadPlugins, pluginFailures, terminals, views } from './plugins.ts';
+import { hasTerminals, loadPlugins, pluginFailures, pluginPackages, terminals, views } from './plugins.ts';
 import { fromSubagent, markBg, markNode } from './node.ts';
 import { addNode, carryStatus, diffPlan, editsOf, isEmptyDiff, moveNode, parsePlan, removeNode, shape, type NodeInput, type PlanInput } from './plan.ts';
 import { readSession, sessionKey, sessionLabel } from './session.ts';
@@ -894,8 +894,6 @@ function tellNewer() {
   if (newer) process.stderr.write(`더 새 muwi(${newer.version})가 다른 자리에 있어요: ${newer.bin}\n지금 도는 판은 ${version()} (${ROOT})예요. 새 판으로 옮기려면 그 자리의 명령으로 muwi setup을 실행하세요: "${newer.bin}" setup\n`);
 }
 
-/** 붙은 보기와 터미널 연결의 패키지 이름 (보기 먼저). 사람이 어느 패키지를 깔았는지 알 때 쓴다 */
-const pluginPackages = () => [...views().map(v => v.package), terminals().package];
 
 /**
  * muwi update: npm에 나온 최신판으로 올린다. 사람이 직접 하거나 AI에게 시킬 때 쓴다 (스스로 올리지는 않는다).
@@ -915,8 +913,9 @@ async function cmdUpdate(a: Args, dir: string) {
   out(`새 판이 있어요: ${current} → ${latest} (${t.name}). 바뀐 점: ${releaseUrl(latest)}`);
   if (a.flags.check) return out('올리려면 muwi update');
   const win = process.platform === 'win32';
-  out(`올려요: npm i -g ${t.name}@${latest} (자리: ${t.prefix})`);
-  const got = spawnSync(t.npm, ['i', '-g', `${t.name}@${latest}`, '--prefix', t.prefix, '--no-audit', '--no-fund'], { stdio: 'inherit', shell: win });
+  const specs = t.names.map(n => `${n}@${latest}`);
+  out(`올려요: npm i -g ${specs.join(' ')} (자리: ${t.prefix})`);
+  const got = spawnSync(t.npm, ['i', '-g', ...specs, '--prefix', t.prefix, '--no-audit', '--no-fund'], { stdio: 'inherit', shell: win });
   if (got.status !== 0) throw new Fail(`npm이 ${got.status ?? got.error?.message}로 끝났어요. 위의 npm 메시지를 보세요`);
   if (readInstall(dir)) {
     out('새 판으로 muwi setup을 다시 해요 (전에 넣은 도구·보기를 그대로 맞춰요)');

@@ -26,8 +26,8 @@ export type Install = {
   bin?: string;
   /** Windows에서 넣은 muwi.cmd */
   cmd?: string;
-  /** 터미널 연결 모듈의 경로. muwi 명령과 훅이 이 경로에서 불러온다 (plugins.ts의 loadPlugins) */
-  terminals?: string;
+  /** 터미널 연결 모듈의 경로들. muwi 명령과 훅이 이 경로에서 불러온다 (plugins.ts의 loadPlugins). 예전 판은 하나를 문자열로 적었다 */
+  terminals?: string[] | string;
   /** 보기 모듈의 경로와 그 보기가 넣은 것 (뺄 때 그 보기에 그대로 돌려준다) */
   views?: { path: string; installed?: ViewInstall }[];
   /** 커넥터를 넣은 도구들 (도구 id → 넣은 것) */
@@ -141,6 +141,10 @@ export function runSetup(o: SetupOptions): Install {
     fs.chmodSync(p.bin, 0o755);
     install.bin = p.bin;
     log(`muwi 명령: ${p.bin}`);
+    // npm이 PATH에 건 명령 이름이 muwi가 아닌 패키지(@muwi/orca-app의 muwi-orca)도 있다. 그때 muwi는 이것뿐이다
+    if (platform !== 'win32' && !(env.PATH ?? '').split(path.delimiter).some(d => path.resolve(d) === path.dirname(p.bin))) {
+      log(`  ${path.dirname(p.bin)}이 PATH에 없어요. 셸 설정(~/.zshrc 등)에 넣어야 터미널과 AI가 muwi 명령을 찾아요: export PATH="$HOME/.local/bin:$PATH"`);
+    }
   }
   // Windows: PowerShell·cmd와 보기가 쓰는 muwi.cmd도 넣는다 (sh 스크립트는 Git Bash에서만 실행된다)
   if (platform === 'win32') {
@@ -155,7 +159,7 @@ export function runSetup(o: SetupOptions): Install {
 
   // 터미널 연결과 보기. 불러온 경로를 적어 두면 그 뒤의 muwi 명령과 훅이 같은 것을 불러온다
   const paths = pluginPaths();
-  if (paths.terminals) install.terminals = paths.terminals;
+  if (paths.terminals.length) install.terminals = paths.terminals;
   const loaded = views();
   install.views = paths.views.map((p, i) => {
     const v = loaded[i];
@@ -169,7 +173,8 @@ export function runSetup(o: SetupOptions): Install {
   // 불러오지 못한 까닭에는 절대 경로가 적힌다 (Windows에서는 드라이브 글자가 붙는다). 적어 둔 경로도 같은 꼴로 맞춰 비교한다
   const lostPath = (p: string) => failed.some(f => f.from === path.resolve(p));
   if (failed.length && before) {
-    if (!install.terminals && before.terminals && lostPath(before.terminals)) install.terminals = before.terminals;
+    const lostTerminals = [before.terminals ?? []].flat().filter(lostPath);
+    if (lostTerminals.length) install.terminals = [...[install.terminals ?? []].flat(), ...lostTerminals];
     const lost = (before.views ?? []).filter(v => lostPath(v.path));
     if (lost.length) install.views = [...(install.views ?? []), ...lost];
     for (const f of failed) log(`불러오지 못해서 그대로 뒀어요: ${f.from} (${f.reason}). 패키지를 옮겼으면 그 패키지의 muwi로 muwi setup을 다시 실행하세요.`);
@@ -309,9 +314,16 @@ export function newerElsewhere(version: string, env: NodeJS.ProcessEnv = process
 
 
 
+/** npm이 muwi 패키지에 거는 명령 이름: @muwi/herdr-app은 muwi, @muwi/orca-app은 muwi-orca */
+const BINS = ['muwi', 'muwi-orca'];
+
 function packagesAt(dir: string, platform: NodeJS.Platform): { bin: string; root: string }[] {
+  return BINS.flatMap(name => packagesNamed(dir, name, platform));
+}
+
+function packagesNamed(dir: string, name: string, platform: NodeJS.Platform): { bin: string; root: string }[] {
   if (platform === 'win32') {
-    const bin = path.join(dir, 'muwi.cmd');
+    const bin = path.join(dir, `${name}.cmd`);
     if (!fs.existsSync(bin)) return [];
     // muwi 명령을 내는 muwi 패키지들 (@muwi/…)
     let names: string[] = [];
@@ -322,7 +334,7 @@ function packagesAt(dir: string, platform: NodeJS.Platform): { bin: string; root
     }
     return names.map(name => ({ bin, root: path.join(dir, 'node_modules', '@muwi', name) }));
   }
-  const bin = path.join(dir, 'muwi');
+  const bin = path.join(dir, name);
   try {
     const real = fs.realpathSync(bin);
     return real.endsWith(`${path.sep}bin${path.sep}muwi.js`) ? [{ bin, root: path.dirname(path.dirname(real)) }] : [];
