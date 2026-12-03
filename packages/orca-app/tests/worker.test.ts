@@ -139,8 +139,14 @@ test('새 탭을 열 곳: 그 폴더를 담은 작업 공간, 보이는 작업 �
   const twins = [{ worktreeId: 'ssh::/w', worktreePath: '/w', executionHostId: 'ssh:box' }, { worktreeId: 'r::/w', worktreePath: '/w/', executionHostId: 'local' }];
   assert.deepEqual(openPlaces('/w', null, twins), ['id:r::/w']);
   assert.deepEqual(openPlaces('/w', null, [twins[0]]), []);
-  // 원격 작업 공간이 폴더를 담기만 하면 path:는 그대로 해 본다 (Orca의 path:는 경로가 같은 것만 찾는다)
-  assert.deepEqual(openPlaces('/w/app', null, [twins[0]]), ['path:/w/app']);
+  // 원격 작업 공간이 폴더를 담고 이 컴퓨터 쪽에는 담은 작업 공간이 안 보이면 path:로 찾지 않는다 (터미널 없는 원격 worktree가 잡힐 수 있다)
+  assert.deepEqual(openPlaces('/w/app', null, [twins[0]]), []);
+  // 이 컴퓨터 쪽에도 그 폴더를 담은 작업 공간이 보이면 path:를 해 본다
+  assert.deepEqual(openPlaces('/w/app', null, [twins[0], { worktreeId: 'r::/w', worktreePath: '/w', executionHostId: 'local' }]), ['path:/w/app', 'id:r::/w']);
+  // 경로는 Orca처럼 비교한다: NFC, 겹친 /
+  const nfd = '/한글'.normalize('NFD');
+  assert.deepEqual(openPlaces('/한글/x', null, [{ worktreeId: 'k', worktreePath: nfd, executionHostId: 'local' }]), ['path:/한글/x', 'id:k']);
+  assert.deepEqual(openPlaces('/w//x', null, [{ worktreeId: 'x', worktreePath: '/w/x/', executionHostId: 'local' }]), ['id:x', 'path:/w//x']);
   // 저장소 안에 worktree가 있다: worktree의 폴더면 worktree가 먼저, 바깥 저장소는 그 뒤 (안쪽부터)
   const nested = [{ worktreeId: 'proj', worktreePath: '/proj', executionHostId: 'local' }, { worktreeId: 'feat', worktreePath: '/proj/.worktrees/feat', executionHostId: 'local' }];
   assert.deepEqual(openPlaces('/proj/.worktrees/feat', null, nested), ['id:feat', 'path:/proj/.worktrees/feat', 'id:proj']);

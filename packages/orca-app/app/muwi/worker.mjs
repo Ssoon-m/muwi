@@ -166,24 +166,28 @@ export function focusFrom(layouts, workspace, before = new Map()) {
  *   3. 지금 보이는 작업 공간, 터미널이 있는 작업 공간들
  * orca의 --worktree active는 화면의 작업 공간이 아니라 부른 프로세스의 폴더를 담은 작업 공간이라 워커(폴더 /)에서는 쓸 수 없다.
  * 원격(SSH) 작업 공간은 빼고 이 컴퓨터의 것만 쓴다: 새 터미널이 실행할 스크립트는 이 컴퓨터에 있다.
- * 경로가 같은 원격 작업 공간이 보이면 path:로는 찾지 않는다 (그쪽이 잡힐 수 있다)
+ * path:는 원격 작업 공간을 잡을 수 있다. 원격 작업 공간이 그 폴더를 담거나 같은데 이 컴퓨터 쪽에는 담은 작업 공간이 안 보이면 path:로는 찾지 않는다
+ * (터미널 목록에는 터미널이 있는 작업 공간만 나와서, 그 안에 터미널 없는 원격 worktree가 있을 수 있다)
  */
 export function openPlaces(folder, shown, terminals) {
   const list = (terminals ?? []).filter((t) => typeof t?.worktreeId === "string" && t.worktreeId);
   const isRemote = (t) => Boolean(t.executionHostId) && t.executionHostId !== "local";
   const remote = new Set(list.filter(isRemote).map((t) => t.worktreeId));
   const local = list.filter((t) => !isRemote(t));
-  const trim = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+  // Orca처럼 비교한다: NFC로 맞추고 겹친 /를 줄이고 끝 /를 뗀다 (macOS 폴더 고르기 창은 한글 이름을 NFD로 줄 수 있다)
+  const trim = (p) => {
+    const n = p.normalize("NFC").replace(/\/{2,}/g, "/");
+    return n.length > 1 ? n.replace(/\/+$/, "") : n;
+  };
   const at = folder ? trim(folder) : null;
   const rootOf = (t) => (typeof t.worktreePath === "string" && t.worktreePath ? trim(t.worktreePath) : null);
+  const within = (t) => rootOf(t) && rootOf(t) !== at && at.startsWith(rootOf(t) === "/" ? "/" : `${rootOf(t)}/`);
   const same = at ? local.filter((t) => rootOf(t) === at).map((t) => t.worktreeId) : [];
-  const byPath = at && !list.some((t) => isRemote(t) && rootOf(t) === at) ? [`path:${folder}`] : [];
-  const holding = at
-    ? local
-        .filter((t) => rootOf(t) && rootOf(t) !== at && at.startsWith(rootOf(t) === "/" ? "/" : `${rootOf(t)}/`))
-        .sort((a, b) => rootOf(b).length - rootOf(a).length)
-        .map((t) => t.worktreeId)
-    : [];
+  const holding = at ? local.filter(within).sort((a, b) => rootOf(b).length - rootOf(a).length).map((t) => t.worktreeId) : [];
+  // 경로가 같은 원격 작업 공간이 보이면 늘, 담은 원격 작업 공간만 보이면 이 컴퓨터 쪽에 담은 것이 안 보일 때 path:를 건너뛴다
+  const remoteSame = at && list.some((t) => isRemote(t) && rootOf(t) === at);
+  const remoteHolds = at && list.some((t) => isRemote(t) && within(t));
+  const byPath = at && !remoteSame && !(remoteHolds && !same.length && !holding.length) ? [`path:${folder}`] : [];
   const rest = [shown, ...local.map((t) => t.worktreeId)].filter((x) => typeof x === "string" && x && !remote.has(x));
   return [...new Set([...same.map((id) => `id:${id}`), ...byPath, ...[...holding, ...rest].map((id) => `id:${id}`)])];
 }
