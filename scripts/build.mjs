@@ -13,7 +13,8 @@ process.removeAllListeners('warning'); // stripTypeScriptTypes가 실험 기능�
 const ROOT = path.resolve(import.meta.dirname, '..');
 /** 패키지(packages/<폴더>)마다 그대로 옮길 것 (.ts를 바꾸지 않는다: 도구에 넣는 플러그인 파일처럼 .ts로 남아야 하는 것이 있다) */
 const PACKAGES = {
-  core: ['bin', 'hooks', 'skills', 'connectors', 'ui', 'src/find-node.sh'],
+  core: ['bin', 'hooks', 'skills', 'connectors', 'src/find-node.sh'],
+  graph: ['ui'],
   herdr: ['bin'],
   orca: ['bin'],
   'herdr-app': ['bin', 'app'],
@@ -35,8 +36,9 @@ function copy(from, to) {
   fs.cpSync(from, to, { recursive: true });
 }
 
-/** src의 .ts를 .js로 바꿔 옮긴다. 시험 파일은 뺀다 */
+/** src의 .ts를 .js로 바꿔 옮긴다. 시험 파일은 뺀다. src가 없는 패키지(그래프 칸)는 건너뛴다 */
 function compile(from, to) {
+  if (!fs.existsSync(from)) return;
   for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
     const a = path.join(from, entry.name);
     if (entry.isDirectory()) compile(a, path.join(to, entry.name));

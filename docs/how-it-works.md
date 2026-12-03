@@ -71,7 +71,7 @@ AI가 일하면서 진행을 파일에 적고, 보기(그래프 칸)가 그 파�
 | `board` | `muwi board`에 더할 값 |
 | `setup`, `remove` | `muwi setup`이 넣고 뺄 것 (Herdr 앱의 그래프 칸, Orca의 그래프 패널 플러그인) |
 
-다른 멀티플렉서(tmux, 직접 만든 것 등)를 쓰려면 이 규격의 터미널 연결을 만들어 붙이면 됩니다. `@muwi/herdr`와 `@muwi/orca`의 `src/terminals.ts`가 예입니다. 그래프 칸(`@muwi/core/ui`)은 Herdr 앱의 화면 API로 그려지고, Orca는 `@muwi/orca-app`이 그 API를 흉내 내 같은 칸을 패널에서 돌립니다.
+다른 멀티플렉서(tmux, 직접 만든 것 등)를 쓰려면 이 규격의 터미널 연결을 만들어 붙이면 됩니다. `@muwi/herdr`와 `@muwi/orca`의 `src/terminals.ts`가 예입니다. 그래프 칸(`@muwi/graph`)은 Herdr 앱의 화면 API로 그려지고, Orca는 `@muwi/orca-app`이 그 API를 흉내 내 같은 칸을 패널에서 돌립니다.
 
 ## 작업 하나의 흐름
 

@@ -1,5 +1,5 @@
 // Herdr 앱 보기: 코어의 보기 규격(@muwi/core/plugins의 View)을 Herdr 앱으로 채운다.
-//   그래프 칸(@muwi/core/ui의 main.js, setup이 Herdr 앱의 mods/muwi에 넣는다)은 muwi board만 읽고 그린다. 기록도 세션도 바꾸지 않는다.
+//   그래프 칸(@muwi/graph의 main.js, setup이 Herdr 앱의 mods/muwi에 넣는다)은 muwi board만 읽고 그린다. 기록도 세션도 바꾸지 않는다.
 //   여기서 더하는 것은 Herdr 앱 화면에 대한 것뿐이다: 레이아웃에 muwi 칸 넣기(layout), 그래프 칸 열기(open), 설치.
 import type { View } from '@muwi/core/plugins';
 import { CONFIG, config, layout, open } from './commands.ts';

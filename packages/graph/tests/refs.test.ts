@@ -1,4 +1,4 @@
-// 기록 칸 머리의 복사 칩 글과 새 작업 제목 (core/ui/refs.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
+// 기록 칸 머리의 복사 칩 글과 새 작업 제목 (refs.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { cmdUnsafe, newTitle, refOf } from '../ui/refs.js';

@@ -36,10 +36,11 @@ function packWith(folder, local) {
 }
 
 const coreTgz = pack(build('core'));
+const graphTgz = pack(build('graph'));
 const herdrTermTgz = packWith('herdr', { '@muwi/core': coreTgz });
-const herdrTgz = packWith('herdr-app', { '@muwi/core': coreTgz, '@muwi/herdr': herdrTermTgz });
+const herdrTgz = packWith('herdr-app', { '@muwi/core': coreTgz, '@muwi/graph': graphTgz, '@muwi/herdr': herdrTermTgz });
 const orcaTermTgz = packWith('orca', { '@muwi/core': coreTgz });
-const orcaTgz = packWith('orca-app', { '@muwi/core': coreTgz, '@muwi/orca': orcaTermTgz });
+const orcaTgz = packWith('orca-app', { '@muwi/core': coreTgz, '@muwi/graph': graphTgz, '@muwi/orca': orcaTermTgz });
 
 // Orca 앱 대신 답하는 orca (이 컴퓨터의 Orca를 건드리지 않는다): 있다고 하고, 플러그인을 불러 달라고 하면 됐다고 한다
 const fakeOrca = path.join(tmp, 'fake-orca.cjs');
@@ -137,6 +138,9 @@ function onlyAllowedTs(pkg) {
   onlyAllowedTs(herdr);
   onlyAllowedTs(core);
   onlyAllowedTs(terminals);
+  // 그래프 칸은 코어가 아니라 그 보기에 따라 들어온 @muwi/graph에 든다
+  assert.ok(fs.existsSync(path.join(herdr, 'node_modules', '@muwi', 'graph', 'ui', 'main.js')));
+  assert.equal(fs.existsSync(path.join(core, 'ui')), false);
   assert.equal(run(bin, ['--version']).trim(), version);
   assert.match(run(bin, ['--help']), /muwi layout/);
   const muwi = (...args) => (WIN ? run(process.execPath, [path.join(herdr, 'bin', 'muwi.js'), ...args]) : run(bin, args));
@@ -216,6 +220,9 @@ function pluginStaged(home) {
   onlyAllowedTs(app);
   onlyAllowedTs(core);
   onlyAllowedTs(terminals);
+  // 그래프 칸은 코어가 아니라 그 보기에 따라 들어온 @muwi/graph에 든다
+  assert.ok(fs.existsSync(path.join(app, 'node_modules', '@muwi', 'graph', 'ui', 'main.js')));
+  assert.equal(fs.existsSync(path.join(core, 'ui')), false);
   assert.equal(run(bin, ['--version']).trim(), version);
   run(bin, ['setup']);
   const setup = JSON.parse(fs.readFileSync(path.join(home, '.muwi', 'setup.json'), 'utf8'));
@@ -253,4 +260,4 @@ function pluginStaged(home) {
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });
-console.log(`패키지 확인: @muwi/core·@muwi/herdr·@muwi/orca·@muwi/herdr-app·@muwi/orca-app ${version}을 하나씩, 그리고 Herdr·Orca 보기를 함께 npm i -g로 깔아서, npm이 건 명령으로 명령, 그래프 배치, setup, 훅, Claude Code 커넥터, Orca 플러그인이 돈다`);
+console.log(`패키지 확인: @muwi/core·@muwi/graph·@muwi/herdr·@muwi/orca·@muwi/herdr-app·@muwi/orca-app ${version}을 하나씩, 그리고 Herdr·Orca 보기를 함께 npm i -g로 깔아서, npm이 건 명령으로 명령, 그래프 배치, setup, 훅, Claude Code 커넥터, Orca 플러그인이 돈다`);

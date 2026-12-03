@@ -1,7 +1,7 @@
 {
   "name": "muwi-workspace",
   "private": true,
-  "description": "muwi monorepo: the core (@muwi/core), terminal connectors (@muwi/herdr, @muwi/orca) and views (@muwi/herdr-app, @muwi/orca-app)",
+  "description": "muwi monorepo: the core (@muwi/core), the graph pane (@muwi/graph), terminal connectors (@muwi/herdr, @muwi/orca) and views (@muwi/herdr-app, @muwi/orca-app)",
   "license": "MIT",
   "packageManager": "pnpm@10.33.4",
   "engines": {

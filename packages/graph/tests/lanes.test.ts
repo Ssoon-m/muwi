@@ -1,4 +1,4 @@
-// 그래프 칸에 여러 작업을 나눠 그릴 때의 자리 규칙 (core/ui/lanes.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
+// 그래프 칸에 여러 작업을 나눠 그릴 때의 자리 규칙 (lanes.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { arrange, justShelved, laneGrid, laneTargets, layoutLanes, stripOrder, togglePin } from '../ui/lanes.js';

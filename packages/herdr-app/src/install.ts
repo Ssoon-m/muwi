@@ -14,10 +14,10 @@ export const appHome = (env: NodeJS.ProcessEnv) => env.HERDR_APP_HOME || path.jo
 
 /** 이 패키지에 든 것: Herdr 앱에 칸을 알리는 mod.json */
 const MOD = path.resolve(import.meta.dirname, '..', 'app', 'muwi');
-/** 그래프 칸 (main.js, 계산 모듈, 아이콘). Orca의 그래프 칸도 같은 것을 돌려서 코어에 있다 */
-const SHARED = path.dirname(fileURLToPath(import.meta.resolve('@muwi/core/ui/main.js')));
+/** 그래프 칸 (main.js, 계산 모듈, 아이콘). Orca의 그래프 패널도 같은 것을 돌려서 따로 든 패키지(@muwi/graph)에 있다 */
+const SHARED = path.dirname(fileURLToPath(import.meta.resolve('@muwi/graph/ui/main.js')));
 
-/** 그래프 칸을 to에 놓는다 (이 패키지의 mod.json + 코어의 그래프 칸). 앱은 저장하는 즉시 다시 불러오므로 main.js를 마지막에 쓴다 */
+/** 그래프 칸을 to에 놓는다 (이 패키지의 mod.json + @muwi/graph의 그래프 칸). 앱은 저장하는 즉시 다시 불러오므로 main.js를 마지막에 쓴다 */
 export function stageMod(to: string): string {
   const generated = (name: string) => name.endsWith('.d.ts') || name === 'jsconfig.json' || name === '.gitignore';
   copyDir(MOD, to, name => name === 'main.js' || generated(name));

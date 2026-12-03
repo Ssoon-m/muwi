@@ -48,7 +48,7 @@ test('main.js가 부르는 Herdr 앱의 모듈을 이 폴더의 흉내로 바꾸
   assert.throws(() => forOrca('import x from "gpui-shell";\n'), /gpui-shell/);
 });
 
-test('플러그인 폴더: 패널·워커와 코어의 그래프 칸을 한곳에 두고, 지난 판에만 있던 파일은 지운다', () => {
+test('플러그인 폴더: 패널·워커와 @muwi/graph의 그래프 칸을 한곳에 두고, 지난 판에만 있던 파일은 지운다', () => {
   const to = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-orca-plugin-'));
   try {
     fs.writeFileSync(path.join(to, 'old.js'), '');

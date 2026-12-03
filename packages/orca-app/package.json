@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@muwi/core": "workspace:*",
+    "@muwi/graph": "workspace:*",
     "@muwi/orca": "workspace:*"
   },
   "engines": {

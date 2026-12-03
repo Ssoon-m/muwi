@@ -1,4 +1,4 @@
-// 카드에 붙는 다시 한 일의 표시 (core/ui/cards.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
+// 카드에 붙는 다시 한 일의 표시 (cards.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TITLE_MIN, chipWidth, earlyChip, earlyLine, fitChips, redoChip, redoLine, skippedEdge, titleRoom, unfinishedBefore } from '../ui/cards.js';

@@ -1,5 +1,5 @@
 // Orca 앱 보기: 코어의 보기 규격(@muwi/core/plugins의 View)을 Orca 앱으로 채운다.
-//   그래프 칸은 Herdr 앱과 같은 것(@muwi/core/ui의 main.js)을 Orca 오른쪽 사이드바의 플러그인 패널(Task graph)에서 돌린다.
+//   그래프 칸은 Herdr 앱과 같은 것(@muwi/graph의 main.js)을 Orca 오른쪽 사이드바의 플러그인 패널(Task graph)에서 돌린다.
 //   muwi setup이 플러그인 폴더를 놓고 Orca에 알린다. Orca가 처음 한 번 승인을 묻는다 (플러그인이 내 계정으로 Node 워커를 돌린다).
 //   승인은 사람이 한다: 터미널에서 muwi setup을 실행했으면 허락할 것을 보여 주고 묻고, 아니면 승인하는 명령을 알린다.
 import fs from 'node:fs';

@@ -8,7 +8,6 @@
     "muwi": "bin/muwi.js"
   },
   "exports": {
-    "./ui/*": "./ui/*",
     "./*": "./src/*.ts",
     "./package.json": "./package.json"
   },
