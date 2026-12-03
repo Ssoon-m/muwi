@@ -1,0 +1,32 @@
+{
+  "name": "@muwi/orca",
+  "version": "0.18.0",
+  "description": "muwi in Orca terminals: hand nodes to new sessions, see whether sessions are alive",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "muwi-orca": "bin/muwi.js"
+  },
+  "exports": {
+    "./terminals": "./src/terminals.ts",
+    "./orca": "./src/orca.ts",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@muwi/core": "workspace:*"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ssoon-m/muwi.git",
+    "directory": "packages/orca"
+  },
+  "scripts": {
+    "test": "node --test \"tests/*.test.ts\""
+  }
+}

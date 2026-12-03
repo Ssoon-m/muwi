@@ -29,6 +29,12 @@ importers:
         specifier: workspace:*
         version: link:../herdr
 
+  packages/orca:
+    dependencies:
+      '@muwi/core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
 
   elkjs@0.12.1:
