@@ -12,18 +12,19 @@ cd muwi
 pnpm install
 pnpm test                                             # 모든 패키지의 테스트
 pnpm check:package                                    # 배포할 패키지를 만들어 npm으로 깔아서 돌려 보기
-herdr-app check packages/herdr-app/app/muwi          # 그래프 칸 확인 (Herdr 앱이 있을 때)
-node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저장소의 muwi 실행하기
+node packages/herdr-app/scripts/check-mod.ts          # 그래프 칸을 Herdr 앱 mod로 모아 herdr-app check (Herdr 앱이 있을 때)
+node packages/orca-app/scripts/stage.ts               # 그래프 칸을 Orca 플러그인 폴더(~/.muwi/.orca-plugin)로 모으기 (Orca가 다시 불러온다)
+node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저장소의 muwi 실행하기 (Orca 쪽은 packages/orca-app/bin/muwi.js)
 ```
 
 두 가지를 조심하세요.
 
-- `muwi setup`은 `$MUWI_DIR`과 관계없이 홈 폴더(`~/.local/bin`, Herdr 앱의 mod 폴더)에 설치합니다. 시험 삼아 실행했다면 `muwi setup --remove`로 되돌리세요.
-- 테스트는 멀티플렉서를 실제로 호출하지 않습니다. 코어의 테스트는 시험용 터미널 연결(`packages/core/tests/fake-terminals.ts`)을 쓰고, `@muwi/herdr`의 테스트는 `MUWI_HC`와 `MUWI_HERDR_APP`으로 `hc`와 `herdr-app` 대신 쓸 스크립트를 지정합니다. `loadView`와 `loadBoard`를 테스트할 때는 빈 환경을 넘기세요.
+- `muwi setup`은 `$MUWI_DIR`과 관계없이 홈 폴더(`~/.local/bin`, Herdr 앱의 mod 폴더)에 설치하고, Orca가 켜져 있으면 Orca에 그래프 패널을 알립니다. 시험 삼아 실행했다면 `muwi setup --remove`로 되돌리세요.
+- 테스트는 멀티플렉서를 실제로 호출하지 않습니다. 코어의 테스트는 시험용 터미널 연결(`packages/core/tests/fake-terminals.ts`)을 쓰고, `@muwi/herdr`의 테스트는 `MUWI_HC`와 `MUWI_HERDR_APP`으로 `hc`와 `herdr-app` 대신 쓸 스크립트를, `@muwi/orca`·`@muwi/orca-app`의 테스트는 `MUWI_ORCA`로 `orca` 대신 쓸 스크립트를 지정합니다. `loadView`와 `loadBoard`를 테스트할 때는 빈 환경을 넘기세요.
 
 ## 폴더 구성
 
-패키지는 셋입니다. 코어(`@muwi/core`)가 기록하고 판단하는 일을 모두 하고, 어느 멀티플렉서나 앱을 쓰는지 모릅니다. 터미널 연결(`@muwi/herdr`)은 멀티플렉서와 이야기만 하고, 보기(`@muwi/herdr-app`)는 기록을 그리기만 합니다. 둘 다 코어의 규격(`packages/core/src/plugins.ts`)을 채웁니다.
+코어(`@muwi/core`)가 기록하고 판단하는 일을 모두 하고, 어느 멀티플렉서나 앱을 쓰는지 모릅니다. 터미널 연결(`@muwi/herdr`, `@muwi/orca`)은 멀티플렉서와 이야기만 하고, 보기(`@muwi/herdr-app`, `@muwi/orca-app`)는 기록을 그리기만 합니다. 둘 다 코어의 규격(`packages/core/src/plugins.ts`)을 채웁니다. 그래프 칸은 하나(`packages/core/ui/`)이고, Herdr 앱에는 mod로, Orca에는 Herdr 앱의 화면 API를 흉내 낸 플러그인 패널로 들어갑니다.
 
 | 경로 | 내용 |
 | --- | --- |
@@ -43,6 +44,7 @@ node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저�
 | `packages/core/src/setup.ts` | `muwi setup` |
 | `packages/core/src/connectors/` | AI 도구 커넥터 (도구 표 `tools.ts`, 커넥터 규격 `types.ts`) |
 | `packages/core/connectors/` | 도구에 넣는 플러그인 파일 (OpenCode, Kilo, Pi, oh-my-pi, Hermes) |
+| `packages/core/ui/` | 그래프 칸 (`main.js`, 배치·타임라인 계산 모듈, 아이콘). Herdr 앱의 화면 API(`gpui-kit`, `herdr`)로 그립니다 |
 | `packages/core/hooks/` | 훅 스크립트(`tool.sh`. 모든 도구의 훅이 `tool.sh <도구>`로 부른다)와 세션 지침(`instructions.md`) |
 | `packages/core/skills/muwi/` | 사용법 skill: 계획 적는 방법, 맡기는 방법, 기록 진단 절차 |
 | `packages/herdr/` | Herdr 터미널 연결 (npm 이름 `@muwi/herdr`). 의존 패키지: `@muwi/core` |
@@ -53,8 +55,12 @@ node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저�
 | `packages/herdr-app/bin/muwi.js` | Herdr 터미널 연결과 Herdr 앱 보기를 붙인 `muwi` 명령 |
 | `packages/herdr-app/src/view.ts` | 보기 규격의 Herdr 앱 구현: 명령, 설정, board에 더할 값, 설치 |
 | `packages/herdr-app/src/commands.ts` | `open`, `layout` |
-| `packages/herdr-app/src/screen.ts`, `src/preview.ts`, `src/install.ts` | `muwi layout`(Herdr 레이아웃에 muwi 칸 넣기), 설정 화면의 그림, 그래프 칸 설치 |
-| `packages/herdr-app/app/muwi/` | Herdr 앱의 그래프 칸 |
+| `packages/herdr-app/src/screen.ts`, `src/preview.ts`, `src/install.ts` | `muwi layout`(Herdr 레이아웃에 muwi 칸 넣기), 설정 화면의 그림, 그래프 칸 설치 (`app/muwi/mod.json`과 `@muwi/core/ui`를 mod 폴더에 모은다) |
+| `packages/orca/` | Orca 터미널 연결 (npm 이름 `@muwi/orca`, 명령 `muwi-orca`). 의존 패키지: `@muwi/core` |
+| `packages/orca/src/terminals.ts`, `src/orca.ts` | 터미널 연결 규격의 Orca 구현, `orca` 명령 호출 |
+| `packages/orca-app/` | Orca 보기 (npm 이름 `@muwi/orca-app`, 명령 `muwi-orca`). 의존 패키지: `@muwi/core`, `@muwi/orca` |
+| `packages/orca-app/src/view.ts`, `src/plugin.ts` | 보기 규격의 Orca 구현(설치와 승인), 플러그인 폴더 만들기 |
+| `packages/orca-app/app/muwi/` | Orca 플러그인: 매니페스트, 패널 입구(`index.html`, `boot.js`), Herdr 앱 화면 API 흉내(`gpui.js`, `herdr.js`), Orca에서 상태를 모으고 muwi를 부르는 워커(`worker.mjs`) |
 | `packages/*/tests/` | 테스트. 코어의 테스트는 화면 없이(또는 시험용 화면으로) 돕니다 |
 | `scripts/build.mjs`, `scripts/check-package.mjs` | 배포할 패키지 만들기, 만든 패키지를 npm으로 깔아서 확인하기 |
 | `scripts/release.mjs`, `.github/workflows/release.yml` | 릴리스: 버전 커밋과 태그 만들기(`pnpm release`), 태그를 받아 npm에 올리기 |
@@ -81,12 +87,13 @@ node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저�
 | 동작 | 테스트 |
 | 명령이나 옵션 | `muwi --help`, [명령어](docs/reference/commands.md), 사용법 skill |
 | 기록 형식 | `SCHEMA`, [기록 파일](docs/reference/records.md) |
-| 그래프 칸 | `packages/herdr-app/app/muwi/main.js`의 견본 자료(`SAMPLE`), [그래프 화면](docs/reference/graph.md). `herdr-app check packages/herdr-app/app/muwi`가 통과하는지와 Herdr 앱에서 직접 보는 것까지 확인하세요 |
+| 그래프 칸 | `packages/core/ui/main.js`의 견본 자료(`SAMPLE`), [그래프 화면](docs/reference/graph.md). `node packages/herdr-app/scripts/check-mod.ts`가 통과하는지와 Herdr 앱에서 직접 보는 것까지 확인하세요. 새 화면 API를 쓰면 Orca의 흉내(`packages/orca-app/app/muwi/gpui.js`, `herdr.js`)에도 넣고 Orca에서 봅니다 (`~/.muwi/.orca-plugin-check` 파일을 두면 패널이 견본 자료를 그립니다. `orca plugin shot local.muwi --panel graph`로 찍을 수 있습니다) |
 | Herdr 화면 바꾸기 | `packages/herdr-app/src/screen.ts`의 `placeMuwi` 테스트(`tests/screen.test.ts`), [설치와 설정](docs/reference/setup.md#herdr-앱-화면) |
 | 훅 | 커넥터의 훅 목록(`packages/core/src/connectors/`), [동작 원리](docs/how-it-works.md#훅이-하는-일) |
-| 터미널 연결·보기 규격 | `packages/core/src/plugins.ts`, `@muwi/herdr`·`@muwi/herdr-app`의 구현, 코어의 시험용 연결과 보기(`tests/fake-terminals.ts`, `tests/fake-view.ts`), [동작 원리](docs/how-it-works.md#터미널-연결과-보기) |
+| 터미널 연결·보기 규격 | `packages/core/src/plugins.ts`, `@muwi/herdr`·`@muwi/herdr-app`·`@muwi/orca`·`@muwi/orca-app`의 구현, 코어의 시험용 연결과 보기(`tests/fake-terminals.ts`, `tests/fake-view.ts`), [동작 원리](docs/how-it-works.md#터미널-연결과-보기) |
 | `muwi board`의 모양 | `BOARD_VERSION`(`packages/core/src/board.ts`), 그래프 칸(`main.js`) |
 | 배포할 파일 | `scripts/build.mjs`가 옮기는 목록, `pnpm check:package` |
+| 패키지 추가 | `scripts/build.mjs`, `scripts/release.mjs`의 목록, `.github/workflows/release.yml`이 올리는 순서, `pnpm check:package`. 처음 올리는 패키지는 `pnpm release stage`로 npm에 자리를 잡습니다 |
 
 커밋은 역할별로 나누고 `feat(범위): 설명`, `fix`, `docs`, `test`, `chore` 형식으로 쓰세요.
 
@@ -118,8 +125,8 @@ node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저�
 | 새 세션 | `muwi run`으로 띄운 세션 |
 | 서브에이전트 | 세션 안에서 띄운 보조 에이전트 |
 | 그래프 칸 | Herdr 앱에서 muwi가 그리는 화면 |
-| 터미널 연결 | 세션들이 도는 멀티플렉서와 이야기하는 모듈. 지금은 Herdr (`@muwi/herdr`) |
-| 보기 | 기록을 그려 보여 주는 모듈. 지금은 Herdr 앱 (`@muwi/herdr-app`) |
+| 터미널 연결 | 세션들이 도는 멀티플렉서와 이야기하는 모듈. 지금은 Herdr (`@muwi/herdr`)와 Orca (`@muwi/orca`) |
+| 보기 | 기록을 그려 보여 주는 모듈. 지금은 Herdr 앱 (`@muwi/herdr-app`)과 Orca (`@muwi/orca-app`) |
 | 커넥터 | 한 AI 도구를 muwi에 끼우는 것. 그 도구의 훅 입력을 공통 사건으로 바꾸고, 지침·사용법·훅을 그 도구에 넣는다 |
 
 ## 버전 올리기
@@ -140,7 +147,7 @@ node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저�
    - 좁은 칸에서 노드 이름이 잘리던 것을 고쳤습니다.
    ```
 
-   패키지별 소제목(`### @muwi/core`, `### @muwi/herdr`, `### @muwi/herdr-app`, 여럿에 해당하면 `### 공통`) 아래를 `#### 추가`, `#### 변경`, `#### 뺌`, `#### 수정`으로 나눕니다. 코드가 아니라 쓰는 사람이 겪는 변화로 적습니다.
+   패키지별 소제목(`### @muwi/core`, `### @muwi/herdr`, `### @muwi/orca`, `### @muwi/herdr-app`, `### @muwi/orca-app`, 여럿에 해당하면 `### 공통`) 아래를 `#### 추가`, `#### 변경`, `#### 뺌`, `#### 수정`으로 나눕니다. 코드가 아니라 쓰는 사람이 겪는 변화로 적습니다.
 
 2. CHANGELOG.md만 고친 채로 main에서 실행하세요.
 
@@ -154,7 +161,7 @@ node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저�
 3. 태그를 받은 GitHub Actions([release.yml](.github/workflows/release.yml))가 나머지를 합니다.
    - 태그, 패키지 버전, CHANGELOG가 맞는지 확인합니다.
    - `pnpm test`와 `pnpm check:package`를 돌립니다.
-   - 코어, `@muwi/herdr`, `@muwi/herdr-app` 순서로 npm에 올립니다. 토큰 없이 Trusted Publishing으로 올리고 provenance를 붙입니다. 이미 올라간 패키지는 건너뛰므로, 중간에 멈췄으면 그 실행을 다시 돌리면 됩니다.
+   - 코어, `@muwi/herdr`, `@muwi/orca`, `@muwi/herdr-app`, `@muwi/orca-app` 순서로 npm에 올립니다. 토큰 없이 Trusted Publishing으로 올리고 provenance를 붙입니다. 이미 올라간 패키지는 건너뛰므로, 중간에 멈췄으면 그 실행을 다시 돌리면 됩니다.
    - CHANGELOG의 그 섹션으로 GitHub 릴리스를 만듭니다.
 
    `0.8.0-beta.1`처럼 `-`가 붙은 시험판은 `latest`가 아니라 `beta` 같은 이름의 태그로 올라갑니다.
