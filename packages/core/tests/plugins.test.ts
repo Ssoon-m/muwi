@@ -71,6 +71,30 @@ test('살아 있는 터미널: 한쪽 멀티플렉서가 꺼져 목록을 주지
   assert.equal(liveTerminals({}), null);
 });
 
+test('살아 있는 터미널: 알고 싶은 터미널을 주면 그 터미널을 맡은 연결에만 묻는다. 어느 연결도 자기 것이라고 하지 않는 주소는 모두에게 묻는다', () => {
+  const asked: string[] = [];
+  const counted = (t: Terminals) => ({ ...t, list: (env: NodeJS.ProcessEnv) => (asked.push(t.name), t.list!(env)) });
+  setTerminals([counted(fake('herdr', 't', 'HC_TERMINAL_ID', { list: ['t3c'] })), counted(fake('orca', 'term_', 'ORCA_TERMINAL_HANDLE', { list: ['term_a'] }))]);
+  // Herdr 터미널만 물으면 Orca를 부르지 않는다
+  const herdrOnly = liveTerminals({}, ['t3c', 't9z'])!;
+  assert.deepEqual(asked, ['herdr']);
+  assert.equal(herdrOnly.get('t3c')?.agent, 'working');
+  assert.equal(herdrOnly.knows('t9z'), true);
+  // 묻지 않은 연결의 터미널은 모른다 (닫혔다고 하지 않는다)
+  assert.equal(herdrOnly.knows('term_a'), false);
+  asked.length = 0;
+  // 어느 연결의 주소 꼴도 아닌 것: 모두에게 묻고, 모두 답했으면 안다
+  const odd = liveTerminals({}, ['%3'])!;
+  assert.deepEqual(asked, ['herdr', 'orca']);
+  assert.equal(odd.knows('%3'), true);
+  assert.equal(odd.get('%3'), undefined);
+  asked.length = 0;
+  // 알고 싶은 것이 없으면 아무에게도 묻지 않는다
+  assert.equal(liveTerminals({}, []), null);
+  assert.deepEqual(asked, []);
+  setTerminals(null);
+});
+
 test('불러오기: 환경 변수로 준 것을 먼저, setup이 적어 둔 것을 뒤에 붙이고, 같은 패키지는 한 번만 붙는다. 예전 판의 문자열 하나도 읽는다', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-plugins-'));
   const mod = (file: string, body: string) => {

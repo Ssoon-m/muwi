@@ -5,6 +5,7 @@
 //   보내기·읽기·닫기   orca terminal send, read --screen, close
 // Orca는 띄운 터미널을 나중에 옮길 수 없다. 그래서 놓을 곳을 띄우면서 정하고(placed), arrange는 없다.
 // 무엇을 띄울지, 세션이 닫혔는지는 코어가 정한다. 여기서는 Orca에 전하고 답을 옮길 뿐이다.
+import fs from 'node:fs';
 import type { AgentState, Spot, TerminalState, Terminals } from '@muwi/core/plugins';
 import { commandLine, orca } from './orca.ts';
 
@@ -23,6 +24,34 @@ function workspaces(cwd: string, env: NodeJS.ProcessEnv): string[] {
 
 const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
 
+/** Orca에 새 터미널을 열게 하고 그 주소를 돌려준다. command: 그 터미널의 셸에 칠 명령 */
+function launchWith(command: string, o: Parameters<NonNullable<Terminals['launch']>>[0], env: NodeJS.ProcessEnv): { terminal: string; name: string; placed: boolean } {
+  // 부른 터미널 옆이나 아래: 그 칸을 나눈다. 새 칸에 키보드가 간다 (Orca에서 되돌릴 방법이 없다)
+  const direction = o.spot ? DIRECTION[o.spot] : undefined;
+  if (direction && o.near && ADDRESS.test(o.near)) {
+    const r = orca(['terminal', 'split', '--terminal', o.near, '--direction', direction, '--command', command, '--keep-open'], env, 60_000);
+    if (!r.ok) throw new Error(r.error);
+    const terminal = str(r.result?.split?.handle) ?? str(r.result?.terminal?.handle);
+    if (!terminal) throw new Error('Orca가 새 칸의 주소를 알려 주지 않았어요');
+    return { terminal, name: o.name, placed: true };
+  }
+  // 새 탭: 키보드는 옮기지 않는다. 놓을 곳이 없어도 Orca는 터미널을 탭으로 연다
+  let last = '';
+  for (const where of workspaces(o.cwd, env)) {
+    const r = orca(['terminal', 'create', '--worktree', where, '--title', o.name, '--command', command, '--keep-open'], env, 60_000);
+    if (!r.ok) {
+      last = r.error;
+      // 그 작업 공간을 Orca가 모르면 다음 것으로. 다른 실패는 그대로 알린다
+      if (r.code === 'selector_not_found' || r.code === 'invalid_argument') continue;
+      throw new Error(r.error);
+    }
+    const terminal = str(r.result?.terminal?.handle);
+    if (!terminal) throw new Error('Orca가 새 터미널의 주소를 알려 주지 않았어요');
+    return { terminal, name: o.name, placed: o.spot === 'tab' };
+  }
+  throw new Error(last || 'Orca에서 터미널을 열 작업 공간을 찾지 못했어요');
+}
+
 const orcaTerminals: Terminals = {
   name: 'Orca',
   package: '@muwi/orca',
@@ -33,6 +62,8 @@ const orcaTerminals: Terminals = {
   list(env) {
     const listed = orca(['terminal', 'list'], env, 5000);
     if (!listed.ok) return null;
+    // 목록이 잘렸으면(Orca는 기본 200개까지 준다) 빠진 터미널이 닫혔는지 모른다. 모른다고 한다
+    if (listed.result?.truncated) return null;
     const terminals: Record<string, unknown>[] = Array.isArray(listed.result?.terminals) ? listed.result.terminals : [];
     // 에이전트 상태는 Orca의 훅이 알려 준 만큼만 있다. 묻지 못하면 상태 없이 터미널만 준다
     const agents = orca(['agent', 'list'], env, 5000);
@@ -55,31 +86,14 @@ const orcaTerminals: Terminals = {
       }) satisfies TerminalState[];
   },
   launch(o, env) {
-    const command = commandLine(o.cwd, o.argv, o.env);
-    // 부른 터미널 옆이나 아래: 그 칸을 나눈다. 새 칸에 키보드가 간다 (Orca에서 되돌릴 방법이 없다)
-    const direction = o.spot ? DIRECTION[o.spot] : undefined;
-    if (direction && o.near && ADDRESS.test(o.near)) {
-      const r = orca(['terminal', 'split', '--terminal', o.near, '--direction', direction, '--command', command, '--keep-open'], env, 60_000);
-      if (!r.ok) throw new Error(r.error);
-      const terminal = str(r.result?.split?.handle) ?? str(r.result?.terminal?.handle);
-      if (!terminal) throw new Error('Orca가 새 칸의 주소를 알려 주지 않았어요');
-      return { terminal, name: o.name, placed: true };
+    const { command, file } = commandLine(o.cwd, o.argv, o.env);
+    try {
+      return launchWith(command, o, env);
+    } catch (e) {
+      // 터미널을 열지 못했다: 실행되지 않을 스크립트를 지운다 (열렸으면 스크립트가 스스로 지운다)
+      fs.rmSync(file, { force: true });
+      throw e;
     }
-    // 새 탭: 키보드는 옮기지 않는다. 놓을 곳이 없어도 Orca는 터미널을 탭으로 연다
-    let last = '';
-    for (const where of workspaces(o.cwd, env)) {
-      const r = orca(['terminal', 'create', '--worktree', where, '--title', o.name, '--command', command, '--keep-open'], env, 60_000);
-      if (!r.ok) {
-        last = r.error;
-        // 그 작업 공간을 Orca가 모르면 다음 것으로. 다른 실패는 그대로 알린다
-        if (r.code === 'selector_not_found' || r.code === 'invalid_argument') continue;
-        throw new Error(r.error);
-      }
-      const terminal = str(r.result?.terminal?.handle);
-      if (!terminal) throw new Error('Orca가 새 터미널의 주소를 알려 주지 않았어요');
-      return { terminal, name: o.name, placed: o.spot === 'tab' };
-    }
-    throw new Error(last || 'Orca에서 터미널을 열 작업 공간을 찾지 못했어요');
   },
   send: (terminal, text, env) => orca(['terminal', 'send', '--terminal', terminal, '--text', text, '--enter'], env).ok,
   read(terminal, env) {

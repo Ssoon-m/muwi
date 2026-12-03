@@ -1,8 +1,11 @@
 // Orca 플러그인 워커가 Orca의 답을 Herdr 모양으로 바꾸는 것: 키보드가 있는 터미널 짐작, 에이전트·칸 목록, 실행해도 되는 명령
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { commandLine, focusFrom, hostState, isMuwi, openPlaces, orcaCandidates } from '../app/muwi/worker.mjs';
+import { commandLine, focusFrom, hostState, muwiProgram, openPlaces, orcaCandidates } from '../app/muwi/worker.mjs';
 
 const leaf = (tab: string, leafId: string, handle: string, active = false) => ({ type: 'terminal', handle, tabId: tab, leafId, connected: true, active });
 /** orca terminal list --include-visual-layouts의 visualLayouts 모양 (작업 공간 하나에 탭 묶음 하나) */
@@ -56,21 +59,58 @@ test('Herdr 모양의 상태: 붙어 있는 터미널만, 에이전트 상태는
 });
 
 test('패널이 실행해 달라는 것은 ~/.local/bin/muwi뿐이다', () => {
-  assert.equal(isMuwi('/h/.local/bin/muwi', ['board'], '/h/.local/bin/muwi'), true);
-  assert.equal(isMuwi('/bin/sh', ['-c', 'rm -rf ~'], '/h/.local/bin/muwi'), false);
-  assert.equal(isMuwi('/h/.local/bin/muwi2', [], '/h/.local/bin/muwi'), false);
+  const posix = { muwi: '/h/.local/bin/muwi', win: false };
+  assert.equal(muwiProgram('/h/.local/bin/muwi', ['board'], posix), '/h/.local/bin/muwi');
+  assert.equal(muwiProgram('/bin/sh', ['-c', 'rm -rf ~'], posix), null);
+  assert.equal(muwiProgram('/h/.local/bin/muwi2', [], posix), null);
+  assert.equal(muwiProgram('cmd.exe', ['/d', '/c', '/h/.local/bin/muwi', 'board'], posix), null);
 });
 
-test('새 탭에서 칠 명령: 그 폴더에서 프로그램을 그대로 실행한다', { skip: process.platform === 'win32' ? 'bash가 없을 수 있다' : false }, () => {
+test('Windows: cmd.exe /d /c muwi.cmd만 받고, cmd.exe는 시스템의 것을 쓰고, cmd가 명령으로 읽을 글자가 든 인자는 받지 않는다', () => {
+  const muwi = 'C:\\Users\\u\\.local\\bin\\muwi.cmd';
+  const comspec = 'C:\\Windows\\System32\\cmd.exe';
+  const win = { muwi, win: true, comspec };
+  assert.equal(muwiProgram('cmd.exe', ['/d', '/c', muwi, 'board', '--work', 'shop-1'], win), comspec);
+  assert.equal(muwiProgram('C:\\WINDOWS\\system32\\CMD.EXE', ['/d', '/c', muwi, 'board'], win), comspec);
+  // 다른 자리의 cmd.exe
+  assert.equal(muwiProgram('C:\\tmp\\cmd.exe', ['/d', '/c', muwi, 'board'], win), null);
+  // muwi.cmd가 아닌 것
+  assert.equal(muwiProgram('cmd.exe', ['/d', '/c', 'calc'], win), null);
+  // cmd가 명령으로 읽는 글자
+  for (const bad of ['x&calc', 'a|b', 'a>b', '%PATH%', 'a^b', 'hi!', 'say "x"', 'a\nb']) {
+    assert.equal(muwiProgram('cmd.exe', ['/d', '/c', muwi, 'title', bad], win), null, bad);
+  }
+});
+
+test('새 탭에서 칠 명령: 어느 셸에서 쳐도 그 폴더에서 프로그램을 그대로 실행하고, 스크립트는 스스로 지워진다', { skip: process.platform === 'win32' ? 'sh가 없을 수 있다' : false }, () => {
   const args = ['이어서 해줘\n둘째 줄!', "it's"];
-  const r = spawnSync('bash', ['-c', commandLine([process.execPath, '-e', 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))', ...args], '/')], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout), ['/', ...args]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-open-'));
+  try {
+    for (const shell of ['bash', 'zsh', 'sh', 'fish']) {
+      if (spawnSync(shell, ['-c', 'true']).error) continue;
+      const { command, file } = commandLine([process.execPath, '-e', 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))', ...args], '/', { dir, win: false });
+      assert.doesNotMatch(command, /\n|\$'/);
+      const r = spawnSync(shell, ['-c', command], { encoding: 'utf8' });
+      assert.equal(r.status, 0, `${shell}: ${r.stderr}`);
+      assert.deepEqual(JSON.parse(r.stdout), ['/', ...args], shell);
+      assert.equal(fs.existsSync(file), false, shell);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.throws(() => commandLine(['claude'], null, { dir, win: true }), /needs sh/);
 });
 
 test('Orca CLI는 워커를 띄운 Orca 앱에 든 것을 먼저 찾는다', () => {
   const list = orcaCandidates({}, '/Applications/Orca.app/Contents/MacOS/Orca', 'darwin');
   assert.equal(list[0], '/Applications/Orca.app/Contents/Resources/bin/orca');
+  // Linux: 앱의 CLI는 orca-ide다. 맨 orca(GNOME 화면 낭독기일 수 있다)는 찾지 않는다
+  const linux = orcaCandidates({}, '/opt/Orca/orca', 'linux');
+  assert.equal(linux[0], '/opt/Orca/resources/bin/orca-ide');
+  assert.ok(!linux.includes('orca'));
+  // Windows: 앱의 resources\\bin\\orca.exe. Orca가 알려 준 CLI(ORCA_CLI_COMMAND)가 있으면 그것이 먼저다
+  assert.equal(orcaCandidates({}, 'C:\\Orca\\Orca.exe', 'win32')[0], 'C:\\Orca\\resources\\bin\\orca.exe');
+  assert.equal(orcaCandidates({ ORCA_CLI_COMMAND: 'C:\\x\\orca.exe' }, 'C:\\Orca\\Orca.exe', 'win32')[0], 'C:\\x\\orca.exe');
   assert.equal(orcaCandidates({ MUWI_ORCA: '/fake/orca.cjs' }, '/x', 'linux')[0], '/fake/orca.cjs');
 });
 

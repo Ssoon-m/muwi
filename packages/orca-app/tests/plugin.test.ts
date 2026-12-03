@@ -64,8 +64,41 @@ test('플러그인 폴더: 패널·워커와 @muwi/graph의 그래프 칸을 한
     const manifest = JSON.parse(fs.readFileSync(path.join(to, 'orca-plugin.json'), 'utf8'));
     const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../package.json'), 'utf8'));
     assert.equal(manifest.version, pkg.version);
+    // 릴리스가 package.json만 올려도 놓는 매니페스트는 그 판을 따른다
+    stagePlugin(to, '9.9.9');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(to, 'orca-plugin.json'), 'utf8')).version, '9.9.9');
   } finally {
     fs.rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test('setup: Orca가 받지 않은 까닭에 맞게 알린다. 빼기는 Orca에 이미 없는 것을 실패로 알리지 않는다', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-orca-why-'));
+  const said = (answer: unknown) => {
+    const f = fakeOrca({ status: { ok: true, result: {} }, 'plugin dev load': answer });
+    try {
+      const lines: string[] = [];
+      setupOrca({ dir, env: { ...f.env, HOME: dir }, log: l => lines.push(l), report: true });
+      return lines.join('\n');
+    } finally {
+      f.done();
+    }
+  };
+  try {
+    assert.match(said({ ok: false, error: { code: 'runtime_unavailable', message: 'Orca is not running' } }), /Orca를 켠 뒤/);
+    const disabled = said({ ok: false, error: { code: 'plugin_system_disabled', message: 'Plugins are turned off' } });
+    assert.match(disabled, /Settings > Plugins에서 플러그인을 켠 뒤/);
+    assert.doesNotMatch(disabled, /Orca를 켠 뒤/);
+    assert.match(said({ ok: false, error: { code: 'invalid_manifest', message: 'bad manifest' } }), /받지 않았어요: bad manifest/);
+    const gone = fakeOrca({ 'plugin dev unload': { ok: false, error: { code: 'plugin_not_found', message: 'not loaded' } } });
+    const removed: string[] = [];
+    fs.mkdirSync(path.join(dir, 'p'));
+    removeOrca({ plugin: path.join(dir, 'p') }, { log: l => removed.push(l), env: gone.env });
+    gone.done();
+    assert.deepEqual(removed, []);
+    assert.ok(!fs.existsSync(path.join(dir, 'p')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -81,26 +114,29 @@ test('setup: 승인이 필요하면 대신 승인하지 않고 허락할 것과 
   const ready = fakeOrca({ status: { ok: true, result: {} }, 'plugin dev load': { ok: true, result: { approval: 'already-approved' } } });
   try {
     const lines: string[] = [];
-    const got = setupOrca({ dir, env: pending.env, log: l => lines.push(l), report: true });
-    assert.equal(got?.plugin, path.join(dir, '.orca-plugin'));
-    assert.ok(fs.existsSync(path.join(dir, '.orca-plugin', 'orca-plugin.json')));
+    // 플러그인은 $MUWI_DIR가 아니라 홈의 ~/.muwi에 둔다 (패널의 워커가 ~/.muwi를 본다)
+    const home = { HOME: dir };
+    const plugin = path.join(dir, '.muwi', '.orca-plugin');
+    const got = setupOrca({ dir: path.join(dir, 'records'), env: { ...pending.env, ...home }, log: l => lines.push(l), report: true });
+    assert.equal(got?.plugin, plugin);
+    assert.ok(fs.existsSync(path.join(plugin, 'orca-plugin.json')));
     assert.match(lines.join('\n'), /Get notified when agent status changes/);
     assert.match(lines.join('\n'), /orca plugin dev load \/x --approve ap1-abc/);
     // --approve를 붙여 다시 부르지 않았다
     assert.ok(pending.calls().every(c => !c.includes('--approve')));
     // 업데이트 뒤 훅이 다시 맞출 때는 묻지도 알리지도 않는다
     const quiet: string[] = [];
-    setupOrca({ dir, env: pending.env, log: l => quiet.push(l) });
+    setupOrca({ dir, env: { ...pending.env, ...home }, log: l => quiet.push(l) });
     assert.deepEqual(quiet, []);
     const ok: string[] = [];
-    setupOrca({ dir, env: ready.env, log: l => ok.push(l), report: true });
+    setupOrca({ dir, env: { ...ready.env, ...home }, log: l => ok.push(l), report: true });
     assert.match(ok.join('\n'), /Task graph/);
     const none: string[] = [];
     assert.equal(setupOrca({ dir, env: { ...process.env, MUWI_ORCA: path.join(dir, 'no-such-orca') }, log: l => none.push(l) }), null);
     assert.match(none.join('\n'), /Orca 앱이 없어/);
     // 빼기: Orca에서 내리고 폴더를 지운다
-    removeOrca({ plugin: path.join(dir, '.orca-plugin') }, { log: () => {} });
-    assert.ok(!fs.existsSync(path.join(dir, '.orca-plugin')));
+    removeOrca({ plugin }, { log: () => {}, env: pending.env });
+    assert.ok(!fs.existsSync(plugin));
   } finally {
     pending.done();
     ready.done();

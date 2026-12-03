@@ -3,6 +3,8 @@
 //   muwi setup이 플러그인 폴더를 놓고 Orca에 알린다. Orca가 처음 한 번 승인을 묻는다 (플러그인이 내 계정으로 Node 워커를 돌린다).
 //   승인은 사람이 한다: 터미널에서 muwi setup을 실행했으면 허락할 것을 보여 주고 묻고, 아니면 승인하는 명령을 알린다.
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { View, ViewInstall } from '@muwi/core/plugins';
 import { orca } from '@muwi/orca/orca';
 import { approvalOf, loadPlugin, pluginDir, stagePlugin, unloadPlugin } from './plugin.ts';
@@ -35,7 +37,8 @@ export function setupOrca(o: { dir: string; env: NodeJS.ProcessEnv; log: (line: 
     o.log('Orca 앱이 없어 그래프 패널은 건너뛰었어요.');
     return null;
   }
-  const plugin = stagePlugin(pluginDir(o.dir));
+  // 다른 설치물처럼 홈에 둔다 ($MUWI_DIR와 관계없다). 패널의 워커도 ~/.muwi를 본다
+  const plugin = stagePlugin(pluginDir(path.join(o.env.HOME || o.env.USERPROFILE || os.homedir(), '.muwi')));
   const installed = { plugin };
   let r = loadPlugin(plugin, o.env);
   if (r.ok) {
@@ -59,16 +62,19 @@ export function setupOrca(o: { dir: string; env: NodeJS.ProcessEnv; log: (line: 
     if (a.command) o.log(`나중에 켜려면: ${a.command}`);
     return installed;
   }
-  // Orca가 꺼져 있으면 알리지 못한다. 파일은 놓았으니 켠 뒤 다시 실행하면 된다
-  o.log(`Orca에 그래프 패널을 알리지 못했어요 (${r.error}). Orca를 켠 뒤 muwi setup을 다시 실행하세요.`);
+  // 파일은 놓았으니 까닭을 풀고 다시 실행하면 된다
+  if (r.code === 'runtime_unavailable' || r.code === 'failed') o.log(`Orca에 그래프 패널을 알리지 못했어요 (${r.error}). Orca를 켠 뒤 muwi setup을 다시 실행하세요.`);
+  else if (r.code === 'plugin_system_disabled') o.log('Orca에서 플러그인이 꺼져 있어요. Orca의 Settings > Plugins에서 플러그인을 켠 뒤 muwi setup을 다시 실행하세요.');
+  else o.log(`Orca가 그래프 패널을 받지 않았어요: ${r.error}`);
   return installed;
 }
 
 /** 넣은 것을 뺀다: Orca에서 내리고 플러그인 폴더를 지운다 */
-export function removeOrca(installed: ViewInstall, o: { log: (line: string) => void }) {
+export function removeOrca(installed: ViewInstall, o: { log: (line: string) => void; env?: NodeJS.ProcessEnv }) {
   if (!installed.plugin) return;
-  const r = unloadPlugin(installed.plugin, process.env);
-  if (!r.ok && r.code !== 'not_found') o.log(`Orca에서 그래프 패널을 내리지 못했어요 (${r.error}). Orca의 Settings > Plugins에서 지울 수 있어요.`);
+  const r = unloadPlugin(installed.plugin, o.env ?? process.env);
+  // not_found: orca 명령이 없다, plugin_not_found: Orca에 이미 없다 (Settings에서 지웠다)
+  if (!r.ok && r.code !== 'not_found' && r.code !== 'plugin_not_found') o.log(`Orca에서 그래프 패널을 내리지 못했어요 (${r.error}). Orca의 Settings > Plugins에서 지울 수 있어요.`);
   fs.rmSync(installed.plugin, { recursive: true, force: true });
 }
 

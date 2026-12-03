@@ -395,6 +395,28 @@ test('muwi board: 보기가 터미널과 대화를 잇도록 터미널마다 지
   assert.deepEqual(JSON.parse(muwi(['board']).out).owners, { t2: 'lead', t4: 'new' });
 });
 
+test('muwi board: 터미널 연결이 여럿이면(Herdr와 Orca를 함께) 그래프에 나오는 터미널이 살아 있는지 알려 준다. 맡은 연결에만 묻는다', () => {
+  const { dir, muwi } = bench();
+  assert.equal(muwi(['run', 'impl', '구현해줘']).code, 0);
+  // 연결이 하나면 보기가 스스로 보므로 주지 않는다
+  assert.equal(JSON.parse(muwi(['board'], live([{ terminal: 't7' }])).out).terminalStates, undefined);
+  // 다른 앱의 연결: term_로 시작하는 주소만 제 것이다. 목록을 물으면 적어 둔다
+  const other = path.join(dir, 'other-terminals.mjs');
+  const asked = path.join(dir, 'other-asked');
+  fs.writeFileSync(other, `import fs from 'node:fs';
+export default { name: '다른 앱', package: '@muwi/other', place: () => null, owns: t => t.startsWith('term_'),
+  list: env => (fs.appendFileSync(${JSON.stringify(asked)}, 'x'), []) };
+`);
+  const both = { MUWI_TERMINALS: [FAKE, other].join(path.delimiter) };
+  // 계획을 낸 세션(lead)은 t2, 맡긴 세션은 t7. t7만 떠 있다
+  const states = JSON.parse(muwi(['board'], { ...both, ...live([{ terminal: 't7' }]) }).out).terminalStates;
+  assert.deepEqual(states, { t2: 'closed', t7: 'alive' });
+  // Herdr 쪽 터미널만 나오므로 다른 앱에는 묻지 않았다
+  assert.equal(fs.existsSync(asked), false);
+  // 그 앱이 꺼져 목록을 주지 못하면 모른다 (닫혔다고 하지 않는다)
+  assert.deepEqual(JSON.parse(muwi(['board'], both).out).terminalStates, { t2: 'unknown', t7: 'unknown' });
+});
+
 test('muwi board: --work를 여러 번 주면 그 작업들의 그래프를 모두 준다 (첫 작업이 고른 작업, 없는 작업은 뺀다)', () => {
   const { muwi } = bench();
   const plan = JSON.stringify({ title: 'QA 수정', nodes: [{ id: 'repro', title: '재현' }, { id: 'fix', title: '수정', after: ['repro'] }] });

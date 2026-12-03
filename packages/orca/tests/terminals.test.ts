@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { readEvents } from '@muwi/core/store';
-import { commandLine, shellQuote } from '../src/orca.ts';
+import { commandLine, launcher, orcaCommands, shellQuote } from '../src/orca.ts';
 import orcaTerminals from '../src/terminals.ts';
 
 /**
@@ -40,6 +40,20 @@ process.exit(answer.ok ? 0 : 1);
 
 /** @muwi/orca의 muwi 명령 (npm이 거는 이름은 muwi-orca): Orca 터미널 연결을 붙인 muwi */
 const CLI = path.resolve(import.meta.dirname, '../bin/muwi.js');
+
+/**
+ * orca에 준 --command들. 새 터미널의 셸에 칠 명령은 sh 스크립트를 실행하는 짧은 명령이다.
+ * 흉내 낸 orca는 그 스크립트를 실행하지 않으므로 스크립트를 읽고 지운다 (없으면 null)
+ */
+function launched(calls: string[][]): { command: string; script: string | null }[] {
+  return calls.filter(c => c.includes('--command')).map(c => {
+    const command = c[c.indexOf('--command') + 1];
+    const file = command.match(/^exec sh (\S+)$/)?.[1] ?? '';
+    const script = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    fs.rmSync(file, { force: true });
+    return { command, script };
+  });
+}
 
 const ok = (result: unknown) => ({ ok: true, result });
 const fail = (code: string, message: string) => ({ ok: false, error: { code, message } });
@@ -95,12 +109,20 @@ test('띄우기: 옆·아래는 부른 칸을 나누고 놓았다고 알린다. 
     assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'beside', near: 'term_me' }, env), { terminal: 'term_new1', name: 'impl', placed: true });
     assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'below', near: 'term_me' }, env), { terminal: 'term_new2', name: 'impl', placed: true });
     assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'tab', near: 'term_me' }, env), { terminal: 'term_new3', name: 'impl', placed: true });
-    const command = commandLine(o.cwd, o.argv, o.env);
-    assert.deepEqual(f.calls(), [
-      ['terminal', 'split', '--terminal', 'term_me', '--direction', 'horizontal', '--command', command, '--keep-open', '--json'],
-      ['terminal', 'split', '--terminal', 'term_me', '--direction', 'vertical', '--command', command, '--keep-open', '--json'],
-      ['terminal', 'create', '--worktree', 'id:repo::/w', '--title', 'impl', '--command', command, '--keep-open', '--json'],
+    const calls = f.calls();
+    const sent = launched(calls);
+    const at = (c: string[]) => c.indexOf('--command') + 1;
+    assert.deepEqual(calls.map(c => [...c.slice(0, at(c)), ...c.slice(at(c) + 1)]), [
+      ['terminal', 'split', '--terminal', 'term_me', '--direction', 'horizontal', '--command', '--keep-open', '--json'],
+      ['terminal', 'split', '--terminal', 'term_me', '--direction', 'vertical', '--command', '--keep-open', '--json'],
+      ['terminal', 'create', '--worktree', 'id:repo::/w', '--title', 'impl', '--command', '--keep-open', '--json'],
     ]);
+    // 셸에는 한 줄의 짧은 명령만 친다. 할 일은 띄울 때마다 새 스크립트에 적는다
+    for (const s of sent) {
+      assert.match(s.command, /^exec sh \S+muwi-run-[\w-]+\.sh$/);
+      assert.equal(s.script, launcher(o.cwd, o.argv, o.env));
+    }
+    assert.equal(new Set(sent.map(s => s.command)).size, 3);
   } finally {
     f.done();
   }
@@ -121,6 +143,8 @@ test('띄우기: 놓을 곳이 없으면 탭으로 열되 놓았다고 하지 �
       f.calls().map(c => c[3]),
       ['id:gone', 'path:/w', 'active'],
     );
+    // 열 때까지 같은 스크립트로 해 본다
+    assert.equal(new Set(launched(f.calls()).map(s => s.command)).size, 1);
   } finally {
     f.done();
   }
@@ -130,6 +154,8 @@ test('띄우기: 다른 실패는 그대로 알린다', () => {
   const f = fakeOrca({ 'terminal split': fail('runtime_unavailable', 'Orca is not running') });
   try {
     assert.throws(() => orcaTerminals.launch!({ cwd: '/w', name: 'x', argv: ['claude'], env: {}, spot: 'beside', near: 'term_me' }, f.env), /Orca is not running/);
+    // 열지 못했으면 실행되지 않을 스크립트를 남기지 않는다
+    assert.deepEqual(launched(f.calls()).map(s => s.script), [null]);
   } finally {
     f.done();
   }
@@ -155,18 +181,48 @@ test('보내기·읽기·닫기', () => {
   }
 });
 
-test('Orca 터미널에 칠 명령: 셸이 폴더, 환경 변수, 인자를 그대로 받는다 (따옴표, 줄바꿈, 한글)', { skip: process.platform === 'win32' ? 'Windows에는 bash가 없을 수 있다' : false }, () => {
+test('Orca 터미널에 칠 명령: 어느 셸에서 쳐도 프로그램이 폴더, 환경 변수, 인자를 그대로 받고, 스크립트는 스스로 지워진다', { skip: process.platform === 'win32' ? 'Windows에는 sh가 없을 수 있다' : false }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muwi orca 'q' "));
+  const scripts = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-launch-'));
   try {
     const args = ['한 줄', "it's", '두\n줄!', '$HOME `x` "y"', 'tab\there', ''];
-    const line = commandLine(dir, [process.execPath, '-e', 'console.log(JSON.stringify({ cwd: process.cwd(), work: process.env.MUWI_WORK, args: process.argv.slice(1) }))', ...args], { MUWI_WORK: "a b'c" });
-    // 한 줄로 친다 (줄바꿈이 있으면 셸이 이어지는 줄을 기다린다)
-    assert.equal(line.includes('\n'), false);
-    const r = spawnSync('bash', ['-c', line], { encoding: 'utf8' });
-    assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(JSON.parse(r.stdout), { cwd: fs.realpathSync(dir), work: "a b'c", args });
+    const argv = [process.execPath, '-e', 'console.log(JSON.stringify({ cwd: process.cwd(), work: process.env.MUWI_WORK, args: process.argv.slice(1) }))', ...args];
+    // 사람의 로그인 셸은 zsh, bash, fish… 무엇이든 된다. 셸에 치는 명령에는 셸마다 다른 따옴표($'…' 같은 것)를 쓰지 않는다
+    for (const shell of ['bash', 'zsh', 'sh', 'fish']) {
+      if (spawnSync(shell, ['-c', 'true']).error) continue;
+      const { command, file } = commandLine(dir, argv, { MUWI_WORK: "a b'c" }, { dir: scripts });
+      assert.equal(command.includes('\n'), false);
+      assert.doesNotMatch(command, /\$'/);
+      const r = spawnSync(shell, ['-c', command], { encoding: 'utf8' });
+      assert.equal(r.status, 0, `${shell}: ${r.stderr}`);
+      assert.deepEqual(JSON.parse(r.stdout), { cwd: fs.realpathSync(dir), work: "a b'c", args }, shell);
+      assert.equal(fs.existsSync(file), false, `${shell}: 스크립트가 남았다`);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(scripts, { recursive: true, force: true });
+  }
+});
+
+test('Orca 터미널에 칠 명령: Windows의 Orca 터미널에는 sh가 없어 띄우지 못한다고 알린다', () => {
+  assert.throws(() => commandLine('C:\\w', ['claude'], {}, { platform: 'win32' }), /Windows의 Orca 터미널에서는 아직/);
+});
+
+test('orca 명령 찾기: Orca가 알려 준 CLI가 먼저다. Linux에서는 orca-ide를 찾고 맨 orca(GNOME 화면 낭독기일 수 있다)는 부르지 않는다', () => {
+  assert.deepEqual(orcaCommands({ ORCA_CLI_COMMAND: '/x/orca-ide', ORCA_CLI_BIN_DIR: '/shim' }, 'linux'), ['/x/orca-ide', '/shim/orca', 'orca-ide']);
+  assert.deepEqual(orcaCommands({}, 'linux'), ['orca-ide']);
+  // Windows의 Orca 터미널은 ORCA_CLI_COMMAND만 준다
+  assert.equal(orcaCommands({ ORCA_CLI_COMMAND: 'C:\\Orca\\resources\\bin\\orca.exe' }, 'win32')[0], 'C:\\Orca\\resources\\bin\\orca.exe');
+  assert.ok(orcaCommands({ HOME: '/h' }, 'darwin').includes('/Applications/Orca.app/Contents/Resources/bin/orca'));
+  assert.deepEqual(orcaCommands({ MUWI_ORCA: '/fake.cjs', ORCA_CLI_COMMAND: '/x' }, 'darwin'), ['/fake.cjs']);
+});
+
+test('목록: Orca가 목록을 잘라 주면 빠진 터미널이 닫혔는지 모르므로 목록을 모른다고 한다', () => {
+  const f = fakeOrca({ 'terminal list': ok({ terminals: [{ handle: 'term_a', connected: true }], truncated: true }), 'agent list': ok({ agents: [] }) });
+  try {
+    assert.equal(orcaTerminals.list!(f.env), null);
+  } finally {
+    f.done();
   }
 });
 
@@ -192,7 +248,8 @@ test('@muwi/orca의 muwi: Orca 터미널 안에서 muwi run이 부른 칸을 나
     const split = f.calls().find(c => c[1] === 'split')!;
     assert.deepEqual(split.slice(0, 6), ['terminal', 'split', '--terminal', 'term_me', '--direction', 'horizontal']);
     // 맡은 작업과 노드를 환경 변수로 넘긴다
-    assert.match(split[7], /^cd .+ && exec env .*MUWI_RUN_WORK=w.*MUWI_RUN_NODE=impl/);
+    const [{ script }] = launched([split]);
+    assert.match(script ?? '', /\nexec env .*'MUWI_RUN_WORK=w'.*'MUWI_RUN_NODE=impl'/);
     assert.deepEqual(readEvents(dir, 'w').filter(e => e.type === 'spawn').map(e => [(e as any).terminal, (e as any).from]), [['term_new', 'term_me']]);
   } finally {
     f.done();

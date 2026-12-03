@@ -159,28 +159,36 @@ export function combine(list: Terminals[]): Terminals {
   };
 }
 
-/** 그 터미널을 맡을 연결들: 자기 것이라고 하는 연결, 없으면 다른 연결이 자기 것이라고 하지 않는 것을 받을 수 있는 연결들 (붙은 순서) */
+/**
+ * 그 터미널을 맡을 연결들: 자기 것이라고 하는 연결. 없으면 주소를 가리지 않는 연결들(owns가 없다),
+ * 그것도 없으면 모두 차례로 (주소 대신 이름으로 적힌 터미널 같은 것) (붙은 순서)
+ */
 function ownersOf(list: Terminals[], terminal: string): Terminals[] {
   const owner = list.find(t => t.owns?.(terminal));
-  return owner ? [owner] : list.filter(t => !t.owns);
+  if (owner) return [owner];
+  const open = list.filter(t => !t.owns);
+  return open.length ? open : list;
 }
 
 /**
- * 살아 있는 터미널들. 연결마다 묻고, 그 터미널을 맡은 연결에 묻지 못했으면 그 터미널은 모른다(knows가 false).
+ * 살아 있는 터미널들. 그 터미널을 맡은 연결에 묻지 못했으면 그 터미널은 모른다(knows가 false).
+ * wanted: 알고 싶은 터미널들. 주면 그 터미널을 맡은 연결에만 묻는다 (멀티플렉서를 부르는 값이 크다. Herdr 터미널만 물을 때 Orca를 부르지 않는다).
  * 아무 연결에도 묻지 못했으면 null (그때는 아무 세션도 닫혔다고 하지 않는다)
  */
-export function liveTerminals(env: NodeJS.ProcessEnv = process.env): { get(terminal: string): TerminalState | undefined; knows(terminal: string): boolean } | null {
+export function liveTerminals(
+  env: NodeJS.ProcessEnv = process.env,
+  wanted?: Iterable<string>,
+): { get(terminal: string): TerminalState | undefined; knows(terminal: string): boolean } | null {
   const list = connectors();
   if (!list.length) return null;
-  const asked = list.map(t => ({ t, got: t.list?.(env) ?? null }));
-  if (asked.every(a => a.got === null)) return null;
+  const need = wanted === undefined ? new Set(list) : new Set([...wanted].flatMap(w => ownersOf(list, w)));
+  const asked = list.filter(t => need.has(t)).map(t => ({ t, got: t.list?.(env) ?? null }));
+  if (!asked.length || asked.every(a => a.got === null)) return null;
   const all = new Map(asked.flatMap(a => a.got ?? []).map(s => [s.terminal, s]));
   return {
     get: terminal => all.get(terminal),
-    knows: terminal => {
-      const owners = new Set(ownersOf(list, terminal));
-      return asked.filter(a => owners.has(a.t)).every(a => a.got !== null);
-    },
+    // 맡은 연결에 모두 물었고 모두 답했으면 안다
+    knows: terminal => ownersOf(list, terminal).every(o => asked.some(a => a.t === o && a.got !== null)),
   };
 }
 

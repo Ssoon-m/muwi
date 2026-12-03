@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  installBlock, instructionText, newerElsewhere, readInstall, refreshSetup, removeBlock, removeHooks,
+  binNames, installBlock, instructionText, newerElsewhere, readInstall, refreshSetup, removeBlock, removeHooks,
   olderThan, removeSetup, runSetup, uninstallBlock, upsertBlock,
 } from '../src/setup.ts';
 import { installHooks, mergeHooks, uninstallHooks } from '../src/connectors/claude.ts';
@@ -210,6 +210,13 @@ test('업데이트로 설치 위치나 버전이 바뀌면, setup을 한 적이 
   assert.equal(refreshSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env }), false);
   assert.equal(readInstall(h.records)!.version, '0.2.0');
   assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`"${posix(path.join(next, 'bin', 'muwi'))}"`));
+  // 같은 판이 다른 위치에도 있다 (@muwi/herdr-app과 @muwi/orca-app의 코어): 적어 둔 위치를 그대로 둔다
+  assert.equal(refreshSetup({ root: ROOT, version: '0.2.0', dir: h.records, env: h.env }), false);
+  assert.equal(readInstall(h.records)!.root, next);
+  // 적어 둔 위치가 없어졌다 (같은 판을 다른 Node에 새로 깔고 옛것을 지웠다): 지금 위치로 맞춘다
+  fs.rmSync(next, { recursive: true, force: true });
+  assert.equal(refreshSetup({ root: ROOT, version: '0.2.0', dir: h.records, env: h.env }), true);
+  assert.equal(readInstall(h.records)!.root, ROOT);
   assert.equal(olderThan('0.9.0', '0.10.0'), true);
   assert.equal(olderThan('0.10.0', '0.9.0'), false);
   assert.equal(olderThan('0.5.0', '0.5.0'), false);
@@ -279,6 +286,34 @@ test('다른 자리의 더 새 muwi를 PATH에서 찾는다 (nvm으로 Node를 �
   assert.deepEqual(newerElsewhere('0.7.0', PATH(other, old, core), 'linux'), { bin: path.join(core, 'muwi'), version: '0.7.1' });
   assert.equal(newerElsewhere('0.7.1', PATH(other, old, core), 'linux'), null);
   assert.equal(newerElsewhere('0.7.0', PATH(path.join(tmp, 'missing')), 'linux'), null);
+});
+
+test('다른 자리의 muwi를 찾을 명령 이름은 붙은 연결·보기가 든 패키지의 package.json(bin)에서 읽는다', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-bins-'));
+  const pkg = (name: string, bin: Record<string, string> | undefined, file: string) => {
+    const root = path.join(tmp, name);
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: `@muwi/${name}`, ...(bin ? { bin } : {}) }));
+    fs.writeFileSync(path.join(root, file), '');
+    return path.join(root, file);
+  };
+  const orca = pkg('orca', { 'muwi-orca': 'bin/muwi.js' }, 'src/terminals.js');
+  const view = pkg('orca-app', { 'muwi-orca': 'bin/muwi.js' }, 'src/view.js');
+  const plain = pkg('plain', undefined, 'src/view.js');
+  assert.deepEqual(binNames([orca, view, plain]).sort(), ['muwi', 'muwi-orca']);
+  assert.deepEqual(binNames([]), ['muwi']);
+  // 그 이름으로 걸린 다른 자리의 새 판을 찾는다
+  if (process.platform === 'win32') return;
+  const prefix = path.join(tmp, 'prefix');
+  const app = path.join(prefix, 'lib', 'node_modules', '@muwi', 'orca-app');
+  fs.mkdirSync(path.join(app, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: '@muwi/orca-app', version: '0.9.0' }));
+  fs.writeFileSync(path.join(app, 'bin', 'muwi.js'), '');
+  fs.mkdirSync(path.join(prefix, 'bin'));
+  fs.symlinkSync(path.join(app, 'bin', 'muwi.js'), path.join(prefix, 'bin', 'muwi-orca'));
+  const env = { PATH: path.join(prefix, 'bin') };
+  assert.equal(newerElsewhere('0.8.0', env, 'linux', ['muwi']), null);
+  assert.deepEqual(newerElsewhere('0.8.0', env, 'linux', ['muwi', 'muwi-orca']), { bin: path.join(prefix, 'bin', 'muwi-orca'), version: '0.9.0' });
 });
 
 test('Windows의 훅 명령(setup --tool claude)은 경로를 슬래시로 적는다: Git Bash가 읽는다', () => {

@@ -1,24 +1,32 @@
 // Orca와 이야기하는 곳. 터미널을 띄우고, 말을 걸고, 읽고, 닫는 것은 Orca의 CLI(orca)가 한다. muwi는 그것을 부르기만 한다.
 // orca는 실행 중인 Orca 앱에 붙는다. 앱이 꺼져 있으면 실패한다 (그때 목록은 null이 되어 아무 세션도 닫혔다고 하지 않는다).
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /** orca --json의 답. ok가 false면 error에 Orca가 준 코드와 말이 있다 */
 export type Answer = { ok: true; result: any } | { ok: false; code: string; error: string; data?: any };
 
-/** orca가 있을 만한 곳. 앞에서부터 찾는다 */
-function candidates(env: NodeJS.ProcessEnv): string[] {
+/**
+ * orca가 있을 만한 곳. 앞에서부터 찾는다.
+ * Linux의 Orca는 CLI를 orca-ide로 건다. 맨 orca는 GNOME의 화면 낭독기일 수 있어서 Linux에서는 부르지 않는다
+ * (Orca 터미널 안에서는 Orca가 알려 준 CLI를 쓴다)
+ */
+export function orcaCommands(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string[] {
   // 대신 쓸 도구를 줄 수 있다 (시험의 흉내 낸 스크립트)
   if (env.MUWI_ORCA) return [env.MUWI_ORCA];
+  const p = platform === 'win32' ? path.win32 : path.posix;
   const home = env.HOME || env.USERPROFILE;
   return [
-    // Orca 터미널 안이면 Orca가 자기 CLI가 든 폴더를 알려 준다
-    env.ORCA_CLI_BIN_DIR ? path.join(env.ORCA_CLI_BIN_DIR, 'orca') : '',
-    'orca',
+    // Orca 터미널 안이면 Orca가 자기 CLI를 알려 준다 (Windows는 ORCA_CLI_COMMAND만 준다)
+    env.ORCA_CLI_COMMAND ?? '',
+    env.ORCA_CLI_BIN_DIR ? p.join(env.ORCA_CLI_BIN_DIR, 'orca') : '',
+    platform === 'linux' ? 'orca-ide' : 'orca',
     // 앱이 띄운 프로그램(Orca 플러그인, 다른 앱)에는 셸의 PATH가 없다. macOS의 설치 자리
-    '/Applications/Orca.app/Contents/Resources/bin/orca',
-    home ? path.join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca') : '',
-  ].filter(Boolean);
+    ...(platform === 'darwin' ? ['/Applications/Orca.app/Contents/Resources/bin/orca', home ? p.join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca') : ''] : []),
+  ].filter((c, i, all) => c && all.indexOf(c) === i);
 }
 
 function spawn(bin: string, args: string[], env: NodeJS.ProcessEnv, timeout: number) {
@@ -29,7 +37,7 @@ function spawn(bin: string, args: string[], env: NodeJS.ProcessEnv, timeout: num
 
 /** orca <args> --json. 답을 읽지 못하면 그 까닭을 담아 실패로 돌려준다 */
 export function orca(args: string[], env: NodeJS.ProcessEnv = process.env, timeout = 30_000): Answer {
-  for (const bin of candidates(env)) {
+  for (const bin of orcaCommands(env)) {
     const r = spawn(bin, [...args, '--json'], env, timeout);
     if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') continue;
     if (r.error) return { ok: false, code: 'failed', error: String(r.error.message) };
@@ -61,11 +69,33 @@ export function shellQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
+/** sh 스크립트 안에서 한 낱말로 읽게 감싼다. 작은따옴표 안은 줄바꿈도 그대로다 */
+const shWord = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
 /**
- * Orca의 새 터미널에 칠 명령: 그 폴더로 가서 환경 변수를 붙여 프로그램을 실행한다.
- * Orca는 --command를 터미널의 셸(로그인 셸)에 쳐 넣는다. 셸을 그 프로그램으로 바꿔 실행해서(exec) 프로그램이 끝나면 터미널도 닫힌다
+ * 새 터미널에서 실행할 sh 스크립트: 실행되자마자 스스로 지우고, 그 폴더로 가서 환경 변수를 붙여 프로그램을 실행한다.
+ * 폴더로 가지 못하면 셸을 띄워 둔다 (터미널이 바로 닫혀 사람이 까닭을 못 보는 일이 없게)
  */
-export function commandLine(cwd: string, argv: string[], vars: Record<string, string>): string {
-  const pairs = Object.entries(vars).map(([k, v]) => shellQuote(`${k}=${v}`));
-  return `cd ${shellQuote(cwd)} && exec ${pairs.length ? `env ${pairs.join(' ')} ` : ''}${argv.map(shellQuote).join(' ')}`;
+export function launcher(cwd: string, argv: string[], vars: Record<string, string>): string {
+  const pairs = Object.entries(vars).map(([k, v]) => shWord(`${k}=${v}`));
+  return [
+    '#!/bin/sh',
+    'rm -f -- "$0"',
+    `cd ${shWord(cwd)} || exec "\${SHELL:-/bin/sh}"`,
+    `exec ${pairs.length ? `env ${pairs.join(' ')} ` : ''}${argv.map(shWord).join(' ')}`,
+    '',
+  ].join('\n');
+}
+
+/**
+ * Orca의 새 터미널에 칠 명령. Orca는 --command를 그 터미널의 셸(사람의 로그인 셸: zsh, bash, fish…)에 쳐 넣는다.
+ * 셸마다 따옴표 규칙이 달라서(fish는 $'…'를 모르는데, 맡기는 말에는 늘 줄바꿈이 있다) 할 일은 sh 스크립트 파일(launcher)로 적고
+ * 셸에는 그 파일을 sh로 실행하는 짧은 명령만 친다. 셸을 sh로 바꿔 실행해서(exec) 프로그램이 끝나면 터미널도 닫힌다.
+ * Windows의 Orca 터미널(PowerShell, cmd)에는 sh가 없어서 띄우지 못한다고 알린다
+ */
+export function commandLine(cwd: string, argv: string[], vars: Record<string, string>, o: { dir?: string; platform?: NodeJS.Platform } = {}): { command: string; file: string } {
+  if ((o.platform ?? process.platform) === 'win32') throw new Error('Windows의 Orca 터미널에서는 아직 새 세션을 띄우지 못해요 (macOS·Linux의 Orca에서 돼요)');
+  const file = path.join(o.dir ?? os.tmpdir(), `muwi-run-${crypto.randomUUID()}.sh`);
+  fs.writeFileSync(file, launcher(cwd, argv, vars), { mode: 0o600 });
+  return { command: `exec sh ${shellQuote(file)}`, file };
 }

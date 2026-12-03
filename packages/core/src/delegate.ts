@@ -270,7 +270,7 @@ export function cmdTidy(a: Args, dir: string) {
   // 같은 노드에 세션을 여러 번 띄웠으면 전부 본다
   const targets = v.nodes.filter(n => n.status === 'done').flatMap(n => n.spawns.map(sp => ({ n, sp })));
   if (!targets.length) return out('닫을 세션이 없어요 (끝난 노드를 맡았던 새 세션만 닫아요)');
-  const live = liveTerminals(process.env);
+  const live = liveTerminals(process.env, targets.map(x => x.sp.terminal));
   for (const { n, sp } of targets) {
     if (live?.knows(sp.terminal) && !live.get(sp.terminal)) {
       out(`  ${n.id}: 이미 없어요 (${sp.terminal})`);

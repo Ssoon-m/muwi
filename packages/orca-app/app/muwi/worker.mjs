@@ -5,6 +5,7 @@
 //                      키보드가 있는 터미널을 짐작하고(Orca가 알려 주지 않는다), 에이전트 상태는 Orca의 이벤트와 orca agent list로 안다
 //   Herdr 동작          pane.focus·terminal.peek → 그 터미널로 간다, terminal.open → 새 탭에 연다
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,22 +23,42 @@ const AGENTS_MS = 10_000;
 /** 패널이 이만큼 알리지 않으면 닫혔거나 가려진 것으로 본다 */
 const PANEL_GONE_MS = 12_000;
 
-/** Orca의 CLI. 이 워커를 띄운 Orca 앱에 든 것을 먼저 쓴다 */
+/**
+ * Orca의 CLI. 이 워커를 띄운 Orca 앱에 든 것을 먼저 쓴다 (Orca는 워커에 ORCA_CLI_*를 넘기지 않는다. 워커는 Orca 앱의 실행 파일로 돈다).
+ * Orca가 앱에 넣는 CLI: macOS Resources/bin/orca, Linux resources/bin/orca-ide, Windows resources\bin\orca.exe.
+ * Linux의 맨 orca는 GNOME의 화면 낭독기일 수 있어 부르지 않는다
+ */
 export function orcaCandidates(env = process.env, execPath = process.execPath, platform = process.platform) {
+  const p = platform === "win32" ? path.win32 : path.posix;
   const list = [];
   if (env.MUWI_ORCA) list.push(env.MUWI_ORCA);
-  if (env.ORCA_CLI_BIN_DIR) list.push(path.join(env.ORCA_CLI_BIN_DIR, "orca"));
+  if (env.ORCA_CLI_COMMAND) list.push(env.ORCA_CLI_COMMAND);
+  if (env.ORCA_CLI_BIN_DIR) list.push(p.join(env.ORCA_CLI_BIN_DIR, "orca"));
   // macOS: …/Orca.app/Contents/MacOS/Orca → …/Orca.app/Contents/Resources/bin/orca
-  if (platform === "darwin" && /\.app\/Contents\/MacOS\//.test(execPath)) list.push(path.resolve(path.dirname(execPath), "..", "Resources", "bin", "orca"));
-  if (platform === "darwin") list.push("/Applications/Orca.app/Contents/Resources/bin/orca", path.join(HOME, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca"));
-  list.push("orca");
+  if (platform === "darwin" && /\.app\/Contents\/MacOS\//.test(execPath)) list.push(p.resolve(p.dirname(execPath), "..", "Resources", "bin", "orca"));
+  // Linux·Windows: <설치 폴더>/orca(.exe) 옆의 resources/bin
+  if (platform === "linux") list.push(p.join(p.dirname(execPath), "resources", "bin", "orca-ide"));
+  if (platform === "win32") list.push(p.join(p.dirname(execPath), "resources", "bin", "orca.exe"));
+  if (platform === "darwin") list.push("/Applications/Orca.app/Contents/Resources/bin/orca", p.join(HOME, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca"));
+  list.push(platform === "linux" ? "orca-ide" : "orca");
   return [...new Set(list)];
 }
 
-/** 패널이 실행해 달라는 프로그램이 muwi 명령인가 (Windows는 cmd.exe /d /c muwi.cmd …) */
-export function isMuwi(command, args, muwi = MUWI) {
-  if (command === muwi) return true;
-  return WIN && /(^|[\\/])cmd(\.exe)?$/i.test(command) && args[0] === "/d" && args[1] === "/c" && args[2] === muwi;
+/** Windows의 cmd.exe: PATH에서 찾지 않고 시스템의 것을 쓴다 */
+const COMSPEC = process.env.ComSpec || path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
+
+/**
+ * 패널이 실행해 달라는 것이 muwi 명령이면 실제로 실행할 프로그램, 아니면 null. 패널이 실행해 달라는 것은 muwi뿐이다.
+ * Windows는 cmd.exe /d /c muwi.cmd …로 온다. 그때 cmd.exe는 시스템의 것(ComSpec)을 쓰고,
+ * cmd가 명령으로 읽을 글자(& | < > ^ % ! " 줄바꿈)가 든 인자는 받지 않는다 (그래프 칸도 거르지만 막는 곳은 여기다)
+ */
+export function muwiProgram(command, args, { muwi = MUWI, win = WIN, comspec = COMSPEC } = {}) {
+  if (command === muwi) return command;
+  if (!win) return null;
+  const cmd = /^cmd(\.exe)?$/i.test(command) || command.toLowerCase() === comspec.toLowerCase();
+  if (!cmd || args[0] !== "/d" || args[1] !== "/c" || args[2] !== muwi) return null;
+  if (args.slice(3).some((a) => /[&|<>^%!"\r\n]/.test(a))) return null;
+  return comspec;
 }
 
 /** 셸이 한 낱말로 읽게 감싼다. 줄바꿈 같은 제어 문자가 있으면 $'…'로 (bash, zsh) */
@@ -51,8 +72,21 @@ export function shellQuote(s) {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-/** 새 터미널의 셸에 칠 명령: 그 폴더에서 프로그램을 실행한다. 프로그램이 끝나면 터미널도 닫힌다 (Herdr의 terminal.open처럼) */
-export const commandLine = (argv, folder) => `${folder ? `cd ${shellQuote(folder)} && ` : ""}exec ${argv.map(shellQuote).join(" ")}`;
+/** sh 스크립트 안에서 한 낱말로 읽게 감싼다. 작은따옴표 안은 줄바꿈도 그대로다 */
+const shWord = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * 새 터미널의 셸에 칠 명령: 그 폴더에서 프로그램을 실행한다. 프로그램이 끝나면 터미널도 닫힌다 (Herdr의 terminal.open처럼).
+ * 셸은 사람의 로그인 셸(zsh, bash, fish…)이라 따옴표 규칙이 다르다. 할 일은 sh 스크립트 파일로 적고(실행되자마자 스스로 지운다)
+ * 셸에는 그 파일을 sh로 실행하는 짧은 명령만 친다 (@muwi/orca의 commandLine과 같다). Windows의 Orca 터미널에는 sh가 없다
+ */
+export function commandLine(argv, folder, { dir = os.tmpdir(), win = WIN } = {}) {
+  if (win) throw Object.assign(new Error("Opening a session in a new Orca terminal needs sh, which Windows terminals don't have"), { code: "not_supported" });
+  const file = path.join(dir, `muwi-open-${crypto.randomUUID()}.sh`);
+  const script = ["#!/bin/sh", 'rm -f -- "$0"', ...(folder ? [`cd ${shWord(folder)} || exec "\${SHELL:-/bin/sh}"`] : []), `exec ${argv.map(shWord).join(" ")}`, ""].join("\n");
+  fs.writeFileSync(file, script, { mode: 0o600 });
+  return { command: `exec sh ${shellQuote(file)}`, file };
+}
 
 /** 레이아웃 트리에서 터미널 칸들 (handle이 있는 것) */
 function leaves(node, out = []) {
@@ -323,9 +357,10 @@ export default async function activate(orca) {
   orca.panels.handle("exec", async (input) => {
     const command = String(input?.command ?? "");
     const args = Array.isArray(input?.args) ? input.args.map(String) : [];
-    if (!isMuwi(command, args)) throw Object.assign(new Error(`only ${MUWI} runs from the task graph`), { code: "not_permitted" });
+    const program = muwiProgram(command, args);
+    if (!program) throw Object.assign(new Error(`only ${MUWI} runs from the task graph`), { code: "not_permitted" });
     try {
-      const r = await run(command, args, { timeout: Number(input?.timeout) || 30_000, cwd: input?.cwd || undefined });
+      const r = await run(program, args, { timeout: Number(input?.timeout) || 30_000, cwd: input?.cwd || undefined });
       return { code: 0, stdout: r.stdout, stderr: r.stderr };
     } catch (e) {
       if (typeof e?.status === "number") return { code: e.status, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
@@ -356,18 +391,25 @@ export default async function activate(orca) {
       const now = await orcaCli(["terminal", "list", "--include-visual-layouts"]).catch(() => ({}));
       const shown = focusFrom(now.visualLayouts, workspace, picks).focused?.space ?? null;
       let last = Object.assign(new Error("Orca has no open workspace to put the terminal in"), { code: "not_found" });
-      for (const where of openPlaces(folder, shown, now.terminals)) {
-        try {
-          const r = await orcaCli(["terminal", "create", "--worktree", where, "--title", title, "--command", commandLine(argv, folder), "--focus"], 60_000);
-          setTimeout(poll, 500);
-          return { terminal: r.terminal?.handle ?? null };
-        } catch (e) {
-          last = e;
-          // 그 폴더를 담은 작업 공간이 없으면 다음 곳에 연다 (명령이 그 폴더로 옮겨 간다)
-          if (e?.code !== "selector_not_found" && e?.code !== "invalid_argument") throw e;
+      const { command, file } = commandLine(argv, folder);
+      try {
+        for (const where of openPlaces(folder, shown, now.terminals)) {
+          try {
+            const r = await orcaCli(["terminal", "create", "--worktree", where, "--title", title, "--command", command, "--focus"], 60_000);
+            setTimeout(poll, 500);
+            return { terminal: r.terminal?.handle ?? null };
+          } catch (e) {
+            last = e;
+            // 그 폴더를 담은 작업 공간이 없으면 다음 곳에 연다 (명령이 그 폴더로 옮겨 간다)
+            if (e?.code !== "selector_not_found" && e?.code !== "invalid_argument") throw e;
+          }
         }
+        throw last;
+      } catch (e) {
+        // 터미널을 열지 못했다: 실행되지 않을 스크립트를 지운다 (열렸으면 스크립트가 스스로 지운다)
+        fs.rmSync(file, { force: true });
+        throw e;
       }
-      throw last;
     }
     // Herdr에만 있는 동작 (pane.close 같은 것): Orca에서는 할 것이 없다
     return null;

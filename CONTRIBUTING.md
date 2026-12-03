@@ -19,7 +19,7 @@ node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저�
 
 두 가지를 조심하세요.
 
-- `muwi setup`은 `$MUWI_DIR`과 관계없이 홈 폴더(`~/.local/bin`, Herdr 앱의 mod 폴더)에 설치하고, Orca가 켜져 있으면 Orca에 그래프 패널을 알립니다. 시험 삼아 실행했다면 `muwi setup --remove`로 되돌리세요.
+- `muwi setup`은 `$MUWI_DIR`과 관계없이 홈 폴더(`~/.local/bin`, Herdr 앱의 mod 폴더, Orca 플러그인 폴더 `~/.muwi/.orca-plugin`)에 설치하고, Orca가 켜져 있으면 Orca에 그래프 패널을 알립니다. 시험 삼아 실행했다면 `muwi setup --remove`로 되돌리세요.
 - 테스트는 멀티플렉서를 실제로 호출하지 않습니다. 코어의 테스트는 시험용 터미널 연결(`packages/core/tests/fake-terminals.ts`)을 쓰고, `@muwi/herdr`의 테스트는 `MUWI_HC`와 `MUWI_HERDR_APP`으로 `hc`와 `herdr-app` 대신 쓸 스크립트를, `@muwi/orca`·`@muwi/orca-app`의 테스트는 `MUWI_ORCA`로 `orca` 대신 쓸 스크립트를 지정합니다. `loadView`와 `loadBoard`를 테스트할 때는 빈 환경을 넘기세요.
 
 ## 폴더 구성
@@ -88,7 +88,7 @@ node packages/herdr-app/bin/muwi.js <명령>           # 깔지 않고 이 저�
 | 동작 | 테스트 |
 | 명령이나 옵션 | `muwi --help`, [명령어](docs/reference/commands.md), 사용법 skill |
 | 기록 형식 | `SCHEMA`, [기록 파일](docs/reference/records.md) |
-| 그래프 칸 | `packages/graph/ui/main.js`의 견본 자료(`SAMPLE`), [그래프 화면](docs/reference/graph.md). `node packages/herdr-app/scripts/check-mod.ts`가 통과하는지와 Herdr 앱에서 직접 보는 것까지 확인하세요. 새 화면 API를 쓰면 Orca의 흉내(`packages/orca-app/app/muwi/gpui.js`, `herdr.js`)에도 넣고 Orca에서 봅니다 (`~/.muwi/.orca-plugin-check` 파일을 두면 패널이 견본 자료를 그립니다. `orca plugin shot local.muwi --panel graph`로 찍을 수 있습니다) |
+| 그래프 칸 | `packages/graph/ui/main.js`의 견본 자료(`SAMPLE`), [그래프 화면](docs/reference/graph.md). `node packages/herdr-app/scripts/check-mod.ts`가 통과하는지와 Herdr 앱에서 직접 보는 것까지 확인하세요. 새 화면 API를 쓰면 Orca의 흉내(`packages/orca-app/app/muwi/gpui.js`, `herdr.js`)에도 넣고 Orca에서 봅니다 (`~/.muwi/.orca-plugin-check` 파일을 두고 `node packages/orca-app/scripts/stage.ts`로 플러그인을 다시 불러오면 패널이 견본 자료를 그립니다. `orca plugin shot local.muwi --panel graph`로 찍을 수 있습니다) |
 | Herdr 화면 바꾸기 | `packages/herdr-app/src/screen.ts`의 `placeMuwi` 테스트(`tests/screen.test.ts`), [설치와 설정](docs/reference/setup.md#herdr-앱-화면) |
 | 훅 | 커넥터의 훅 목록(`packages/core/src/connectors/`), [동작 원리](docs/how-it-works.md#훅이-하는-일) |
 | 터미널 연결·보기 규격 | `packages/core/src/plugins.ts`, `@muwi/herdr`·`@muwi/herdr-app`·`@muwi/orca`·`@muwi/orca-app`의 구현, 코어의 시험용 연결과 보기(`tests/fake-terminals.ts`, `tests/fake-view.ts`), [동작 원리](docs/how-it-works.md#터미널-연결과-보기) |

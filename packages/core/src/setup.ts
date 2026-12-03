@@ -270,7 +270,9 @@ export function removeSetup(dir: string, log: (line: string) => void = () => {})
 }
 
 /**
- * muwi를 업데이트하면 버전이(설치 방법에 따라 위치도) 바뀐다. 전에 setup을 한 적이 있고 위치나 버전이 달라졌으면 다시 맞춘다.
+ * muwi를 업데이트하면 버전이(설치 방법에 따라 위치도) 바뀐다. 전에 setup을 한 적이 있고 버전이 달라졌거나, 적어 둔 위치가 없어졌으면 다시 맞춘다.
+ * 같은 판이 다른 위치에도 있으면(@muwi/herdr-app과 @muwi/orca-app이 저마다 코어를 갖고 있다) 적어 둔 위치를 그대로 둔다.
+ * 위치만 보고 다시 맞추면 두 패키지의 명령이 번갈아 setup을 덮는다.
  * 세션이 시작될 때마다 부르므로, 달라진 게 없으면 파일 하나만 읽고 끝난다.
  */
 export function refreshSetup(o: SetupOptions): boolean {
@@ -281,7 +283,9 @@ export function refreshSetup(o: SetupOptions): boolean {
     // 기록이 깨졌다: 맞추지 않는다 (훅은 이것 때문에 지침을 못 주면 안 된다. muwi setup을 다시 하면 새로 적는다)
     return false;
   }
-  if (!install || (install.root === o.root && install.version === o.version)) return false;
+  if (!install) return false;
+  const moved = install.root !== o.root && !fs.existsSync(install.root);
+  if (install.version === o.version && !moved) return false;
   // 업데이트하기 전부터 열려 있던 세션이 옛 판의 훅을 쓰더라도 새 설치를 옛 판으로 되돌리지 않는다
   if (olderThan(o.version, install.version)) return false;
   runSetup(o);
@@ -295,10 +299,10 @@ export function refreshSetup(o: SetupOptions): boolean {
  *   macOS·Linux: <자리>/bin/muwi는 <자리>/lib/node_modules/<패키지>/bin/muwi.js로 가는 링크다
  *   Windows: <자리>/muwi.cmd 옆의 <자리>/node_modules/<패키지>
  */
-export function newerElsewhere(version: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { bin: string; version: string } | null {
+export function newerElsewhere(version: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, bins: string[] = binNames()): { bin: string; version: string } | null {
   let newest: { bin: string; version: string } | null = null;
   for (const d of (env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
-    for (const pkg of packagesAt(d, platform)) {
+    for (const pkg of packagesAt(d, platform, bins)) {
       let v: string | undefined;
       try {
         const m = readJson<{ name?: string; version?: string }>(path.join(pkg.root, 'package.json'));
@@ -314,11 +318,30 @@ export function newerElsewhere(version: string, env: NodeJS.ProcessEnv = process
 
 
 
-/** npm이 muwi 패키지에 거는 명령 이름: @muwi/herdr-app은 muwi, @muwi/orca-app은 muwi-orca */
-const BINS = ['muwi', 'muwi-orca'];
+/**
+ * npm이 muwi 패키지에 거는 명령 이름: 코어의 muwi와, 붙은 연결·보기가 든 패키지의 명령 (@muwi/orca-app은 muwi-orca).
+ * 패키지마다 명령 이름이 다르므로 코어가 이름을 정해 두지 않고 그 패키지의 package.json(bin)을 읽는다
+ */
+export function binNames(froms: string[] = [...pluginPaths().terminals, ...pluginPaths().views]): string[] {
+  const names = new Set(['muwi']);
+  for (const from of froms) {
+    for (let d = path.dirname(from); d !== path.dirname(d); d = path.dirname(d)) {
+      let m: { bin?: string | Record<string, string> } | null = null;
+      try {
+        m = readJson(path.join(d, 'package.json'));
+      } catch {
+        // 읽지 못하는 package.json은 넘어간다
+      }
+      if (!m) continue;
+      if (m.bin && typeof m.bin === 'object') for (const b of Object.keys(m.bin)) names.add(b);
+      break;
+    }
+  }
+  return [...names];
+}
 
-function packagesAt(dir: string, platform: NodeJS.Platform): { bin: string; root: string }[] {
-  return BINS.flatMap(name => packagesNamed(dir, name, platform));
+function packagesAt(dir: string, platform: NodeJS.Platform, bins: string[]): { bin: string; root: string }[] {
+  return bins.flatMap(name => packagesNamed(dir, name, platform));
 }
 
 function packagesNamed(dir: string, name: string, platform: NodeJS.Platform): { bin: string; root: string }[] {

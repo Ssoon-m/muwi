@@ -54,7 +54,8 @@ export function sessionStates(dir: string, keys: Iterable<string>, env: NodeJS.P
 
   const latest = owners(all);
   // 터미널이 있는 세션이 있을 때만 터미널 연결에 묻는다
-  const live = wanted.some(s => s.terminal) ? liveTerminals(env) : null;
+  const terms = wanted.map(s => s.terminal).filter((t): t is string => Boolean(t));
+  const live = terms.length ? liveTerminals(env, terms) : null;
 
   for (const s of wanted) {
     const seen = Date.parse(s.seenAt ?? '') || 0;

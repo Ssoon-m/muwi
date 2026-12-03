@@ -26,7 +26,11 @@ The package's command is `muwi-orca`, so it does not collide with `muwi` from th
 
 ### Approve the panel once
 
-Setup copies the panel into `~/.muwi/.orca-plugin` and asks Orca to load it. The first time, Orca asks for approval, because the panel runs a small Node.js worker under your account. The worker reads terminal and agent status from Orca, opens terminals, watches `~/.muwi`, and runs the `muwi` command. It runs nothing else.
+Setup copies the panel into `~/.muwi/.orca-plugin` and asks Orca to load it. The first time, Orca asks for approval, because the panel runs a small Node.js worker under your account. The worker:
+
+- runs two programs: `~/.local/bin/muwi` (the only command the panel can ask for) and Orca's own CLI, to read terminal status and to open terminals.
+- watches `~/.muwi` so the panel redraws when a record changes.
+- opens a new Orca terminal when you click **Continue**, and runs the command that the details pane shows there (the AI tool, with the arguments that resume the conversation).
 
 Setup lists what Orca will allow and asks before approving. If you skip it, or run setup outside a terminal, setup prints the `orca plugin dev load … --approve …` command to approve it later. muwi never approves on your behalf.
 
@@ -43,6 +47,7 @@ Everything in [the graph screen](../reference/graph.md) works the same way. The 
 - **The panel lives in the right sidebar.** `muwi layout` and `muwi open` are Herdr-only commands, and there are no `Top · Bottom` placement buttons.
 - **Following your terminal is a guess.** Orca doesn't tell plugins which pane has keyboard focus. The panel uses the active pane of the tab you are looking at, checked every 2 seconds while the panel is visible. With several tab groups side by side, it follows the group whose active tab changed last. The panel stops checking while it is hidden.
 - **`muwi run --show pane` moves keyboard focus.** Orca moves keyboard focus to a new split, and muwi cannot move it back. New tabs (`--show tab`) and sessions opened without `--show` stay out of your way.
+- **New sessions need `sh`.** muwi writes what the new terminal should run into a short `sh` script and has your shell run it, so any login shell works (zsh, bash, fish). Windows terminals in Orca have no `sh`, so `muwi run` and **Continue** don't work there yet.
 
 ## Herdr and Orca together
 
@@ -74,7 +79,8 @@ You can also remove the panel from Orca's **Settings > Plugins**. Your records i
 
 | What you see | What to do |
 | --- | --- |
-| Setup says it skipped the graph panel because Orca isn't there | muwi looks for the `orca` command in `$ORCA_CLI_BIN_DIR`, on `PATH`, and in `/Applications/Orca.app` or `~/Applications/Orca.app` on macOS. On Linux and Windows, put Orca's `orca` command on `PATH` and run `muwi-orca setup` again |
+| Setup says it skipped the graph panel because Orca isn't there | Run `muwi-orca setup` in an Orca terminal: Orca tells it where its CLI is. Outside Orca, muwi looks for `orca` on `PATH` (`orca-ide` on Linux, because `orca` there can be the GNOME screen reader), and in `/Applications/Orca.app` or `~/Applications/Orca.app` on macOS |
 | Setup couldn't tell Orca about the panel | Orca wasn't running. Start Orca and run `muwi-orca setup` again |
+| Setup says plugins are turned off | Turn on plugins in Orca's **Settings > Plugins** and run `muwi-orca setup` again |
 | No **Task graph** icon in the sidebar | The panel isn't approved yet. Run `muwi-orca setup` in a terminal and answer `y`, or run the approve command it printed |
 | The panel stays empty | The panel reads records through `~/.local/bin/muwi`. Run `muwi-orca setup` again to recreate it, then run `~/.local/bin/muwi board` in a terminal to see the error |

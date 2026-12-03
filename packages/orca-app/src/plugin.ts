@@ -11,6 +11,8 @@ import { orca, type Answer } from '@muwi/orca/orca';
 
 /** 이 패키지의 플러그인 파일 */
 const APP = path.resolve(import.meta.dirname, '..', 'app', 'muwi');
+/** 이 패키지의 판. 놓는 플러그인의 orca-plugin.json에 적는다 (릴리스는 package.json의 version만 올린다) */
+const VERSION: string = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8')).version;
 /** 그래프 칸 (Herdr 앱과 같은 것) */
 const SHARED = path.dirname(fileURLToPath(import.meta.resolve('@muwi/graph/ui/main.js')));
 
@@ -28,14 +30,19 @@ export function forOrca(code: string): string {
   return out;
 }
 
-/** 플러그인 폴더를 to에 놓는다. 지난 판에만 있던 파일은 지운다. Orca가 바뀐 것을 보고 다시 불러오므로 main.js를 마지막에 쓴다 */
-export function stagePlugin(to: string): string {
+/**
+ * 플러그인 폴더를 to에 놓는다. 지난 판에만 있던 파일은 지운다. Orca가 바뀐 것을 보고 다시 불러오므로 main.js를 마지막에 쓴다.
+ * orca-plugin.json의 version은 이 패키지의 판으로 적는다
+ */
+export function stagePlugin(to: string, version: string = VERSION): string {
   const skip = (name: string) => name === 'main.js' || name.startsWith('.') || name.endsWith('.d.ts') || name === 'node_modules';
   const want = new Set([...fs.readdirSync(APP), ...fs.readdirSync(SHARED)].filter(name => !name.startsWith('.')));
   fs.mkdirSync(to, { recursive: true });
   for (const name of fs.readdirSync(to)) if (!want.has(name) && !name.startsWith('.')) fs.rmSync(path.join(to, name), { recursive: true, force: true });
   copyDir(SHARED, to, skip);
   copyDir(APP, to, skip);
+  const manifest = path.join(to, 'orca-plugin.json');
+  fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, 'utf8')), version }, null, 2) + '\n');
   fs.writeFileSync(path.join(to, 'main.js'), forOrca(fs.readFileSync(path.join(SHARED, 'main.js'), 'utf8')));
   return to;
 }

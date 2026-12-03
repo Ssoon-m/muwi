@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ROOT } from './events.ts';
 import { str, type Args, out } from './kit.ts';
 import { terminalOwners } from './live.ts';
-import { pluginPackages, views } from './plugins.ts';
+import { connectors, liveTerminals, pluginPackages, views } from './plugins.ts';
 import { resumeFacts } from './resume.ts';
 import { recentSessions } from './session.ts';
 import { clock, readJson } from './store.ts';
@@ -27,6 +27,22 @@ async function withLayout(v: WorkView, prefer: Flow = 'right', fit?: Fit) {
   const nodes = v.nodes.map(n => ({ id: n.id, ...(n.redo?.length ? { tall: true } : {}) }));
   const { layout, flow } = await layoutFor({ nodes, edges: v.edges }, prefer, fit);
   return { ...v, layout, flow, layoutProblems: layoutProblems(layout, flow) };
+}
+
+/**
+ * 그래프에 나오는 터미널들이 살아 있는지 (alive · closed · unknown). 터미널 연결이 여럿일 때만 준다 (Herdr와 Orca를 함께 쓸 때).
+ * 보기는 자기 앱의 터미널만 볼 수 있어서, 다른 앱의 터미널은 이것으로 닫혔는지 안다. 연결이 하나면 보기가 보는 것과 같아서 묻지 않는다
+ */
+function terminalStates(graphs: WorkView[], env: NodeJS.ProcessEnv): Record<string, 'alive' | 'closed' | 'unknown'> | undefined {
+  if (connectors().length < 2) return undefined;
+  const wanted = new Set<string>();
+  for (const g of graphs) {
+    for (const s of Object.values(g.sessions ?? {})) if (s?.terminal) wanted.add(s.terminal);
+    for (const n of g.nodes) if (n.spawn?.terminal) wanted.add(n.spawn.terminal);
+  }
+  if (!wanted.size) return {};
+  const live = liveTerminals(env, wanted);
+  return Object.fromEntries([...wanted].map(t => [t, !live?.knows(t) ? 'unknown' : live.get(t) ? 'alive' : 'closed']));
 }
 
 export async function cmdBoard(a: Args, dir: string) {
@@ -68,5 +84,6 @@ export async function cmdBoard(a: Args, dir: string) {
   const current = readJson<{ version?: string }>(path.join(ROOT, 'package.json'))?.version ?? '';
   const newer = newerKnown({ current, root: ROOT, plugins: pluginPackages() });
   const update = newer ? { current: newer.current, latest: newer.latest, url: releaseUrl(newer.latest) } : undefined;
-  out(JSON.stringify({ version: BOARD_VERSION, dir, now, ...board, sessions, owners, ...extra, ...(update ? { update } : {}), selected, ...(asked.length > 1 ? { graphs } : {}) }));
+  const states = terminalStates(graphs, process.env);
+  out(JSON.stringify({ version: BOARD_VERSION, dir, now, ...board, sessions, owners, ...(states ? { terminalStates: states } : {}), ...extra, ...(update ? { update } : {}), selected, ...(asked.length > 1 ? { graphs } : {}) }));
 }

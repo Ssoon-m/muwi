@@ -863,7 +863,9 @@ export default class Muwi extends View {
   go(terminal) {
     if (!terminal || checking()) return;
     if (panes().some((p) => p.terminal === terminal)) run("pane.focus", { terminal });
-    else if (this.alive(terminal)) run("terminal.peek", { terminal });
+    else if (this.here(terminal)) run("terminal.peek", { terminal });
+    // 다른 앱(Herdr와 Orca를 함께 쓸 때)의 터미널이다. 이 앱에서는 그리로 갈 수 없다
+    else if (this.elsewhere(terminal)) notify({ title: "That session runs in another app", body: "Its terminal isn't in this window. Switch to the app it runs in.", level: "info" });
     // 누르는 사이에 터미널이 닫혔다. 앱의 오류(terminal.peek failed) 대신 무슨 일인지 알린다
     else notify({ title: "That session's terminal is closed", body: "You can pick it up from \"To continue\" in the details pane.", level: "info" });
   }
@@ -898,7 +900,21 @@ export default class Muwi extends View {
   alive(terminal) {
     if (!terminal) return false;
     if (checking()) return true; // herdr-app check는 견본으로 버튼까지 그려 본다
+    return this.here(terminal) || this.elsewhere(terminal);
+  }
+
+  /** 이 앱에 떠 있는 터미널인가 */
+  here(terminal) {
     return panes().some((p) => p.terminal === terminal) || (terminals() ?? []).some((x) => x.address === terminal);
+  }
+
+  /**
+   * 다른 앱의 터미널이 살아 있는가. 터미널 연결이 여럿이면(Herdr와 Orca를 함께 쓸 때) muwi board가 그래프에 나오는 터미널의 상태를 준다.
+   * 코어가 닫혔다고 확인한 것만 닫힌 것으로 본다 (그 앱이 꺼져 있어 모르면 살아 있는 것으로 둔다)
+   */
+  elsewhere(terminal) {
+    const state = this.data?.terminalStates?.[terminal];
+    return Boolean(state) && state !== "closed";
   }
 
   colors(t) {
