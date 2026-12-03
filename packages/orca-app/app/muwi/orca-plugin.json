@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "muwi",
+  "name": "muwi",
+  "version": "0.18.0",
+  "description": "Task graphs of the plans and progress AI sessions record with muwi, beside your terminals.",
+  "license": "MIT",
+  "repository": "https://github.com/Ssoon-m/muwi",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "pluginApi": 1,
+  "main": "worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "graph",
+        "title": "Task graph",
+        "icon": { "path": "M5 3a2 2 0 1 0 0 4a2 2 0 1 0 0-4 M19 3a2 2 0 1 0 0 4a2 2 0 1 0 0-4 M12 17a2 2 0 1 0 0 4a2 2 0 1 0 0-4 M7 5h10 M6 7l5 10 M18 7l-5 10", "mode": "stroke" },
+        "entry": "index.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      { "id": "muwi.open", "title": "muwi: Show the task graph" }
+    ],
+    "statusBarItems": [
+      { "id": "tasks", "text": "muwi", "icon": "layers", "tooltip": "Show the muwi task graph", "command": "muwi.open" }
+    ],
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.changed" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "storage:own" },
+    { "kind": "notifications:show" }
+  ]
+}

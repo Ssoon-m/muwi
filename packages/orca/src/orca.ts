@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
 /** orca --json의 답. ok가 false면 error에 Orca가 준 코드와 말이 있다 */
-export type Answer = { ok: true; result: any } | { ok: false; code: string; error: string };
+export type Answer = { ok: true; result: any } | { ok: false; code: string; error: string; data?: any };
 
 /** orca가 있을 만한 곳. 앞에서부터 찾는다 */
 function candidates(env: NodeJS.ProcessEnv): string[] {
@@ -36,7 +36,7 @@ export function orca(args: string[], env: NodeJS.ProcessEnv = process.env, timeo
     try {
       const j = JSON.parse(r.stdout ?? '');
       if (j?.ok === true) return { ok: true, result: j.result ?? {} };
-      return { ok: false, code: String(j?.error?.code ?? 'failed'), error: String(j?.error?.message ?? (r.stderr || 'orca가 실패했어요')).trim() };
+      return { ok: false, code: String(j?.error?.code ?? 'failed'), error: String(j?.error?.message ?? (r.stderr || 'orca가 실패했어요')).trim(), ...(j?.error?.data ? { data: j.error.data } : {}) };
     } catch {
       return { ok: false, code: 'failed', error: ((r.stderr ?? '') || (r.stdout ?? '') || `orca가 ${r.status}로 끝났어요`).trim() };
     }

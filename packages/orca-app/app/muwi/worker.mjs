@@ -1,0 +1,372 @@
+// muwi 그래프 칸의 워커 (Orca가 띄우는 Node 프로세스). 패널(index.html)은 네트워크도 파일도 못 쓰므로 여기서 한다.
+//   muwi 명령 실행      패널의 exec 요청. ~/.local/bin/muwi만 실행한다 (muwi setup이 넣은 것)
+//   기록 폴더 감시      ~/.muwi가 바뀌면 패널에 changed를 보낸다
+//   터미널·키보드·에이전트  패널이 보이는 동안 orca terminal list --include-visual-layouts로 탭마다 고른 칸을 읽어
+//                      키보드가 있는 터미널을 짐작하고(Orca가 알려 주지 않는다), 에이전트 상태는 Orca의 이벤트와 orca agent list로 안다
+//   Herdr 동작          pane.focus·terminal.peek → 그 터미널로 간다, terminal.open → 새 탭에 연다
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const HOME = os.homedir();
+const WIN = process.platform === "win32";
+/** muwi setup이 넣은 muwi 명령. 패널이 실행해 달라는 것은 이것뿐이다 */
+const MUWI = WIN ? path.join(HOME, ".local", "bin", "muwi.cmd") : path.join(HOME, ".local", "bin", "muwi");
+const RUNS = path.join(HOME, ".muwi");
+/** 이 파일이 있으면 패널이 견본 자료로 그린다 (그래프 칸을 고칠 때 화면을 확인하는 용도. herdr-app check와 같다) */
+const CHECK = path.join(RUNS, ".orca-plugin-check");
+/** 패널이 보이는 동안 키보드 위치를 묻는 간격, 에이전트 목록을 다시 받는 간격 */
+const FOCUS_MS = 2000;
+const AGENTS_MS = 10_000;
+/** 패널이 이만큼 알리지 않으면 닫혔거나 가려진 것으로 본다 */
+const PANEL_GONE_MS = 12_000;
+
+/** Orca의 CLI. 이 워커를 띄운 Orca 앱에 든 것을 먼저 쓴다 */
+export function orcaCandidates(env = process.env, execPath = process.execPath, platform = process.platform) {
+  const list = [];
+  if (env.MUWI_ORCA) list.push(env.MUWI_ORCA);
+  if (env.ORCA_CLI_BIN_DIR) list.push(path.join(env.ORCA_CLI_BIN_DIR, "orca"));
+  // macOS: …/Orca.app/Contents/MacOS/Orca → …/Orca.app/Contents/Resources/bin/orca
+  if (platform === "darwin" && /\.app\/Contents\/MacOS\//.test(execPath)) list.push(path.resolve(path.dirname(execPath), "..", "Resources", "bin", "orca"));
+  if (platform === "darwin") list.push("/Applications/Orca.app/Contents/Resources/bin/orca", path.join(HOME, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca"));
+  list.push("orca");
+  return [...new Set(list)];
+}
+
+/** 패널이 실행해 달라는 프로그램이 muwi 명령인가 (Windows는 cmd.exe /d /c muwi.cmd …) */
+export function isMuwi(command, args, muwi = MUWI) {
+  if (command === muwi) return true;
+  return WIN && /(^|[\\/])cmd(\.exe)?$/i.test(command) && args[0] === "/d" && args[1] === "/c" && args[2] === muwi;
+}
+
+/** 셸이 한 낱말로 읽게 감싼다. 줄바꿈 같은 제어 문자가 있으면 $'…'로 (bash, zsh) */
+export function shellQuote(s) {
+  if (s && /^[\w@%+=:,./-]+$/.test(s)) return s;
+  if (/[\x00-\x1f\x7f]/.test(s)) {
+    const body = s.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t")
+      .replace(/[\x00-\x1f\x7f!]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+    return `$'${body}'`;
+  }
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** 새 터미널의 셸에 칠 명령: 그 폴더에서 프로그램을 실행한다. 프로그램이 끝나면 터미널도 닫힌다 (Herdr의 terminal.open처럼) */
+export const commandLine = (argv, folder) => `${folder ? `cd ${shellQuote(folder)} && ` : ""}exec ${argv.map(shellQuote).join(" ")}`;
+
+/** 레이아웃 트리에서 터미널 칸들 (handle이 있는 것) */
+function leaves(node, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const x of node) leaves(x, out);
+    return out;
+  }
+  if (typeof node.handle === "string") out.push(node);
+  for (const [k, v] of Object.entries(node)) if (k !== "handle" && v && typeof v === "object") leaves(v, out);
+  return out;
+}
+
+/** 레이아웃 트리에서 탭 묶음(group)들 */
+function groups(node, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const x of node) groups(x, out);
+    return out;
+  }
+  if (node.type === "group" && Array.isArray(node.tabs)) out.push(node);
+  for (const v of Object.values(node)) if (v && typeof v === "object") groups(v, out);
+  return out;
+}
+
+/**
+ * 키보드가 있을 터미널을 짐작한다. Orca는 작업 공간마다, 탭 묶음마다 고른 탭이 있고, 탭마다 고른 칸이 있다.
+ *   작업 공간: 지금 보이는 작업 공간 (workspace.changed가 알려 준 것), 모르면 레이아웃이 하나일 때 그것
+ *   탭 묶음: 하나면 그것, 여럿이면 고른 칸이 가장 최근에 바뀐 묶음 (before: 지난번에 본 묶음마다의 고른 칸)
+ * 고른 칸이 터미널이 아니면(편집기, 브라우저) null
+ */
+export function focusFrom(layouts, workspace, before = new Map()) {
+  const list = Array.isArray(layouts) ? layouts : [];
+  const shown = list.find((l) => workspace && (l.worktreeId === workspace || String(l.worktreeId).startsWith(`${workspace}::`))) ?? (list.length === 1 ? list[0] : null);
+  const picks = new Map();
+  for (const l of list) {
+    for (const g of groups(l.root)) {
+      const tab = g.tabs.find((t) => t.tabId === g.activeTabId);
+      picks.set(g.groupId, `${tab?.tabId ?? ""}:${tab?.activeLeafId ?? ""}`);
+    }
+  }
+  if (!shown) return { focused: null, picks };
+  const gs = groups(shown.root);
+  const moved = gs.filter((g) => before.has(g.groupId) && before.get(g.groupId) !== picks.get(g.groupId));
+  const g = gs.length === 1 ? gs[0] : moved[0] ?? gs.find((x) => x.groupId === before.get("last")) ?? gs[0];
+  if (!g) return { focused: null, picks };
+  picks.set("last", g.groupId);
+  const tab = g.tabs.find((t) => t.tabId === g.activeTabId);
+  const leaf = leaves(tab?.panes).find((p) => p.leafId === tab?.activeLeafId) ?? leaves(tab?.panes).find((p) => p.active);
+  if (!leaf) return { focused: null, picks };
+  return {
+    focused: { space: shown.worktreeId, tab: tab.tabId, pane: `${tab.tabId}:${leaf.leafId}`, terminal: leaf.handle, shown: null, agent: null, cwd: shown.worktreePath ?? null, selection: null },
+    picks,
+  };
+}
+
+/** Orca의 에이전트 상태 → Herdr의 상태 (waiting도 사람을 기다린다) */
+const STATUS = { working: "working", blocked: "blocked", waiting: "blocked", done: "done" };
+
+/**
+ * 워커가 패널에 보내는 상태 (Herdr의 agents·panes·terminals·focused 모양).
+ * terminals: orca terminal list의 붙어 있는 터미널, agents: 칸 키(paneKey) → { state, title, agent }
+ */
+export function hostState(terminals, agentsByPane, focused) {
+  const live = terminals.filter((t) => typeof t.handle === "string" && t.connected !== false);
+  const paneOf = (t) => `${t.tabId}:${t.leafId}`;
+  const program = (name) => ({ key: name ?? "agent", name: name ?? "Agent", icon: null, tint: false, tile: null, color: null, shell: false, agent: true });
+  const agents = [];
+  live.forEach((t, seq) => {
+    const a = agentsByPane.get(paneOf(t)) ?? agentsByPane.get(t.handle);
+    if (!a || !STATUS[a.state]) return;
+    agents.push({
+      address: t.handle,
+      pane: paneOf(t),
+      space: t.worktreeId ?? "",
+      space_name: path.basename(t.worktreePath ?? "") || (t.worktreePath ?? ""),
+      tab: t.tabId ?? "",
+      tab_index: 0,
+      tab_name: t.title ?? "",
+      status: STATUS[a.state],
+      app: null,
+      program: program(a.agent),
+      title: a.title ?? t.title ?? "",
+      pane_name: null,
+      seq,
+      pinned: false,
+      focused: focused?.terminal === t.handle,
+    });
+  });
+  const panes = live.map((t) => ({
+    pane: paneOf(t),
+    terminal: t.handle,
+    tab: t.tabId ?? "",
+    title: t.title ?? "",
+    name: null,
+    cwd: t.worktreePath ?? null,
+    branch: t.branch || null,
+    status: STATUS[(agentsByPane.get(paneOf(t)) ?? agentsByPane.get(t.handle))?.state] ?? null,
+    app: null,
+    program: program(null),
+    focused: focused?.terminal === t.handle,
+    zoomed: false,
+    movable: false,
+  }));
+  const terms = live.map((t, seq) => ({ address: t.handle, seq, title: t.title ?? "", cwd: t.worktreePath ?? null, selection: null }));
+  return { agents, panes, terminals: terms, focused: focused ? { ...focused, agent: agents.find((a) => a.address === focused.terminal)?.address ?? null } : null };
+}
+
+/** @param {import('orca/worker').OrcaWorkerApi} orca */
+export default async function activate(orca) {
+  let bin = null;
+  /** orca <args> --json. 답의 result, 실패면 던진다 */
+  const orcaCli = async (args, timeout = 15_000) => {
+    const tries = bin ? [bin] : orcaCandidates();
+    for (const b of tries) {
+      let out;
+      try {
+        out = await run(b, [...args, "--json"], { timeout });
+      } catch (e) {
+        if (e?.code === "ENOENT") continue;
+        if (typeof e?.status !== "number") throw e;
+        // 실패해도 --json이면 까닭을 JSON으로 준다
+        out = { stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+      }
+      bin = b;
+      let j;
+      try {
+        j = JSON.parse(out.stdout);
+      } catch {
+        throw new Error((out.stderr || out.stdout || "orca failed").trim());
+      }
+      if (j?.ok) return j.result ?? {};
+      throw Object.assign(new Error(j?.error?.message ?? "orca failed"), { code: j?.error?.code });
+    }
+    throw Object.assign(new Error("orca command not found"), { code: "not_found" });
+  };
+
+  let panelAt = 0;
+  let panelVisible = false;
+  let workspace = null;
+  let picks = new Map();
+  /** 칸 키나 터미널 → 에이전트 상태 */
+  const agentsByPane = new Map();
+  let lastSent = "";
+  let polling = false;
+
+  const post = (state) => {
+    const text = JSON.stringify(state);
+    if (text === lastSent) return;
+    lastSent = text;
+    orca.panels.post("state", state);
+  };
+
+  const refreshAgents = async () => {
+    try {
+      const r = await orcaCli(["agent", "list"]);
+      const seen = new Set();
+      for (const a of r.agents ?? []) {
+        const key = a.paneKey ?? a.terminalHandle ?? a.handle ?? a.terminalId;
+        if (!key) continue;
+        seen.add(key);
+        agentsByPane.set(key, { state: a.state, title: a.title ?? null, agent: a.agent ?? null });
+      }
+      for (const key of [...agentsByPane.keys()]) if (!seen.has(key)) agentsByPane.delete(key);
+    } catch (e) {
+      orca.log(`agent list: ${e?.message ?? e}`);
+    }
+  };
+
+  const poll = async () => {
+    if (polling) return;
+    if (!panelVisible || Date.now() - panelAt > PANEL_GONE_MS) return;
+    polling = true;
+    try {
+      const r = await orcaCli(["terminal", "list", "--include-visual-layouts"]);
+      const got = focusFrom(r.visualLayouts, workspace, picks);
+      picks = got.picks;
+      post(hostState(r.terminals ?? [], agentsByPane, got.focused));
+    } catch (e) {
+      orca.log(`terminal list: ${e?.message ?? e}`);
+    } finally {
+      polling = false;
+    }
+  };
+
+  setInterval(poll, FOCUS_MS);
+  setInterval(() => {
+    if (panelVisible && Date.now() - panelAt < PANEL_GONE_MS) refreshAgents().then(poll);
+  }, AGENTS_MS);
+
+  orca.events.on("agent.status.changed", (e) => {
+    agentsByPane.set(e.paneKey, { state: e.state, title: e.title ?? null, agent: agentsByPane.get(e.paneKey)?.agent ?? null });
+    if (e.terminalId) agentsByPane.set(e.terminalId, agentsByPane.get(e.paneKey));
+    poll();
+  });
+  orca.events.on("workspace.changed", (e) => {
+    workspace = e?.context?.workspaceId ?? null;
+    poll();
+  });
+
+  // 기록 폴더 감시. 한꺼번에 바뀌는 것(여러 파일)은 모아서 한 번 알린다
+  let timer = null;
+  let batch = new Set();
+  try {
+    fs.mkdirSync(RUNS, { recursive: true });
+    fs.watch(RUNS, { recursive: true }, (_type, file) => {
+      if (file) batch.add(path.join(RUNS, String(file)));
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const paths = [...batch];
+        batch = new Set();
+        orca.panels.post("changed", paths);
+      }, 150);
+    });
+  } catch (e) {
+    orca.log(`watch ${RUNS}: ${e?.message ?? e}`);
+  }
+
+  orca.panels.handle("hello", async (input) => {
+    panelAt = Date.now();
+    panelVisible = Boolean(input?.visible ?? true);
+    await refreshAgents();
+    let state = { agents: [], panes: [], terminals: [], focused: null };
+    try {
+      const r = await orcaCli(["terminal", "list", "--include-visual-layouts"]);
+      const got = focusFrom(r.visualLayouts, workspace, picks);
+      picks = got.picks;
+      state = hostState(r.terminals ?? [], agentsByPane, got.focused);
+    } catch (e) {
+      orca.log(`terminal list: ${e?.message ?? e}`);
+    }
+    lastSent = JSON.stringify(state);
+    return { home: HOME, platform: WIN ? "windows" : process.platform === "darwin" ? "macos" : "linux", check: fs.existsSync(CHECK), ...state };
+  });
+
+  orca.panels.handle("ping", (input) => {
+    const wasHidden = !panelVisible || Date.now() - panelAt > PANEL_GONE_MS;
+    panelAt = Date.now();
+    panelVisible = Boolean(input?.visible);
+    if (wasHidden && panelVisible) refreshAgents().then(poll);
+    return null;
+  });
+
+  orca.panels.handle("exec", async (input) => {
+    const command = String(input?.command ?? "");
+    const args = Array.isArray(input?.args) ? input.args.map(String) : [];
+    if (!isMuwi(command, args)) throw Object.assign(new Error(`only ${MUWI} runs from the task graph`), { code: "not_permitted" });
+    try {
+      const r = await run(command, args, { timeout: Number(input?.timeout) || 30_000, cwd: input?.cwd || undefined });
+      return { code: 0, stdout: r.stdout, stderr: r.stderr };
+    } catch (e) {
+      if (typeof e?.status === "number") return { code: e.status, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+      throw Object.assign(new Error(e?.message ?? String(e)), { code: "action_failed" });
+    }
+  });
+
+  orca.panels.handle("run", async (input) => {
+    const name = String(input?.name ?? "");
+    const args = input?.args ?? {};
+    if (name === "pane.focus" || name === "terminal.peek") {
+      // 칸 키(tab:leaf)로 왔으면 그 칸의 터미널을 찾는다
+      let terminal = args.terminal ?? null;
+      if (!terminal && args.pane) {
+        const r = await orcaCli(["terminal", "list"]);
+        terminal = (r.terminals ?? []).find((t) => `${t.tabId}:${t.leafId}` === args.pane)?.handle ?? null;
+      }
+      if (!terminal) return { focused: false };
+      const r = await orca.host.call("terminal.focus", { terminalId: terminal });
+      setTimeout(poll, 300);
+      return r;
+    }
+    if (name === "terminal.open") {
+      const argv = Array.isArray(args.argv) ? args.argv.map(String) : [];
+      if (!argv.length) throw Object.assign(new Error("nothing to run"), { code: "invalid_params" });
+      const folder = typeof args.folder === "string" && args.folder ? args.folder : null;
+      const title = typeof args.name === "string" && args.name ? args.name : argv[0];
+      let last = null;
+      for (const where of [folder ? `path:${folder}` : null, "active"].filter(Boolean)) {
+        try {
+          const r = await orcaCli(["terminal", "create", "--worktree", where, "--title", title, "--command", commandLine(argv, folder), "--focus"], 60_000);
+          setTimeout(poll, 500);
+          return { terminal: r.terminal?.handle ?? null };
+        } catch (e) {
+          last = e;
+          if (e?.code !== "selector_not_found") throw e;
+        }
+      }
+      throw last;
+    }
+    // Herdr에만 있는 동작 (pane.close 같은 것): Orca에서는 할 것이 없다
+    return null;
+  });
+
+  orca.commands.register("muwi.open", async () => {
+    try {
+      const r = await orcaCli(["plugin", "list"]);
+      const me = (r.plugins ?? []).find((p) => p.id === "muwi" || String(p.key ?? p.pluginKey ?? "").endsWith(".muwi"));
+      await orcaCli(["plugin", "open", me?.key ?? me?.pluginKey ?? "local.muwi", "--panel", "graph"]);
+    } catch (e) {
+      orca.log(`open: ${e?.message ?? e}`);
+    }
+    return null;
+  });
+}
+
+/** 프로그램을 실행하고 출력을 받는다. 0이 아닌 코드로 끝나면 status·stdout·stderr를 담아 던진다 */
+function run(command, args, { timeout, cwd } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { timeout, cwd, maxBuffer: 8 * 1024 * 1024, env: process.env, windowsHide: true, encoding: "utf8" }, (err, stdout, stderr) => {
+      if (err) {
+        if (typeof err.code === "number") return reject(Object.assign(err, { status: err.code, stdout, stderr }));
+        return reject(err);
+      }
+      resolve({ stdout, stderr });
+    });
+  });
+}

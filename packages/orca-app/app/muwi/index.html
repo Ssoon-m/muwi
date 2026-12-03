@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Task graph</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; }
+      body { background: var(--orca-background); color: var(--orca-foreground); font-family: var(--orca-font-sans, system-ui, sans-serif); font-size: 12px; }
+      #root { position: absolute; inset: 0; display: flex; flex-direction: column; }
+      #boot-error { padding: 12px; white-space: pre-wrap; color: var(--orca-destructive, #e5534b); }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./boot.js"></script>
+  </body>
+</html>

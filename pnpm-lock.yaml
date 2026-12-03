@@ -35,6 +35,15 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/orca-app:
+    dependencies:
+      '@muwi/core':
+        specifier: workspace:*
+        version: link:../core
+      '@muwi/orca':
+        specifier: workspace:*
+        version: link:../orca
+
 packages:
 
   elkjs@0.12.1:
