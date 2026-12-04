@@ -65,6 +65,7 @@ Both apps are recorded in `~/.muwi/setup.json`, so every `muwi` command, hook an
 - Commands on an existing session (`muwi peek`, `tell`, `tidy`, `resume`) go to the app that session lives in.
 - If one app is closed, muwi treats its sessions as unknown, not as closed.
 - `muwi update` upgrades both packages to the same version.
+- `~/.local/bin/muwi` and the AI-tool hooks know both packages' cores. If you remove one package, they keep running on the other one, and the next session start re-runs setup from it.
 
 ## Remove
 
@@ -74,6 +75,14 @@ npm rm -g @muwi/orca-app
 ```
 
 You can also remove the panel from Orca's **Settings > Plugins**. Your records in `~/.muwi/` stay.
+
+To remove only the Orca part and keep the Herdr app, unload the panel first (the Herdr package can't do it for you), then set up again from the Herdr package:
+
+```sh
+orca plugin dev unload ~/.muwi/.orca-plugin   # or remove it in Orca's Settings > Plugins
+npm rm -g @muwi/orca-app
+muwi setup --remove && muwi setup --all
+```
 
 ## Troubleshooting
 

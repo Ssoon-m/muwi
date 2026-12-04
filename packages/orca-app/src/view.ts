@@ -2,11 +2,12 @@
 //   그래프 칸은 Herdr 앱과 같은 것(@muwi/graph의 main.js)을 Orca 오른쪽 사이드바의 플러그인 패널(Task graph)에서 돌린다.
 //   muwi setup이 플러그인 폴더를 놓고 Orca에 알린다. Orca가 처음 한 번 승인을 묻는다 (플러그인이 내 계정으로 Node 워커를 돌린다).
 //   승인은 사람이 한다: 터미널에서 muwi setup을 실행했으면 허락할 것을 보여 주고 묻고, 아니면 승인하는 명령을 알린다.
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { View, ViewInstall } from '@muwi/core/plugins';
-import { orca } from '@muwi/orca/orca';
+import { orca, orcaCommands } from '@muwi/orca/orca';
 import { approvalOf, loadPlugin, pluginDir, stagePlugin, unloadPlugin } from './plugin.ts';
 
 const HELP = `  Orca 앱 화면
@@ -26,27 +27,53 @@ function askYes(question: string, log: (line: string) => void): boolean | null {
   }
 }
 
+/** orca 명령이 이 컴퓨터에 있는가. 실행하지 않고 파일만 본다 (훅에서 부르므로 Orca가 답하지 않아도 기다리지 않는다) */
+export function hasOrca(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): boolean {
+  const exts = platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+  return orcaCommands(env, platform).some(c => {
+    const where = path.isAbsolute(c) ? [c] : (env.PATH ?? '').split(path.delimiter).filter(Boolean).map(d => path.join(d, c));
+    return where.some(w => exts.some(e => fs.existsSync(w + e)));
+  });
+}
+
+/**
+ * Orca에 플러그인을 다시 불러오게 하되 기다리지 않는다: 따로 띄운 Node가 orca plugin dev load를 부른다.
+ * 훅이 업데이트 뒤에 setup을 다시 맞출 때 쓴다 (Orca가 늦게 답해도 세션 시작을 붙잡지 않는다)
+ */
+function loadLater(plugin: string, env: NodeJS.ProcessEnv) {
+  const code = `const m = await import(${JSON.stringify(new URL('./plugin' + path.extname(import.meta.filename), import.meta.url).href)}); m.loadPlugin(${JSON.stringify(plugin)}, process.env);`;
+  try {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], { env, detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // 띄우지 못하면 다음 muwi setup이 알린다
+  }
+}
+
 /**
  * 플러그인을 놓고 Orca에 알린다. Orca가 없으면 건너뛴다.
  * 이미 승인했으면 파일만 바뀌고 Orca가 다시 불러온다 (새 판으로 업데이트해도 다시 묻지 않는다).
- * report: 사람이 muwi setup을 실행했다 (승인을 묻는다). 아니면(업데이트 뒤 훅이 다시 맞출 때) 놓기만 하고 조용히 알린다
+ * report: 사람이 muwi setup을 실행했다 (승인을 묻는다). 아니면(업데이트 뒤 훅이 다시 맞출 때) 놓기만 하고, Orca에 알리는 것은 기다리지 않는다
  */
 export function setupOrca(o: { dir: string; env: NodeJS.ProcessEnv; log: (line: string) => void; report?: boolean }): ViewInstall | null {
-  const probe = orca(['status'], o.env, 10_000);
-  if (!probe.ok && probe.code === 'not_found') {
+  if (!hasOrca(o.env)) {
     o.log('Orca 앱이 없어 그래프 패널은 건너뛰었어요.');
     return null;
   }
   // 다른 설치물처럼 홈에 둔다 ($MUWI_DIR와 관계없다). 패널의 워커도 ~/.muwi를 본다
   const plugin = stagePlugin(pluginDir(path.join(o.env.HOME || o.env.USERPROFILE || os.homedir(), '.muwi')));
   const installed = { plugin };
+  if (!o.report) {
+    loadLater(plugin, o.env);
+    return installed;
+  }
   let r = loadPlugin(plugin, o.env);
   if (r.ok) {
     o.log(`Orca 그래프 패널: ${plugin} (오른쪽 사이드바의 Task graph)`);
     return installed;
   }
   if (r.code === 'approval_required' || r.code === 'approval_stale') {
-    if (!o.report) return installed;
     const a = approvalOf(r);
     o.log(['Orca가 그래프 패널 플러그인(muwi)을 켜기 전에 승인을 물어요. 승인하면 이 플러그인에 다음이 허락돼요:', ...a.grants.map(g => `  - ${g}`)].join('\n'));
     const yes = askYes('승인하고 켤까요? [y/N] ', o.log);

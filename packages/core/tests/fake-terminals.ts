@@ -19,7 +19,7 @@ export const fakeTerminals: Terminals = {
   launch(o, env) {
     log(env, { do: 'launch', ...o });
     if (env.FAKE_LAUNCH_FAIL) throw new Error(env.FAKE_LAUNCH_FAIL);
-    return { terminal: env.FAKE_LAUNCH || 't7', name: o.name.toLowerCase(), ...(env.FAKE_UNDELIVERED ? { delivered: false } : {}) };
+    return { terminal: env.FAKE_LAUNCH || 't7', name: o.name.toLowerCase(), ...(env.FAKE_UNDELIVERED ? { delivered: false } : {}), ...(env.FAKE_NOT_RUNNING ? { running: false } : {}) };
   },
   send(terminal, text, env) {
     log(env, { do: 'send', terminal, text });

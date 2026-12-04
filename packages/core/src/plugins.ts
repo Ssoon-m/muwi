@@ -35,14 +35,15 @@ export type Terminals = {
   list?(env: NodeJS.ProcessEnv): TerminalState[] | null;
   /**
    * 새 터미널에서 argv를 실행한다. env는 그 프로그램에 넘길 환경 변수다 (맡은 작업과 노드).
-   * 띄운 터미널의 주소를 돌려준다 (name: 멀티플렉서에 맞게 고친 이름, delivered: argv에 담은 첫 말이 전달되지 않은 걸 알면 false).
+   * 띄운 터미널의 주소를 돌려준다 (name: 멀티플렉서에 맞게 고친 이름, delivered: argv에 담은 첫 말이 전달되지 않은 걸 알면 false,
+   * running: 돌아왔을 때 프로그램이 아직 돌지 않을 수 있으면 false. 셸에 명령을 쳐 넣는 멀티플렉서가 그렇다. 그때 코어는 첫 말을 바로 보내지 않는다 (셸이 명령으로 받는다)).
    * spot·near: 놓을 곳이 정해졌으면 준다. 띄운 뒤에 옮길 수 없는 멀티플렉서는 띄우면서 놓고 placed: true를 돌려준다 (그때는 arrange를 부르지 않는다).
    * 띄우지 못했으면 이유를 담아 던진다
    */
   launch?(
     o: { cwd: string; name: string; argv: string[]; env: Record<string, string>; spot?: Spot; near?: string | null },
     env: NodeJS.ProcessEnv,
-  ): { terminal: string; name?: string; delivered?: boolean; placed?: boolean };
+  ): { terminal: string; name?: string; delivered?: boolean; placed?: boolean; running?: boolean };
   /** 그 터미널에 글을 붙여 넣고 Enter를 누른다 */
   send?(terminal: string, text: string, env: NodeJS.ProcessEnv): boolean;
   /** 그 터미널의 화면과 지난 출력. 읽지 못했으면 null */
@@ -99,10 +100,19 @@ export const views = (): View[] => viewsNow.map(v => v.view);
 /** 붙은 보기와 터미널 연결이 든 npm 패키지 이름 (보기 먼저). 사람이 어느 패키지를 깔았는지 알 때 쓴다 */
 export const pluginPackages = (): (string | undefined)[] => [...views().map(v => v.package), ...connectors().map(t => t.package)];
 /** 불러온 경로들 (muwi setup이 setup.json에 적는다). 코드로 정한 것은 빠진다 */
-export const pluginPaths = (): { terminals: string[]; views: string[] } => ({
-  terminals: connectorsNow.map(c => c.from).filter((f): f is string => Boolean(f)),
-  views: viewsNow.map(v => v.from).filter((f): f is string => Boolean(f)),
-});
+export const pluginPaths = (): { terminals: string[]; views: string[] } => {
+  const e = pluginEntries();
+  return { terminals: e.terminals.map(t => t.path), views: e.views.map(v => v.path) };
+};
+/** 불러온 경로와 그 모듈이 든 npm 패키지 이름. muwi setup이 적어 두고, 다음 setup이 옮겨진 경로를 알아본다 */
+export type PluginEntry = { path: string; package?: string };
+export const pluginEntries = (): { terminals: PluginEntry[]; views: PluginEntry[] } => {
+  const entry = (from: string | null, pkg: string | undefined): PluginEntry[] => (from ? [{ path: from, ...(pkg ? { package: pkg } : {}) }] : []);
+  return {
+    terminals: connectorsNow.flatMap(c => entry(c.from, c.terminals.package)),
+    views: viewsNow.flatMap(v => entry(v.from, v.view.package)),
+  };
+};
 /** 적어 둔 모듈 중 불러오지 못한 것 */
 export const pluginFailures = (): PluginFailure[] => failures;
 
@@ -136,7 +146,17 @@ export function combine(list: Terminals[]): Terminals {
     }
     return last;
   };
-  const here = (env: NodeJS.ProcessEnv) => list.find(t => t.place(env)) ?? null;
+  const here = (env: NodeJS.ProcessEnv) => {
+    const claims = list.filter(t => t.place(env));
+    if (claims.length < 2) return claims[0] ?? null;
+    // 둘 이상이 여기를 안다: 한 앱이 다른 앱의 터미널에서 띄워져 그 앱의 변수를 물려받았다 (Herdr 터미널에서 orca 명령으로 Orca를 켰다 같은 것).
+    // 물려받은 쪽의 터미널은 이미 닫혔기 쉽다. 그 연결의 목록에 살아 있는 쪽을 고른다. 모두 살아 있으면 어느 쪽이 안쪽인지 모르므로 붙은 순서대로
+    const alive = claims.filter(t => {
+      const got = listOf(t, env);
+      return got === null || got.some(s => s.terminal === t.place(env)!.terminal);
+    });
+    return alive[0] ?? claims[0];
+  };
   return {
     name: list.map(t => t.name).join(', '),
     place: env => here(env)?.place(env) ?? null,
@@ -219,11 +239,12 @@ export function liveTerminals(
   };
 }
 
-/** setup.json에 적힌 것. terminals는 예전 판이 하나만 적던 문자열일 수 있다 */
-type Saved = { terminals?: string | string[]; views?: { path: string }[] };
+/** setup.json에 적힌 것. terminals는 예전 판이 경로만(하나면 문자열로) 적던 것일 수 있다 */
+type Saved = { terminals?: string | (string | PluginEntry)[]; views?: PluginEntry[] };
 
 /** 경로 목록: 환경 변수(경로 구분자로 잇는다)나 setup.json의 값 */
-const specList = (v: string | string[] | undefined): string[] => (Array.isArray(v) ? v : (v ?? '').split(path.delimiter)).filter(Boolean);
+const specList = (v: string | (string | PluginEntry)[] | undefined): string[] =>
+  (Array.isArray(v) ? v.map(x => (typeof x === 'string' ? x : x?.path)) : (v ?? '').split(path.delimiter)).filter((x): x is string => Boolean(x));
 
 /**
  * 터미널 연결과 보기를 불러온다. 불러오지 못한 것은 건너뛰고 까닭을 pluginFailures()에 남긴다.
@@ -243,8 +264,11 @@ export async function loadPlugins(dir: string, env: NodeJS.ProcessEnv = process.
   // 같은 패키지의 것이 이미 붙었으면 적힌 것은 건너뛴다 (업데이트로 경로가 바뀌어도 둘이 되지 않는다)
   const termSpecs = [...specList(env.MUWI_TERMINALS), ...specList(saved?.terminals)];
   const terms: { terminals: Terminals; from: string }[] = [];
+  // 한 경로는 한 번만 해 본다 (환경 변수와 setup.json에 같은 경로가 있다. 불러오지 못한 까닭도 한 번만 남는다)
+  const tried = new Set<string>();
   for (const spec of termSpecs) {
-    if (terms.some(t => t.from === path.resolve(spec))) continue;
+    if (tried.has(path.resolve(spec))) continue;
+    tried.add(path.resolve(spec));
     const got = await importModule(spec, m => typeof m?.place === 'function');
     if (got.ok && !terms.some(t => samePlugin(t.terminals, got.value as Terminals))) terms.push({ terminals: got.value as Terminals, from: got.file });
   }
@@ -252,7 +276,8 @@ export async function loadPlugins(dir: string, env: NodeJS.ProcessEnv = process.
   const viewSpecs = [...specList(env.MUWI_VIEWS), ...(saved?.views ?? []).map(v => v.path)];
   const loaded: { view: View; from: string | null }[] = [];
   for (const spec of viewSpecs) {
-    if (loaded.some(v => v.from === path.resolve(spec))) continue;
+    if (tried.has(path.resolve(spec))) continue;
+    tried.add(path.resolve(spec));
     const got = await importModule(spec, m => typeof m?.name === 'string');
     if (got.ok && !loaded.some(v => samePlugin(v.view, got.value as View))) loaded.push({ view: got.value as View, from: got.file });
   }

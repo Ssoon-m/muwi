@@ -125,17 +125,17 @@ for (const tool of TOOLS.filter(t => ADAPTERS[t.id])) {
     const wired = [...(done.settings ?? []), ...(done.files ?? [])];
     assert.ok(wired.length > 0, '훅을 넣은 파일이 없다');
     // 설정 파일에는 우리 표시가 붙은 훅 명령이, 플러그인 파일에는 훅 스크립트의 실제 경로가 들어간다
-    for (const file of done.settings ?? []) assert.match(fs.readFileSync(file, 'utf8'), /MUWI_HOOK=1 sh \\?".*hooks\/(hook|tool)\.sh/);
+    for (const file of done.settings ?? []) assert.match(fs.readFileSync(file, 'utf8'), /MUWI_HOOK=1 sh \\?".*\.hook\.sh/);
     const plugin = (done.files ?? []).map(file => fs.readFileSync(file, 'utf8')).join('\n');
     if (done.files?.length) {
-      assert.match(plugin, /hooks\/tool\.sh/);
+      assert.match(plugin, /\.hook\.sh/);
       assert.doesNotMatch(plugin, /__MUWI_HOOK__/);
     }
     if (mine) assert.match(fs.readFileSync(mine, 'utf8'), /^# 내 규칙\n\n<!-- muwi:start/);
     if (done.skill) assert.ok(fs.existsSync(path.join(done.skill, 'SKILL.md')));
     // 다시 해도 한 벌만
     runSetup({ root: ROOT, version: '0.0.0', dir: records, env });
-    const count = (text: string) => text.split('MUWI_HOOK=1').length + text.split('tool.sh').length;
+    const count = (text: string) => text.split('MUWI_HOOK=1').length + text.split('.hook.sh').length;
     const before = wired.map(file => count(fs.readFileSync(file, 'utf8')));
     runSetup({ root: ROOT, version: '0.0.0', dir: records, env });
     assert.deepEqual(wired.map(file => count(fs.readFileSync(file, 'utf8'))), before);
@@ -160,7 +160,7 @@ test('남의 훅은 그대로: Cursor의 hooks.json과 Kimi Code의 config.toml�
   const cursor = JSON.parse(fs.readFileSync(cursorFile, 'utf8'));
   assert.deepEqual(cursor.hooks.stop, [{ command: './mine.sh' }]);
   // 파일을 고치기 전에는 걸지 않는다. 셸 명령 앞의 훅은 서브에이전트가 시작한 노드를 잇는 데만 쓴다
-  assert.deepEqual(cursor.hooks.preToolUse.map((h: any) => [h.matcher, /tool\.sh" cursor command$/.test(h.command)]), [['^(Shell)$', true]]);
+  assert.deepEqual(cursor.hooks.preToolUse.map((h: any) => [h.matcher, /\.hook\.sh" cursor command$/.test(h.command)]), [['^(Shell)$', true]]);
   assert.equal(cursor.hooks.beforeSubmitPrompt, undefined);
   const kimi = fs.readFileSync(kimiFile, 'utf8');
   assert.match(kimi, /^model = "kimi-x"\n\n\[\[hooks\]\]\nevent = "Stop"\ncommand = "mine\.sh"\n\n# muwi:start/);
@@ -237,7 +237,7 @@ test('Gemini CLI: 사건 이름이 달라도 같은 사건으로 바꾸고, 설�
   // 세션 시작과 skill 읽기에만 건다. 도구를 쓰기 전(BeforeTool)에는 우리 훅이 없다
   assert.deepEqual(Object.keys(now.hooks).sort(), ['AfterTool', 'BeforeTool', 'SessionStart']);
   assert.equal(now.hooks.BeforeTool.length, 1);
-  assert.match(JSON.stringify(now.hooks.AfterTool), /hooks\/tool\.sh\\?" gemini/);
+  assert.match(JSON.stringify(now.hooks.AfterTool), /\.hook\.sh\\?" gemini/);
   assert.equal(now.hooks.AfterTool.at(-1).hooks[0].timeout, 10000);
   // 지침은 Gemini가 늘 읽는 GEMINI.md에, 사용법 skill은 skills 폴더에
   assert.match(fs.readFileSync(path.join(home, '.gemini', 'GEMINI.md'), 'utf8'), /muwi:start/);

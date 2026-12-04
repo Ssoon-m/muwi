@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pluginFailures, pluginPaths, views, type ViewInstall } from './plugins.ts';
+import { pluginEntries, pluginFailures, pluginPackages, pluginPaths, views, type PluginEntry, type ViewInstall } from './plugins.ts';
 import { nowIso, readJson, writeJson } from './store.ts';
 import { copyDir, installBlock, shPath, uninstallBlock, writeText } from './connectors/files.ts';
 import { adapterOf } from './connectors/index.ts';
@@ -26,10 +26,14 @@ export type Install = {
   bin?: string;
   /** Windows에서 넣은 muwi.cmd */
   cmd?: string;
-  /** 터미널 연결 모듈의 경로들. muwi 명령과 훅이 이 경로에서 불러온다 (plugins.ts의 loadPlugins). 예전 판은 하나를 문자열로 적었다 */
-  terminals?: string[] | string;
-  /** 보기 모듈의 경로와 그 보기가 넣은 것 (뺄 때 그 보기에 그대로 돌려준다) */
-  views?: { path: string; installed?: ViewInstall }[];
+  /** 터미널 연결 모듈의 경로와 그 패키지. muwi 명령과 훅이 이 경로에서 불러온다 (plugins.ts의 loadPlugins). 예전 판은 경로만 적었다 */
+  terminals?: (PluginEntry | string)[] | string;
+  /** 보기 모듈의 경로와 그 패키지, 그 보기가 넣은 것 (뺄 때 그 보기에 그대로 돌려준다) */
+  views?: (PluginEntry & { installed?: ViewInstall })[];
+  /** 훅 입구와 ~/.local/bin/muwi가 차례로 찾는 코어들 (첫째가 root). 함께 깐 패키지 하나를 지워도 남은 코어로 돈다 */
+  roots?: string[];
+  /** 도구의 훅이 부르는 입구 스크립트 */
+  hook?: string;
   /** 커넥터를 넣은 도구들 (도구 id → 넣은 것) */
   tools?: Record<string, ToolInstall>;
   at: string;
@@ -39,6 +43,9 @@ export type Install = {
 export type ToolInstall = { instructions?: string; skill?: string } & Wired;
 
 export type Places = { home: string; bin: string; cmd: string; nodeCache: string };
+
+/** 도구의 훅이 부르는 입구 스크립트. 기록 폴더에 둔다 (작업 폴더와 섞이지 않게 .으로 시작한다) */
+export const hookLauncher = (dir: string) => path.join(dir, '.hook.sh');
 
 export function places(env: NodeJS.ProcessEnv = process.env): Places {
   const home = env.HOME || os.homedir();
@@ -65,8 +72,65 @@ const CMD_MARK = 'rem Created by muwi setup.';
  * Node는 실행할 때마다 bin/muwi가 찾는다 (nvm 기본 버전을 바꾸면 따라간다).
  * setup을 실행한 Node는 다른 곳에서 못 찾을 때만 쓴다.
  */
-function wrapper(root: string, platform: NodeJS.Platform): string {
-  return `#!/bin/sh\n${WRAPPER_MARK}. 고치지 말고 muwi setup을 다시 실행해요.\nMUWI_SETUP_NODE="${shPath(process.execPath, platform)}" exec "${shPath(path.join(root, 'bin', 'muwi'), platform)}" "$@"\n`;
+function wrapper(roots: string[], platform: NodeJS.Platform): string {
+  return [
+    '#!/bin/sh',
+    `${WRAPPER_MARK}. 고치지 말고 muwi setup을 다시 실행해요.`,
+    '# 함께 깐 muwi 패키지(@muwi/herdr-app, @muwi/orca-app)는 저마다 코어를 갖고 있다. 하나를 지워도 남은 코어로 돈다',
+    `for root in ${roots.map(r => `"${shPath(r, platform)}"`).join(' ')}; do`,
+    `  [ -f "$root/bin/muwi" ] && MUWI_SETUP_NODE="${shPath(process.execPath, platform)}" exec "$root/bin/muwi" "$@"`,
+    'done',
+    'echo "muwi: 설치된 muwi를 찾지 못했어요. npm으로 muwi 패키지를 다시 깔고 muwi setup을 실행하세요." >&2',
+    'exit 127',
+    '',
+  ].join('\n');
+}
+
+/**
+ * 도구의 훅이 부르는 입구. 설치된 코어 중 남아 있는 것의 hooks/tool.sh로 넘긴다.
+ * 남은 코어의 훅이 돌면 refreshSetup이 적어 둔 root가 없어진 것을 보고 그 코어로 다시 맞춘다.
+ * 하나도 없으면 도구를 막지 않고 조용히 끝낸다 (답이 늘 JSON이어야 하는 도구에는 빈 JSON)
+ */
+function hookScript(roots: string[], platform: NodeJS.Platform): string {
+  return [
+    '#!/bin/sh',
+    `${WRAPPER_MARK}. 고치지 말고 muwi setup을 다시 실행해요.`,
+    `for root in ${roots.map(r => `"${shPath(r, platform)}"`).join(' ')}; do`,
+    '  [ -f "$root/hooks/tool.sh" ] && exec sh "$root/hooks/tool.sh" "$@"',
+    'done',
+    `case "\${1:-}" in antigravity-cli) printf '{}' ;; esac`,
+    'exit 0',
+    '',
+  ].join('\n');
+}
+
+/**
+ * 함께 깔린 다른 코어들: 붙은 연결과 보기가 든 패키지가 쓰는 @muwi/core (Node가 찾는 대로 위로 올라가며 node_modules에서 찾는다).
+ * 첫째는 이 코어. 같은 코어는 한 번만 (실제 경로로 견준다)
+ */
+export function coreRoots(root: string, froms: string[] = [...pluginPaths().terminals, ...pluginPaths().views]): string[] {
+  const real = (p: string) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const roots = [root];
+  const seen = new Set([real(root)]);
+  for (const from of froms) {
+    for (let d = path.dirname(from); d !== path.dirname(d); d = path.dirname(d)) {
+      const core = path.join(d, 'node_modules', '@muwi', 'core');
+      if (!fs.existsSync(path.join(core, 'hooks', 'tool.sh'))) continue;
+      const r = real(core);
+      if (!seen.has(r)) {
+        seen.add(r);
+        roots.push(r);
+      }
+      break;
+    }
+  }
+  return roots;
 }
 
 /** 설치된 곳의 명령 파일: npm으로 받은 사본은 .js로 바꾼 cli.js, 저장소에서는 cli.ts */
@@ -79,14 +143,21 @@ const cliFile = (root: string) => {
  * Windows의 PowerShell·cmd에서 쓸 muwi.cmd. setup을 실행한 Node로 cli.ts를 바로 실행한다.
  * 그 Node가 없어졌으면 PATH의 node를 쓴다 (멀티플렉서가 띄운 프로그램도 사용자 PATH를 받는다)
  */
-function cmdWrapper(root: string): string {
+function cmdWrapper(roots: string[]): string {
   return [
     '@echo off',
     `${CMD_MARK} Do not edit. Run muwi setup again.`,
     'setlocal',
     `set "MUWI_NODE=${process.execPath}"`,
     'if not exist "%MUWI_NODE%" set "MUWI_NODE=node"',
-    `"%MUWI_NODE%" "${cliFile(root)}" %*`,
+    // 함께 깐 패키지의 코어들. 앞의 것이 남아 있으면 그것을 쓴다 (뒤에서부터 덮어 적는다)
+    'set "MUWI_CLI="',
+    ...[...roots].reverse().map(r => `if exist "${cliFile(r)}" set "MUWI_CLI=${cliFile(r)}"`),
+    'if not defined MUWI_CLI (',
+    '  echo muwi: no installed muwi found. Reinstall a muwi package and run muwi setup. 1>&2',
+    '  exit /b 1',
+    ')',
+    '"%MUWI_NODE%" "%MUWI_CLI%" %*',
     'exit /b %ERRORLEVEL%',
     '',
   ].join('\r\n');
@@ -128,6 +199,12 @@ export function runSetup(o: SetupOptions): Install {
     log(`${e?.message ?? e}. 새로 적어요. 전에 커넥터를 넣은 도구가 있으면 다시 골라 주세요 (muwi setup --tool <도구>).`);
   }
   const install: Install = { root: o.root, version: o.version, at: nowIso() };
+  // 함께 깐 패키지의 코어들 (첫째가 이 코어). 훅 입구와 명령이 이 순서로 남아 있는 것을 찾는다
+  const roots = coreRoots(o.root);
+  if (roots.length > 1) install.roots = roots;
+  const hook = hookLauncher(o.dir);
+  writeText(hook, hookScript(roots, platform), 0o755);
+  install.hook = hook;
   const block = fs.readFileSync(path.join(o.root, 'hooks', 'instructions.md'), 'utf8');
   const skill = path.join(o.root, 'skills', 'muwi');
 
@@ -137,7 +214,7 @@ export function runSetup(o: SetupOptions): Install {
   if (fs.existsSync(p.bin) && !isOurWrapper(p.bin)) {
     log(`${p.bin}에 다른 파일이 있어서 명령은 넣지 않았어요.`);
   } else {
-    writeText(p.bin, wrapper(o.root, platform), 0o755);
+    writeText(p.bin, wrapper(roots, platform), 0o755);
     fs.chmodSync(p.bin, 0o755);
     install.bin = p.bin;
     log(`muwi 명령: ${p.bin}`);
@@ -151,33 +228,41 @@ export function runSetup(o: SetupOptions): Install {
     if (fs.existsSync(p.cmd) && !isOurWrapper(p.cmd)) {
       log(`${p.cmd}에 다른 파일이 있어서 muwi.cmd는 넣지 않았어요.`);
     } else {
-      writeText(p.cmd, cmdWrapper(o.root));
+      writeText(p.cmd, cmdWrapper(roots));
       install.cmd = p.cmd;
       log(`muwi 명령 (PowerShell·cmd): ${p.cmd}`);
     }
   }
 
   // 터미널 연결과 보기. 불러온 경로를 적어 두면 그 뒤의 muwi 명령과 훅이 같은 것을 불러온다
-  const paths = pluginPaths();
-  if (paths.terminals.length) install.terminals = paths.terminals;
+  const entries = pluginEntries();
+  if (entries.terminals.length) install.terminals = entries.terminals;
   const loaded = views();
-  install.views = paths.views.map((p, i) => {
+  install.views = entries.views.map((e, i) => {
     const v = loaded[i];
     const installed = v?.setup?.({ root: o.root, dir: o.dir, env, log, report: o.report }) ?? null;
-    return { path: p, ...(installed ? { installed } : {}) };
+    return { ...e, ...(installed ? { installed } : {}) };
   });
   if (!install.views.length) delete install.views;
-  // 적어 둔 것을 불러오지 못했다 (패키지를 지웠거나 옮겼다). 무엇을 넣었는지 모르므로 전 기록을 그대로 둔다.
-  // 지우면 그 뒤로 명령과 훅이 다시 불러오지 않고, setup --remove가 보기가 넣은 것을 빼지 못한다
+  // 적어 둔 것을 불러오지 못했다 (패키지를 지웠거나 옮겼다).
+  // 같은 패키지의 것을 다른 경로에서 불러왔으면 옮겨진 것이다: 옛 경로는 뺀다.
+  // 아니면 무엇을 넣었는지 모르므로 전 기록을 그대로 둔다. 지우면 그 뒤로 명령과 훅이 다시 불러오지 않고, setup --remove가 보기가 넣은 것을 빼지 못한다
   const failed = pluginFailures();
   // 불러오지 못한 까닭에는 절대 경로가 적힌다 (Windows에서는 드라이브 글자가 붙는다). 적어 둔 경로도 같은 꼴로 맞춰 비교한다
   const lostPath = (p: string) => failed.some(f => f.from === path.resolve(p));
+  const here = new Set(pluginPackages().filter(Boolean));
+  const moved = (e: PluginEntry) => Boolean(e.package && here.has(e.package));
   if (failed.length && before) {
-    const lostTerminals = [before.terminals ?? []].flat().filter(lostPath);
-    if (lostTerminals.length) install.terminals = [...[install.terminals ?? []].flat(), ...lostTerminals];
-    const lost = (before.views ?? []).filter(v => lostPath(v.path));
+    const was = [before.terminals ?? []].flat().map(t => (typeof t === 'string' ? { path: t } : t));
+    const lostTerminals = was.filter(t => lostPath(t.path) && !moved(t));
+    if (lostTerminals.length) install.terminals = [...(install.terminals as PluginEntry[] | undefined ?? []), ...lostTerminals];
+    const lost = (before.views ?? []).filter(v => lostPath(v.path) && !moved(v));
     if (lost.length) install.views = [...(install.views ?? []), ...lost];
-    for (const f of failed) log(`불러오지 못해서 그대로 뒀어요: ${f.from} (${f.reason}). 패키지를 옮겼으면 그 패키지의 muwi로 muwi setup을 다시 실행하세요.`);
+    const kept = new Set([...lostTerminals, ...lost].map(e => path.resolve(e.path)));
+    for (const f of failed) {
+      if (kept.has(f.from)) log(`불러오지 못해서 그대로 뒀어요: ${f.from} (${f.reason}). 패키지를 옮겼으면 그 패키지의 muwi로 muwi setup을 다시 실행하세요.`);
+      else if (!was.some(t => path.resolve(t.path) === f.from) && !(before.views ?? []).some(v => path.resolve(v.path) === f.from)) log(`불러오지 못했어요: ${f.from} (${f.reason})`);
+    }
   }
 
   const want = new Set<string>([...(o.tools ?? []), ...Object.keys(before?.tools ?? {})]);
@@ -188,7 +273,7 @@ export function runSetup(o: SetupOptions): Install {
   for (const tool of TOOLS.filter(t => want.has(t.id))) {
     const prev = before?.tools?.[tool.id];
     const was = prev ? wiringOf(prev) : null;
-    const done = installTool(tool, { root: o.root, env, platform, home: toolHome(tool, env, p.home) }, p.home, block, skill);
+    const done = installTool(tool, { root: o.root, hook, env, platform, home: toolHome(tool, env, p.home) }, p.home, block, skill);
     if (tool.note) log(`  ${tool.note}`);
     install.tools = { ...(install.tools ?? {}), [tool.id]: done };
     log(`${tool.name} 커넥터: ${[done.instructions, done.skill, ...(done.settings ?? []), ...(done.files ?? [])].filter(Boolean).join(', ')}`);
@@ -218,7 +303,7 @@ function wiringOf(done: ToolInstall): string {
 }
 
 /** 한 도구에 커넥터를 넣는다: 지침(늘 읽히는 파일이 있으면), 사용법 skill, 훅 */
-function installTool(tool: Tool, ctx: { root: string; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; home: string }, userHome: string, block: string, skill: string): ToolInstall {
+function installTool(tool: Tool, ctx: { root: string; hook: string; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; home: string }, userHome: string, block: string, skill: string): ToolInstall {
   const done: ToolInstall = {};
   if (tool.instructions) {
     done.instructions = path.join(ctx.home, tool.instructions);
@@ -255,6 +340,7 @@ export function removeSetup(dir: string, log: (line: string) => void = () => {})
   }
   if (install.bin && isOurWrapper(install.bin)) fs.rmSync(install.bin, { force: true });
   if (install.cmd && isOurWrapper(install.cmd)) fs.rmSync(install.cmd, { force: true });
+  if (install.hook && isOurWrapper(install.hook)) fs.rmSync(install.hook, { force: true });
   // 보기가 넣은 것은 보기가 뺀다. 그 보기를 불러오지 못했으면 무엇을 되돌려야 하는지 모르므로 알린다
   const loaded = pluginPaths().views;
   for (const v of install.views ?? []) {
@@ -355,7 +441,18 @@ function packagesNamed(dir: string, name: string, platform: NodeJS.Platform): { 
     } catch {
       return [];
     }
-    return names.map(name => ({ bin, root: path.join(dir, 'node_modules', '@muwi', name) }));
+    // 그 명령 이름을 package.json의 bin에 거는 패키지만 (muwi.cmd는 @muwi/herdr-app, muwi-orca.cmd는 @muwi/orca-app)
+    return names
+      .map(n => path.join(dir, 'node_modules', '@muwi', n))
+      .filter(root => {
+        try {
+          const b = readJson<{ bin?: string | Record<string, string> }>(path.join(root, 'package.json'))?.bin;
+          return Boolean(b && typeof b === 'object' && name in b);
+        } catch {
+          return false;
+        }
+      })
+      .map(root => ({ bin, root }));
   }
   const bin = path.join(dir, name);
   try {

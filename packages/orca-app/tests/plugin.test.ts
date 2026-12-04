@@ -156,7 +156,7 @@ test('muwi-orca setup: Herdr용 패키지를 먼저 깔았어도 두 연결과 �
     const r = spawnSync(process.execPath, [CLI, 'setup'], { env: { ...f.env, HOME: home, MUWI_DIR: dir, HERDR_APP_HOME: path.join(home, 'no-herdr') }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'setup.json'), 'utf8'));
-    assert.deepEqual(saved.terminals.map((t: string) => path.basename(path.dirname(path.dirname(t)))), ['orca', 'herdr']);
+    assert.deepEqual(saved.terminals.map((t: { path: string }) => path.basename(path.dirname(path.dirname(t.path)))), ['orca', 'herdr']);
     assert.deepEqual(saved.views.map((v: { path: string }) => path.basename(path.dirname(path.dirname(v.path)))), ['orca-app', 'herdr-app']);
     assert.ok(saved.views[0].installed.plugin);
   } finally {

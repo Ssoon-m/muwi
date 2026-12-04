@@ -114,14 +114,14 @@ test('muwi setup: Herdr 앱이 있으면 그래프 칸을 넣고 연결과 보�
   const lines: string[] = [];
   const skipped = runSetup({ root: CORE, version: '0.1.0', dir: none.records, env: none.env, log: l => lines.push(l) });
   assert.match(lines.join('\n'), /Herdr 앱이 없어/);
-  assert.deepEqual(skipped.views, [{ path: VIEW }]);
+  assert.deepEqual(skipped.views, [{ path: VIEW, package: '@muwi/herdr-app' }]);
   // 앱이 있으면 칸을 넣는다. 다시 해도 한 벌이다
   const h = home(true);
   runSetup({ root: CORE, version: '0.1.0', dir: h.records, env: h.env });
   runSetup({ root: CORE, version: '0.1.0', dir: h.records, env: h.env });
   const mod = path.join(h.dir, '.config', 'herdr-app', 'mods', 'muwi');
   assert.deepEqual(fs.readdirSync(mod).sort(), ['arc.svg', 'cards.js', 'focus.svg', 'lanes.js', 'main.js', 'mod.json', 'pin-on.svg', 'pin.svg', 'refs.js', 'seen.js', 'split.svg', 'terminal.svg', 'timeline.js']);
-  assert.deepEqual([readInstall(h.records)!.terminals, readInstall(h.records)!.views], [[TERMINALS], [{ path: VIEW, installed: { mod } }]]);
+  assert.deepEqual([readInstall(h.records)!.terminals, readInstall(h.records)!.views], [[{ path: TERMINALS, package: '@muwi/herdr' }], [{ path: VIEW, package: '@muwi/herdr-app', installed: { mod } }]]);
   removeSetup(h.records);
   assert.equal(fs.existsSync(mod), false);
   assert.equal(readInstall(h.records), null);

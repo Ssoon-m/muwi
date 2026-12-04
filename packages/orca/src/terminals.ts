@@ -27,8 +27,11 @@ function workspaces(cwd: string, env: NodeJS.ProcessEnv): string[] {
 
 const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
 
-/** Orca에 새 터미널을 열게 하고 그 주소를 돌려준다. command: 그 터미널의 셸에 칠 명령 */
-function launchWith(command: string, o: Parameters<NonNullable<Terminals['launch']>>[0], env: NodeJS.ProcessEnv): { terminal: string; name: string; placed: boolean } {
+/**
+ * Orca에 새 터미널을 열게 하고 그 주소를 돌려준다. command: 그 터미널의 셸에 칠 명령.
+ * Orca는 셸에 명령을 쳐 넣고 바로 돌아온다: 돌아왔을 때 프로그램은 아직 돌지 않을 수 있다 (running: false)
+ */
+function launchWith(command: string, o: Parameters<NonNullable<Terminals['launch']>>[0], env: NodeJS.ProcessEnv): { terminal: string; name: string; placed: boolean; running: false } {
   // 부른 터미널 옆이나 아래: 그 칸을 나눈다. 새 칸에 키보드가 간다 (Orca에서 되돌릴 방법이 없다)
   const direction = o.spot ? DIRECTION[o.spot] : undefined;
   if (direction && o.near && ADDRESS.test(o.near)) {
@@ -36,7 +39,7 @@ function launchWith(command: string, o: Parameters<NonNullable<Terminals['launch
     if (!r.ok) throw new Error(r.error);
     const terminal = str(r.result?.split?.handle) ?? str(r.result?.terminal?.handle);
     if (!terminal) throw new Error('Orca가 새 칸의 주소를 알려 주지 않았어요');
-    return { terminal, name: o.name, placed: true };
+    return { terminal, name: o.name, placed: true, running: false };
   }
   // 새 탭: 키보드는 옮기지 않는다. 놓을 곳이 없어도 Orca는 터미널을 탭으로 연다
   let last = '';
@@ -50,7 +53,7 @@ function launchWith(command: string, o: Parameters<NonNullable<Terminals['launch
     }
     const terminal = str(r.result?.terminal?.handle);
     if (!terminal) throw new Error('Orca가 새 터미널의 주소를 알려 주지 않았어요');
-    return { terminal, name: o.name, placed: o.spot === 'tab' };
+    return { terminal, name: o.name, placed: o.spot === 'tab', running: false };
   }
   throw new Error(last || 'Orca에서 터미널을 열 작업 공간을 찾지 못했어요');
 }

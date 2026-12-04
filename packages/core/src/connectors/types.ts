@@ -8,8 +8,10 @@ export type HookMode = 'record' | 'command';
 export type HookResult = { stdout?: string; stderr?: string; code?: number };
 
 export type SetupCtx = {
-  /** muwi가 설치된 곳 */
+  /** muwi가 설치된 곳 (connectors/<도구>/의 파일을 여기서 읽는다) */
   root: string;
+  /** 도구의 훅이 부를 입구 스크립트. 설치된 muwi 중 남아 있는 것의 hooks/tool.sh로 넘긴다 (setup.ts의 hookLauncher) */
+  hook: string;
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   /** 그 도구의 설정 폴더 */

@@ -109,9 +109,9 @@ test('띄우기: 옆·아래는 부른 칸을 나누고 놓았다고 알린다. 
   const env = { ...f.env, ORCA_TERMINAL_HANDLE: 'term_me', ORCA_WORKTREE_ID: 'repo::/w' };
   const o = { cwd: '/w/sub dir', name: 'impl', argv: ['claude', '첫 줄\n둘째 줄'], env: { MUWI_WORK: 'shop', MUWI_NODE: 'impl' } };
   try {
-    assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'beside', near: 'term_me' }, env), { terminal: 'term_new1', name: 'impl', placed: true });
-    assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'below', near: 'term_me' }, env), { terminal: 'term_new2', name: 'impl', placed: true });
-    assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'tab', near: 'term_me' }, env), { terminal: 'term_new3', name: 'impl', placed: true });
+    assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'beside', near: 'term_me' }, env), { terminal: 'term_new1', name: 'impl', placed: true, running: false });
+    assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'below', near: 'term_me' }, env), { terminal: 'term_new2', name: 'impl', placed: true, running: false });
+    assert.deepEqual(orcaTerminals.launch!({ ...o, spot: 'tab', near: 'term_me' }, env), { terminal: 'term_new3', name: 'impl', placed: true, running: false });
     const calls = f.calls();
     const sent = launched(calls);
     const at = (c: string[]) => c.indexOf('--command') + 1;
@@ -141,7 +141,7 @@ test('띄우기: 놓을 곳이 없으면 탭으로 열되 놓았다고 하지 �
   });
   try {
     const r = orcaTerminals.launch!({ cwd: '/w', name: 'review', argv: ['codex'], env: {} }, { ...f.env, ORCA_WORKTREE_ID: 'gone' });
-    assert.deepEqual(r, { terminal: 'term_bg', name: 'review', placed: false });
+    assert.deepEqual(r, { terminal: 'term_bg', name: 'review', placed: false, running: false });
     assert.deepEqual(
       f.calls().map(c => c[3]),
       ['id:gone', 'path:/w', 'active'],

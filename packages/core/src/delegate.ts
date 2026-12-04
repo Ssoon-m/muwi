@@ -103,9 +103,10 @@ function launchFor(dir: string, o: { work: string; node: string; name: string; c
     type: 'spawn', id, node: o.node, terminal, ...(from ? { from } : {}), name, ...(o.show ? { show: o.show } : {}),
     task: o.task.slice(0, 2000), cwd: o.cwd, ...(o.model ? { model: o.model } : {}),
   }, sessionKey());
-  // 첫 말을 명령으로 받지 못하는 도구는 뜬 뒤에 말로 보낸다
+  // 첫 말을 명령으로 받지 못하는 도구는 뜬 뒤에 말로 보낸다.
+  // 연결이 셸에 명령을 쳐 넣었으면(running: false) 아직 셸이 받을 수 있어 보내지 않는다. 사람에게 muwi tell로 보내라고 알린다
   let sent = started.delivered !== false;
-  if (!o.inArgs) sent = terminals().send?.(terminal, o.brief, process.env) ?? false;
+  if (!o.inArgs) sent = started.running === false ? false : (terminals().send?.(terminal, o.brief, process.env) ?? false);
   let placed = '';
   if (o.show && started.placed) placed = o.show;
   else if (o.show) {

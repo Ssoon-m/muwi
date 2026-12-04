@@ -127,3 +127,16 @@ test('불러오기: 환경 변수로 준 것을 먼저, setup이 적어 둔 것�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('두 연결이 모두 여기를 안다(한 앱이 다른 앱의 터미널에서 켜져 변수를 물려받았다): 그 연결의 목록에 살아 있는 쪽을 고른다', () => {
+  const env = { HC_TERMINAL_ID: 't7', ORCA_TERMINAL_HANDLE: 'term_a' };
+  // Herdr 터미널 t7에서 Orca를 켰고, t7은 이미 닫혔다
+  const closed = combine([fake('herdr', 't', 'HC_TERMINAL_ID', { list: ['t1'] }), fake('orca', 'term_', 'ORCA_TERMINAL_HANDLE', { list: ['term_a'] })]);
+  assert.deepEqual(closed.place(env), { terminal: 'term_a' });
+  // 둘 다 살아 있으면 어느 쪽이 안쪽인지 모른다: 붙은 순서대로
+  const open = combine([fake('herdr', 't', 'HC_TERMINAL_ID', { list: ['t7'] }), fake('orca', 'term_', 'ORCA_TERMINAL_HANDLE', { list: ['term_a'] })]);
+  assert.deepEqual(open.place(env), { terminal: 't7' });
+  // 목록을 묻지 못하면 살아 있는 것으로 본다
+  const unknown = combine([fake('herdr', 't', 'HC_TERMINAL_ID', { list: null }), fake('orca', 'term_', 'ORCA_TERMINAL_HANDLE', { list: ['term_a'] })]);
+  assert.deepEqual(unknown.place(env), { terminal: 't7' });
+});

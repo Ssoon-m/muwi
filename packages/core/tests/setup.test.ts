@@ -5,11 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  binNames, installBlock, instructionText, newerElsewhere, readInstall, refreshSetup, removeBlock, removeHooks,
+  binNames, coreRoots, hookLauncher, installBlock, instructionText, newerElsewhere, readInstall, refreshSetup, removeBlock, removeHooks,
   olderThan, removeSetup, runSetup, uninstallBlock, upsertBlock,
 } from '../src/setup.ts';
 import { installHooks, mergeHooks, uninstallHooks } from '../src/connectors/claude.ts';
 import { toolCommand } from '../src/connectors/settings-hooks.ts';
+import { setTerminals, setViews, type Terminals } from '../src/plugins.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 /** sh 래퍼는 Windows에서도 슬래시 경로로 적는다 (Git Bash가 읽기 쉽게) */
@@ -99,7 +100,8 @@ test('muwi setup: 있는 도구에만 넣고, 무엇을 넣었는지 적어 둔�
   // 터미널용 명령은 항상. 설치 위치의 bin/muwi를 부르고, setup을 실행한 node는 못 찾을 때만 쓰도록 넘긴다
   const bin = path.join(h.dir, '.local', 'bin', 'muwi');
   assert.equal(install.bin, bin);
-  assert.ok(fs.readFileSync(bin, 'utf8').includes(`MUWI_SETUP_NODE="${posix(process.execPath)}" exec "${posix(path.join(ROOT, 'bin', 'muwi'))}"`));
+  assert.ok(fs.readFileSync(bin, 'utf8').includes(`for root in "${posix(ROOT)}"; do`));
+  assert.ok(fs.readFileSync(bin, 'utf8').includes(`MUWI_SETUP_NODE="${posix(process.execPath)}" exec "$root/bin/muwi" "$@"`));
   // Windows는 실행 권한 비트가 없다 (Git Bash는 #! 줄을 보고 실행한다)
   if (process.platform !== 'win32') assert.ok(fs.statSync(bin).mode & 0o100);
   // 터미널 연결과 보기가 없으면 적지 않는다. 고르지 않은 도구(Claude Code 포함)에는 커넥터를 넣지 않는다
@@ -138,9 +140,9 @@ test('muwi setup --tool claude: Claude Code에 훅과 사용법 skill을 넣는�
   runSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env, tools: ['claude'] });
   const settings = JSON.parse(fs.readFileSync(path.join(h.dir, '.claude', 'settings.json'), 'utf8'));
   assert.equal(settings.model, 'opus');
-  assert.equal(settings.hooks.SessionStart[0].hooks[0].command, toolCommand(ROOT, 'claude'));
+  assert.equal(settings.hooks.SessionStart[0].hooks[0].command, toolCommand(hookLauncher(h.records), 'claude'));
   // 세션이 일하는지 기다리는지, 끝났는지를 알려 주는 훅도 건다 (화면 없이 세션 상태를 아는 길)
-  for (const event of ['UserPromptSubmit', 'Stop', 'SessionEnd']) assert.equal(settings.hooks[event][0].hooks[0].command, toolCommand(ROOT, 'claude'));
+  for (const event of ['UserPromptSubmit', 'Stop', 'SessionEnd']) assert.equal(settings.hooks[event][0].hooks[0].command, toolCommand(hookLauncher(h.records), 'claude'));
   assert.ok(fs.existsSync(path.join(h.dir, '.claude', 'skills', 'muwi', 'SKILL.md')));
   // 지침은 훅이 세션마다 넣어 주므로 CLAUDE.md는 건드리지 않는다
   assert.equal(fs.existsSync(path.join(h.dir, '.claude', 'CLAUDE.md')), false);
@@ -204,12 +206,12 @@ test('업데이트로 설치 위치나 버전이 바뀌면, setup을 한 적이 
   const next = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-next-'));
   for (const d of ['hooks', 'skills']) fs.cpSync(path.join(ROOT, d), path.join(next, d), { recursive: true });
   assert.equal(refreshSetup({ root: next, version: '0.2.0', dir: h.records, env: h.env }), true);
-  assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`"${posix(path.join(next, 'bin', 'muwi'))}"`));
+  assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`for root in "${posix(next)}"`));
   assert.equal(readInstall(h.records)!.version, '0.2.0');
   // 업데이트 전부터 열려 있던 세션(옛 버전)이 새로 시작해도 새 설치를 되돌리지 않는다
   assert.equal(refreshSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env }), false);
   assert.equal(readInstall(h.records)!.version, '0.2.0');
-  assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`"${posix(path.join(next, 'bin', 'muwi'))}"`));
+  assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`for root in "${posix(next)}"`));
   // 같은 판이 다른 위치에도 있다 (@muwi/herdr-app과 @muwi/orca-app의 코어): 적어 둔 위치를 그대로 둔다
   assert.equal(refreshSetup({ root: ROOT, version: '0.2.0', dir: h.records, env: h.env }), false);
   assert.equal(readInstall(h.records)!.root, next);
@@ -233,9 +235,10 @@ test('muwi setup (Windows): PowerShell·cmd에서 쓸 muwi.cmd를 넣고, 뺄 �
   assert.equal(/[^\r]\n/.test(text), false);
   assert.ok(text.includes(`set "MUWI_NODE=${process.execPath}"`));
   assert.ok(text.includes('if not exist "%MUWI_NODE%" set "MUWI_NODE=node"'));
-  assert.ok(text.includes(`"%MUWI_NODE%" "${path.join(ROOT, 'src', 'cli.ts')}" %*`));
+  assert.ok(text.includes(`if exist "${path.join(ROOT, 'src', 'cli.ts')}" set "MUWI_CLI=${path.join(ROOT, 'src', 'cli.ts')}"`));
+  assert.ok(text.includes('"%MUWI_NODE%" "%MUWI_CLI%" %*'));
   // Git Bash에서 쓸 sh 래퍼도 넣는다. 경로는 슬래시로 적는다
-  assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`exec "${posix(path.join(ROOT, 'bin', 'muwi'))}"`));
+  assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`for root in "${posix(ROOT)}"`));
   if (process.platform === 'win32') {
     const r = spawnSync('cmd.exe', ['/d', '/c', cmd, '--version'], { encoding: 'utf8' });
     assert.match(r.stdout, /^\d+\.\d+\.\d+/, r.stderr);
@@ -260,7 +263,7 @@ test('다른 자리의 더 새 muwi를 PATH에서 찾는다 (nvm으로 Node를 �
   const npmGlobal = (prefix: string, name: string, version: string, platform: NodeJS.Platform) => {
     const pkg = path.join(tmp, prefix, ...(platform === 'win32' ? [] : ['lib']), 'node_modules', ...name.split('/'));
     fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
-    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, version }));
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, version, bin: { muwi: 'bin/muwi.js' } }));
     fs.writeFileSync(path.join(pkg, 'bin', 'muwi.js'), '');
     if (platform === 'win32') {
       fs.writeFileSync(path.join(tmp, prefix, 'muwi.cmd'), '@echo off');
@@ -317,7 +320,115 @@ test('다른 자리의 muwi를 찾을 명령 이름은 붙은 연결·보기가 
 });
 
 test('Windows의 훅 명령(setup --tool claude)은 경로를 슬래시로 적는다: Git Bash가 읽는다', () => {
-  assert.equal(toolCommand('C:\\Users\\me\\muwi', 'claude', 'win32'), 'MUWI_HOOK=1 sh "C:/Users/me/muwi/hooks/tool.sh" claude');
+  assert.equal(toolCommand('C:\\Users\\me\\.muwi\\.hook.sh', 'claude', 'win32'), 'MUWI_HOOK=1 sh "C:/Users/me/.muwi/.hook.sh" claude');
   // macOS·Linux는 경로를 그대로 둔다 (Windows 호스트에서는 path.join이 백슬래시를 만들어 이 조합이 나오지 않는다)
-  if (process.platform !== 'win32') assert.equal(toolCommand('/Users/me/muwi', 'claude', 'darwin'), 'MUWI_HOOK=1 sh "/Users/me/muwi/hooks/tool.sh" claude');
+  if (process.platform !== 'win32') assert.equal(toolCommand('/Users/me/.muwi/.hook.sh', 'claude', 'darwin'), 'MUWI_HOOK=1 sh "/Users/me/.muwi/.hook.sh" claude');
+});
+
+/** 연결 하나가 든 npm 패키지를 흉내 낸다: <tmp>/<name>/src/terminals.js, 그 패키지가 쓰는 코어는 <tmp>/<name>/node_modules/@muwi/core */
+function fakePackage(tmp: string, name: string, says: string) {
+  const pkg = path.join(tmp, name);
+  const core = path.join(pkg, 'node_modules', '@muwi', 'core');
+  fs.mkdirSync(path.join(pkg, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'src', 'terminals.js'), '');
+  for (const [file, text] of [['hooks/tool.sh', `echo "${says} $*"; cat`], ['bin/muwi', `#!/bin/sh\necho "${says} $*"`]]) {
+    fs.mkdirSync(path.dirname(path.join(core, file)), { recursive: true });
+    fs.writeFileSync(path.join(core, file), text + '\n', { mode: 0o755 });
+  }
+  return { file: path.join(pkg, 'src', 'terminals.js'), core: fs.realpathSync(core) };
+}
+
+const connector = (name: string): Terminals => ({ name, package: `@muwi/${name}`, place: () => null });
+
+test('함께 깐 패키지의 코어들: 붙은 연결·보기가 든 패키지에서 위로 올라가며 @muwi/core를 찾는다. 첫째는 이 코어, 같은 것은 한 번', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-roots-'));
+  try {
+    const a = fakePackage(tmp, 'herdr-app', 'A');
+    const b = fakePackage(tmp, 'orca-app', 'B');
+    assert.deepEqual(coreRoots(a.core, [a.file, b.file, path.join(tmp, 'nowhere', 'x.js')]), [a.core, b.core]);
+    assert.deepEqual(coreRoots(a.core, []), [a.core]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('패키지 하나를 지워도 ~/.local/bin/muwi와 훅은 남은 코어로 돈다', { skip: process.platform === 'win32' }, () => {
+  const h = home();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-two-'));
+  try {
+    const a = fakePackage(tmp, 'orca-app', 'A');
+    const b = fakePackage(tmp, 'herdr-app', 'B');
+    setTerminals([connector('orca'), connector('herdr')], [a.file, b.file]);
+    // 코어 A로 setup을 했다 (muwi-orca setup을 마지막에 했다)
+    fs.mkdirSync(path.join(a.core, 'skills', 'muwi'), { recursive: true });
+    fs.writeFileSync(path.join(a.core, 'hooks', 'instructions.md'), '지침\n');
+    const install = runSetup({ root: a.core, version: '0.1.0', dir: h.records, env: h.env });
+    assert.deepEqual(install.roots, [a.core, b.core]);
+    const run = (file: string, args: string[]) => spawnSync('sh', [file, ...args], { encoding: 'utf8', input: '{"x":1}' }).stdout;
+    assert.equal(run(install.bin!, ['status']), 'A status\n');
+    assert.equal(run(hookLauncher(h.records), ['claude']), 'A claude\n{"x":1}');
+    // @muwi/orca-app을 지웠다
+    fs.rmSync(path.join(tmp, 'orca-app'), { recursive: true });
+    assert.equal(run(install.bin!, ['status']), 'B status\n');
+    assert.equal(run(hookLauncher(h.records), ['claude']), 'B claude\n{"x":1}');
+    // 남은 코어가 없으면 훅은 도구를 막지 않고 조용히 끝난다
+    fs.rmSync(path.join(tmp, 'herdr-app'), { recursive: true });
+    const r = spawnSync('sh', [hookLauncher(h.records), 'claude'], { encoding: 'utf8', input: '' });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, '');
+    removeSetup(h.records);
+    assert.equal(fs.existsSync(hookLauncher(h.records)), false);
+  } finally {
+    setTerminals(null);
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(h.dir, { recursive: true, force: true });
+  }
+});
+
+test('setup: 불러오지 못한 옛 경로는 같은 패키지를 다른 경로에서 불러왔으면 뺀다 (옮겨졌다). 아니면 그대로 둔다', async () => {
+  const h = home();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-moved-'));
+  try {
+    const now = fakePackage(tmp, 'new', 'N');
+    const gone = (name: string) => path.join(tmp, 'gone', name, 'src', 'terminals.js');
+    fs.mkdirSync(h.records, { recursive: true });
+    fs.writeFileSync(path.join(h.records, 'setup.json'), JSON.stringify({
+      root: ROOT, version: '0.1.0', at: '',
+      terminals: [{ path: gone('herdr'), package: '@muwi/herdr' }, { path: gone('orca'), package: '@muwi/orca' }],
+    }));
+    // 지금 붙은 것: 새 경로의 @muwi/herdr. 옛 경로 둘은 불러오지 못한다
+    const { loadPlugins } = await import('../src/plugins.ts');
+    await loadPlugins(h.records, { MUWI_TERMINALS: [gone('herdr'), gone('orca')].join(path.delimiter) });
+    setTerminals([connector('herdr')], [now.file]);
+    const lines: string[] = [];
+    const install = runSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env, log: l => lines.push(l) });
+    assert.deepEqual(install.terminals, [{ path: now.file, package: '@muwi/herdr' }, { path: gone('orca'), package: '@muwi/orca' }]);
+    assert.equal(lines.filter(l => l.includes('그대로 뒀어요')).length, 1);
+    assert.match(lines.join('\n'), /gone.orca/);
+  } finally {
+    setTerminals(null);
+    setViews([]);
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(h.dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows: 다른 자리의 muwi.cmd는 그 이름을 bin에 거는 패키지와만 짝짓는다', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-wincmd-'));
+  try {
+    const pkg = (name: string, bin: string, version: string) => {
+      const root = path.join(tmp, 'node_modules', '@muwi', name);
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: `@muwi/${name}`, version, bin: { [bin]: 'bin/muwi.js' } }));
+    };
+    pkg('herdr-app', 'muwi', '0.18.0');
+    pkg('orca-app', 'muwi-orca', '0.19.0');
+    fs.writeFileSync(path.join(tmp, 'muwi.cmd'), '');
+    fs.writeFileSync(path.join(tmp, 'muwi-orca.cmd'), '');
+    const env = { PATH: tmp };
+    assert.deepEqual(newerElsewhere('0.17.0', env, 'win32', ['muwi']), { bin: path.join(tmp, 'muwi.cmd'), version: '0.18.0' });
+    assert.deepEqual(newerElsewhere('0.17.0', env, 'win32', ['muwi', 'muwi-orca']), { bin: path.join(tmp, 'muwi-orca.cmd'), version: '0.19.0' });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

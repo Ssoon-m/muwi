@@ -218,6 +218,15 @@ test('muwi run: 터미널 밖이거나, 없는 노드거나, 띄우지 못하면
   assert.equal(did().filter(c => c.do === 'launch').length, 2);
 });
 
+test('muwi run: 첫 말을 인자로 받지 못하는 도구는 뜬 뒤에 보낸다. 연결이 셸에 명령을 쳐 넣었으면(running: false) 셸이 받지 않게 보내지 않고 알린다', () => {
+  const { muwi, did } = bench();
+  assert.equal(muwi(['run', 'impl', '해줘', '--agent', 'kimi']).code, 0);
+  assert.equal(did().filter(c => c.do === 'send').length, 1);
+  const r = muwi(['run', 'impl', '해줘', '--agent', 'kimi'], { FAKE_NOT_RUNNING: '1' });
+  assert.match(r.out, /맡길 일이 아직 전달되지 않았어요/);
+  assert.equal(did().filter(c => c.do === 'send').length, 1);
+});
+
 test('muwi run으로 뜬 세션은 시작할 때 환경 변수로 맡은 노드를 알고 붙는다. 같은 터미널에서 나중에 시작한 대화는 다시 붙지 않는다', () => {
   const { dir, muwi, did } = bench();
   assert.equal(muwi(['run', 'impl', '구현해줘']).code, 0);
