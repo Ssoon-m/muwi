@@ -15,7 +15,7 @@ import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
 import { attach, readSession, recordSkill, touchSession, whereNow, type Session } from './session.ts';
-import { terminals, views } from './plugins.ts';
+import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
 import { markNode } from './node.ts';
 import { BLOCK_END, BLOCK_START, instructionText } from './connectors/files.ts';
@@ -81,7 +81,7 @@ export function guideUpdate(dir: string, key: string, env: NodeJS.ProcessEnv = p
  * 같은 판은 세션마다 한 번만 알린다
  */
 function updateNotice(dir: string, key: string, root: string, env: NodeJS.ProcessEnv, start = false): string | undefined {
-  const newer = newerKnown({ current: versionOf(root), root, plugins: [...views().map(v => v.package), terminals().package], env, start });
+  const newer = newerKnown({ current: versionOf(root), root, plugins: pluginPackages(), env, start });
   if (!newer || readSession(dir, key)?.toldUpdate === newer.latest) return undefined;
   touchSession(dir, key, { toldUpdate: newer.latest }, env);
   return updateLine(newer);

@@ -1,7 +1,7 @@
-// 카드에 붙는 다시 한 일의 표시 (app/muwi/cards.js). 화면 없이 계산만 본다
+// 카드에 붙는 다시 한 일의 표시 (cards.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { TITLE_MIN, chipWidth, earlyChip, earlyLine, fitChips, redoChip, redoLine, skippedEdge, titleRoom, unfinishedBefore } from '../app/muwi/cards.js';
+import { TITLE_MIN, chipWidth, earlyChip, earlyLine, fitChips, redoChip, redoLine, skippedEdge, titleRoom, unfinishedBefore } from '../ui/cards.js';
 
 test('회차 칩: 한 번만 한 노드에는 없다. 끝났으면 몇 번 했는지, 하는 중이면 다시 하는 중, 응답 대기·막힘·잠시 멈춤은 몇 회차인지', () => {
   assert.equal(redoChip({ attempts: 1, status: 'done' }), null);

@@ -1,7 +1,7 @@
-// 기록 칸 머리의 복사 칩 글과 새 작업 제목 (app/muwi/refs.js). 화면 없이 계산만 본다
+// 기록 칸 머리의 복사 칩 글과 새 작업 제목 (refs.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cmdUnsafe, newTitle, refOf } from '../app/muwi/refs.js';
+import { cmdUnsafe, newTitle, refOf } from '../ui/refs.js';
 
 test('복사 칩: 작업은 작업 이름, 노드는 작업/노드이고, 보이는 글을 이어 붙이면 복사하는 글이다', () => {
   assert.deepEqual(refOf('muwi-early-move'), { text: 'muwi-early-move', dim: '', strong: 'muwi-early-move' });

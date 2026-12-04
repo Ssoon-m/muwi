@@ -1,7 +1,7 @@
-// 새 결과를 그 작업의 터미널에서 봤는지 (app/muwi/seen.js). 화면 없이 계산만 본다
+// 새 결과를 그 작업의 터미널에서 봤는지 (seen.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { claimSeen, SEEN_TTL, seenWorks, talksOf } from '../app/muwi/seen.js';
+import { claimSeen, SEEN_TTL, seenWorks, talksOf } from '../ui/seen.js';
 
 type Work = { work: string; unread?: boolean; archived?: boolean; talks?: string[]; lead?: string; sessions?: Record<string, unknown> };
 const works: Work[] = [

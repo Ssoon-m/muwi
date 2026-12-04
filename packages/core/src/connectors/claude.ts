@@ -79,7 +79,7 @@ export const claude: Adapter = {
   can: { subagents: true, start: true, skills: true, tell: true },
   install(ctx) {
     const settings = path.join(ctx.home, 'settings.json');
-    installHooks(settings, toolCommand(ctx.root, 'claude', ctx.platform));
+    installHooks(settings, toolCommand(ctx.hook, 'claude', ctx.platform));
     return { settings: [settings] };
   },
   remove(wired) {

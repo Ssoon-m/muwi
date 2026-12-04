@@ -1,4 +1,5 @@
 // muwi 그래프 칸 (Herdr 앱 mod).
+// Orca에서도 이 파일을 그대로 돌린다: @muwi/orca-app이 gpui-kit·gpui-base·herdr 모듈을 Orca 플러그인 화면 위에 흉내 낸다 (packages/orca-app/app/muwi).
 // AI가 적은 작업 계획과 진행 기록을 `muwi board`로 읽어 그린다. 기록도 세션도 바꾸지 않는다.
 //   작업 목록: 급한 순서로 묶는다 (응답 대기가 위, 끝났는데 아직 안 본 작업은 "새 결과"). 사이드바에서는 Herdr의 Agents 칸 위에 놓여 작업만 보여 준다.
 //             Agents 칸이 없는 자리(그래프 칸 안의 목록, 예전 배치)에서는 계획 없이 일하는 세션도 같이 보여 준다
@@ -620,7 +621,16 @@ export default class Muwi extends View {
         const s = this.canvasSize;
         const fit = s && this.variant() !== "list" ? { w: Math.round(s.width), h: Math.round(s.height) } : null;
         if (fit) args.push("--fit", `${fit.w}x${fit.h}`);
-        const r = await runMuwi(args, { timeout: 20000 });
+        // 이 앱의 터미널 하나: 다른 앱도 함께 쓰면 muwi board가 다른 앱의 터미널 상태만 준다 (이 앱의 터미널은 칸이 바로 본다)
+        // 옛 판이라 --here를 거절했으면 10분 동안은 붙이지 않는다 (그사이 muwi를 올렸으면 다시 붙는다)
+        const old = this.oldBoard && Date.now() - this.oldBoard < 600_000;
+        const mine = old ? null : ((terminals() ?? [])[0]?.address ?? panes().find((p) => p.terminal)?.terminal);
+        let r = await runMuwi(mine ? [...args, "--here", mine] : args, { timeout: 20000 });
+        // 옛 판의 muwi는 --here를 모른다 (두 패키지의 판이 어긋났을 때). 빼고 다시 읽는다
+        if (mine && r.code === 2 && r.stderr.includes("--here")) {
+          this.oldBoard = Date.now();
+          r = await runMuwi(args, { timeout: 20000 });
+        }
         if (r.code !== 0) throw new Error(r.stderr.trim() || `muwi exited with code ${r.code}`);
         const data = JSON.parse(r.stdout);
         // 고른 작업이 없어졌으면 보는 중으로, 보는 중인 작업이 없어졌으면 보는 중을 비운다.
@@ -862,7 +872,9 @@ export default class Muwi extends View {
   go(terminal) {
     if (!terminal || checking()) return;
     if (panes().some((p) => p.terminal === terminal)) run("pane.focus", { terminal });
-    else if (this.alive(terminal)) run("terminal.peek", { terminal });
+    else if (this.here(terminal)) run("terminal.peek", { terminal });
+    // 다른 앱(Herdr와 Orca를 함께 쓸 때)의 터미널이다. 이 앱에서는 그리로 갈 수 없다
+    else if (this.elsewhere(terminal)) notify({ title: "That session runs in another app", body: "Its terminal isn't in this window. Switch to the app it runs in.", level: "info" });
     // 누르는 사이에 터미널이 닫혔다. 앱의 오류(terminal.peek failed) 대신 무슨 일인지 알린다
     else notify({ title: "That session's terminal is closed", body: "You can pick it up from \"To continue\" in the details pane.", level: "info" });
   }
@@ -897,7 +909,21 @@ export default class Muwi extends View {
   alive(terminal) {
     if (!terminal) return false;
     if (checking()) return true; // herdr-app check는 견본으로 버튼까지 그려 본다
+    return this.here(terminal) || this.elsewhere(terminal);
+  }
+
+  /** 이 앱에 떠 있는 터미널인가 */
+  here(terminal) {
     return panes().some((p) => p.terminal === terminal) || (terminals() ?? []).some((x) => x.address === terminal);
+  }
+
+  /**
+   * 다른 앱의 터미널이 살아 있는가. 터미널 연결이 여럿이면(Herdr와 Orca를 함께 쓸 때) muwi board가 그래프에 나오는 다른 앱의 터미널 상태를 준다
+   * (이 앱의 터미널은 주지 않는다: --here). 코어가 닫혔다고 확인한 것만 닫힌 것으로 본다 (그 앱이 꺼져 있어 모르면 살아 있는 것으로 둔다)
+   */
+  elsewhere(terminal) {
+    const state = this.data?.terminalStates?.[terminal];
+    return Boolean(state) && state !== "closed";
   }
 
   colors(t) {

@@ -1,7 +1,7 @@
-// 큰 그래프 아래 타임라인의 자리와 글 (app/muwi/timeline.js). 화면 없이 계산만 본다
+// 큰 그래프 아래 타임라인의 자리와 글 (timeline.js. Herdr와 Orca의 그래프 칸이 함께 쓴다). 화면 없이 계산만 본다
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupMarks, inBox, keepHover, laneHeight, laneNames, markAt, markText, markUnder, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../app/muwi/timeline.js';
+import { groupMarks, inBox, keepHover, laneHeight, laneNames, markAt, markText, markUnder, markWidth, MIN_BAR, overMark, stackRows, timelineLayout } from '../ui/timeline.js';
 
 const at = (m: number) => `2026-01-01T00:${String(m).padStart(2, '0')}:00.000Z`;
 const seg = (node: string, attempt: number, lane: string, kind: string, start: number, end: number | null, extra = {}) =>

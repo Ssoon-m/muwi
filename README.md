@@ -6,7 +6,7 @@ AI에게 일을 맡기면 AI가 그 일의 진행 계획을 스스로 짜고, �
 
 ![muwi 그래프: 서브에이전트가 조사를 끝내고, 새 세션 둘이 화면 구현(In progress)과 API 연결(Needs you)을 맡은 작업. 오른쪽은 고른 노드의 기록](docs/panel.png)
 
-muwi는 AI 도구와 [Herdr 앱](https://herdr.dev)에서 동작합니다. AI 도구(Claude Code, Codex, Gemini CLI, Cursor CLI, Copilot CLI, OpenCode 등)에 커넥터를 넣으면 AI가 자기 계획과 진행을 muwi에 적고, Herdr 앱이 그 기록을 그래프로 보여 줍니다. 어느 도구에서나 같은 방법으로 기록합니다. 리뷰는 Codex가, 구현은 Claude Code가 맡는 식으로 도구를 섞어도 작업 하나의 그래프 하나로 보입니다.
+muwi는 AI 도구와 [Herdr 앱](https://herdr.dev)·[Orca](https://orca.dev)에서 동작합니다. AI 도구(Claude Code, Codex, Gemini CLI, Cursor CLI, Copilot CLI, OpenCode 등)에 커넥터를 넣으면 AI가 자기 계획과 진행을 muwi에 적고, Herdr 앱이나 Orca가 그 기록을 그래프로 보여 줍니다. 어느 도구에서나 같은 방법으로 기록합니다. 리뷰는 Codex가, 구현은 Claude Code가 맡는 식으로 도구를 섞어도 작업 하나의 그래프 하나로 보입니다.
 
 ## muwi를 쓰면 좋은 점
 
@@ -42,20 +42,22 @@ muwi에는 AI가 순서에서 벗어나는 것을 막는 기능이 없습니다.
 
 ## 설치하기
 
-Node 24 이상과 npm이 필요하고, 그래프로 보려면 [Herdr 앱](https://herdr.dev)이 필요합니다. Windows에서는 Git for Windows도 필요합니다 ([Windows에서 쓰기](docs/reference/setup.md#windows에서-쓰기)).
+Node 24 이상과 npm이 필요하고, 그래프로 보려면 [Herdr 앱](https://herdr.dev)이나 [Orca](https://orca.dev)가 필요합니다. Windows에서는 Git for Windows도 필요합니다 ([Windows에서 쓰기](docs/reference/setup.md#windows에서-쓰기)).
 
-muwi는 패키지 세 개로 나뉩니다. 모두 `muwi` 명령을 내므로 하나만 까세요. 위 패키지가 아래 패키지를 함께 데려옵니다.
+쓰는 앱에 맞는 패키지 하나를 까세요. 위 패키지가 아래 패키지를 함께 데려옵니다. Herdr와 Orca를 함께 쓰면 `@muwi/herdr-app`과 `@muwi/orca-app`을 둘 다 까세요. 명령 이름이 `muwi`와 `muwi-orca`로 달라서 겹치지 않습니다.
 
 | 패키지 | 들어 있는 것 |
 | --- | --- |
 | `@muwi/herdr-app` | `@muwi/herdr`의 모든 것에 더해 Herdr 앱의 작업 목록과 그래프 칸, 레이아웃 바꾸기 |
 | `@muwi/herdr` | `@muwi/core`의 모든 것에 더해 Herdr 터미널에 새 세션 띄우기(`muwi run`), 세션이 살아 있는지 보기 |
+| `@muwi/orca-app` | `@muwi/orca`의 모든 것에 더해 Orca 오른쪽 사이드바의 그래프 패널(Task graph). 명령 이름은 `muwi-orca` |
+| `@muwi/orca` | `@muwi/core`의 모든 것에 더해 Orca 터미널에 새 세션 띄우기, 세션이 살아 있는지 보기. 명령 이름은 `muwi-orca` |
 | `@muwi/core` | 기록, 명령(`muwi plan`, `muwi show`, `muwi run`…), AI에게 주는 지침, AI 도구 커넥터. 멀티플렉서와 그래프 없이 기록만 쓸 때 |
 
 1. 설치하세요.
 
    ```sh
-   npm i -g @muwi/herdr-app
+   npm i -g @muwi/herdr-app   # Orca에서는 npm i -g @muwi/orca-app
    ```
 
 2. AI 도구에 커넥터를 넣으세요. 터미널용 `muwi` 명령과 Herdr 앱의 그래프 칸도 같이 들어갑니다.
@@ -64,9 +66,11 @@ muwi는 패키지 세 개로 나뉩니다. 모두 `muwi` 명령을 내므로 하
    muwi setup --all            # 이 컴퓨터에 깔린 AI 도구 전부. 하나만이면 --tool <도구> (예: --tool codex)
    ```
 
+   Orca용 패키지는 처음 한 번 `muwi-orca setup --all`로 실행하세요. 그 뒤로는 setup이 넣은 `muwi` 명령을 씁니다. Orca가 그래프 패널을 처음 한 번 승인할지 묻습니다 ([Using muwi in Orca](docs/guides/orca.md)).
+
    커넥터는 그 도구에 AI에게 주는 지침, 사용법 skill, 진행을 지켜보는 훅을 넣습니다. 넣을 수 있는 도구는 `muwi setup --tools`에 나옵니다. 이미 열려 있던 AI 세션은 새로 여세요.
 
-3. Herdr 앱 화면에 muwi를 넣으세요. AI에게 "muwi 화면으로 바꿔줘"라고 해도 됩니다.
+3. Herdr 앱 화면에 muwi를 넣으세요. AI에게 "muwi 화면으로 바꿔줘"라고 해도 됩니다. Orca에서는 이 단계가 없습니다. 상태 표시줄의 `muwi`를 누르면 오른쪽 사이드바에 그래프 패널이 열립니다.
 
    ```sh
    muwi layout
@@ -129,7 +133,7 @@ AI가 기록에서 원인을 찾습니다. 예를 들어 브랜치를 만든 노
 
 ## 알아 둘 점
 
-- 그래프 보기는 Herdr 앱에서, 새 세션 띄우기는 Herdr 터미널에서 됩니다. 코어는 멀티플렉서를 모르므로, 다른 멀티플렉서도 터미널 연결을 만들어 붙일 수 있습니다 ([동작 원리](docs/how-it-works.md#터미널-연결과-보기)).
+- 그래프 보기는 Herdr 앱과 Orca에서, 새 세션 띄우기는 Herdr와 Orca 터미널에서 됩니다. 코어는 멀티플렉서를 모르므로, 다른 멀티플렉서도 터미널 연결을 만들어 붙일 수 있습니다 ([동작 원리](docs/how-it-works.md#터미널-연결과-보기)).
 - 새 세션이 처음 보는 폴더에서 뜨면 폴더 신뢰 확인에서 멈춥니다. 그 칸에서 직접 확인을 눌러 주세요.
 - 순서를 정해 둔 skill이 설치돼 있으면 AI가 계획을 스스로 짜지 않고 그 순서를 따릅니다. 함께 쓸 skill에는 판단 기준만 적으세요.
 - 하던 작업을 끝내지 않고 다른 일을 시키면, 그 일의 기록이 하던 노드에 붙을 수 있습니다. "그건 새 작업으로 적어"라고 말해 주세요.
@@ -141,7 +145,7 @@ AI가 기록에서 원인을 찾습니다. 예를 들어 브랜치를 만든 노
 | 목적 | 문서 |
 | --- | --- |
 | 처음 써 보기 | [시작하기](docs/getting-started.md) |
-| 할 일 찾기 | [결과가 이상할 때 원인 찾기](docs/guides/find-cause.md) · [진행 중에 계획 바꾸기](docs/guides/change-plan.md) · [하던 작업 이어 가기](docs/guides/continue-work.md) · [서브에이전트와 새 세션 다루기](docs/guides/delegation.md) · [정해 둔 순서로 진행시키기](docs/guides/fixed-workflow.md) · [문제 해결하기](docs/guides/troubleshooting.md) |
+| 할 일 찾기 | [결과가 이상할 때 원인 찾기](docs/guides/find-cause.md) · [진행 중에 계획 바꾸기](docs/guides/change-plan.md) · [하던 작업 이어 가기](docs/guides/continue-work.md) · [서브에이전트와 새 세션 다루기](docs/guides/delegation.md) · [정해 둔 순서로 진행시키기](docs/guides/fixed-workflow.md) · [문제 해결하기](docs/guides/troubleshooting.md) · [Using muwi in Orca](docs/guides/orca.md) |
 | 정확한 내용 확인하기 | [그래프 화면](docs/reference/graph.md) · [명령어](docs/reference/commands.md) · [설치와 설정](docs/reference/setup.md) · [기록 파일](docs/reference/records.md) · [제한 사항](docs/reference/limits.md) |
 | 원리 이해하기 | [동작 원리](docs/how-it-works.md) |
 | 코드 고치기 | [개발과 기여](CONTRIBUTING.md) |

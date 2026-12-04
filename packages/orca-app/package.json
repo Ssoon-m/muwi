@@ -1,0 +1,33 @@
+{
+  "name": "@muwi/orca-app",
+  "version": "0.18.0",
+  "description": "muwi in the Orca app: the task graph panel, and new sessions in Orca terminals",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "muwi-orca": "bin/muwi.js"
+  },
+  "exports": {
+    "./view": "./src/view.ts",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@muwi/core": "workspace:*",
+    "@muwi/graph": "workspace:*",
+    "@muwi/orca": "workspace:*"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ssoon-m/muwi.git",
+    "directory": "packages/orca-app"
+  },
+  "scripts": {
+    "test": "node --test \"tests/*.test.ts\""
+  }
+}

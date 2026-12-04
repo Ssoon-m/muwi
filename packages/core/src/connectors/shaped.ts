@@ -143,7 +143,7 @@ export function shaped(shape: Shape, wiring: Wiring): Adapter {
   return {
     install(ctx: SetupCtx) {
       const file = path.join(ctx.home, wiring.file);
-      installEntries(file, shapedEntries(shape, wiring, toolCommand(ctx.root, shape.id, ctx.platform)), bare);
+      installEntries(file, shapedEntries(shape, wiring, toolCommand(ctx.hook, shape.id, ctx.platform)), bare);
       return { settings: [file] };
     },
     remove(wired) {
@@ -169,7 +169,7 @@ export function flatShaped(shape: Shape, o: { file: string; matcher: Wiring['mat
   return {
     install(ctx: SetupCtx) {
       const file = path.join(ctx.home, o.file);
-      const entries = shapedEntries(shape, { file: o.file, wrap: 'hooks', matcher: o.matcher }, toolCommand(ctx.root, shape.id, ctx.platform));
+      const entries = shapedEntries(shape, { file: o.file, wrap: 'hooks', matcher: o.matcher }, toolCommand(ctx.hook, shape.id, ctx.platform));
       installFlat(file, entries.map(e => ({ event: e.event, ...(e.matcher !== undefined ? { matcher: e.matcher } : {}), command: e.command })), o.each ?? {}, o);
       return { settings: [file] };
     },
@@ -201,7 +201,7 @@ export function plugged(id: string, o: { to: string; files: string[]; can?: Part
   return {
     can: { ...canOf(shape), ...o.can },
     install(ctx: SetupCtx) {
-      const script = path.join(ctx.root, 'hooks', 'tool.sh');
+      const script = ctx.hook;
       // 플러그인이 이 스크립트를 바로 실행한다
       try {
         fs.chmodSync(script, 0o755);

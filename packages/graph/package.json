@@ -1,0 +1,25 @@
+{
+  "name": "@muwi/graph",
+  "version": "0.18.0",
+  "description": "The muwi task graph pane, written against the Herdr app's view API. @muwi/herdr-app installs it as a mod; @muwi/orca-app runs it in an Orca panel",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./ui/*": "./ui/*",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ssoon-m/muwi.git",
+    "directory": "packages/graph"
+  },
+  "scripts": {
+    "test": "node --test \"tests/*.test.ts\""
+  }
+}

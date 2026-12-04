@@ -13,7 +13,7 @@ import path from 'node:path';
 import { RUN_ENV, spawnFile } from './events.ts';
 import { Fail, needPlan, out, resolveWork, str, type Args } from './kit.ts';
 import { ownerOfTerminal, sessionStates } from './live.ts';
-import { hasTerminals, terminals, type Spot, type Terminals } from './plugins.ts';
+import { hasTerminals, liveTerminals, terminals, type Spot, type Terminals } from './plugins.ts';
 import { resumeFacts } from './resume.ts';
 import { readSession, sessionKey } from './session.ts';
 import { SHOW_IN, appendEvent, readEvents, writeJson, type Event, type NodeStatus, type ShowIn } from './store.ts';
@@ -85,9 +85,10 @@ function launchFor(dir: string, o: { work: string; node: string; name: string; c
   const launch = need('launch', '새 세션을 띄우려면');
   const id = `${o.node}-${crypto.randomBytes(4).toString('hex')}`;
   const env: Record<string, string> = { [RUN_ENV.id]: id, [RUN_ENV.work]: o.work, [RUN_ENV.node]: o.node, ...(o.model ? { [RUN_ENV.model]: o.model } : {}) };
+  const spot = o.show ? SPOT[o.show](Boolean(o.down)) : undefined;
   let started: ReturnType<typeof launch>;
   try {
-    started = launch({ cwd: o.cwd, name: o.name, argv: o.argv, env }, process.env);
+    started = launch({ cwd: o.cwd, name: o.name, argv: o.argv, env, ...(spot ? { spot, near: here() } : {}) }, process.env);
   } catch (e: any) {
     throw new Fail(`새 세션을 띄우지 못했어요: ${String(e?.message ?? e).trim()}`);
   }
@@ -102,15 +103,17 @@ function launchFor(dir: string, o: { work: string; node: string; name: string; c
     type: 'spawn', id, node: o.node, terminal, ...(from ? { from } : {}), name, ...(o.show ? { show: o.show } : {}),
     task: o.task.slice(0, 2000), cwd: o.cwd, ...(o.model ? { model: o.model } : {}),
   }, sessionKey());
-  // 첫 말을 명령으로 받지 못하는 도구는 뜬 뒤에 말로 보낸다
+  // 첫 말을 명령으로 받지 못하는 도구는 뜬 뒤에 말로 보낸다.
+  // 연결이 셸에 명령을 쳐 넣었으면(running: false) 아직 셸이 받을 수 있어 보내지 않는다. 사람에게 muwi tell로 보내라고 알린다
   let sent = started.delivered !== false;
-  if (!o.inArgs) sent = terminals().send?.(terminal, o.brief, process.env) ?? false;
+  if (!o.inArgs) sent = started.running === false ? false : (terminals().send?.(terminal, o.brief, process.env) ?? false);
   let placed = '';
-  if (o.show) {
+  if (o.show && started.placed) placed = o.show;
+  else if (o.show) {
     const arrange = terminals().arrange;
     if (!arrange) placed = `${o.show}에 놓지 못했어요 (${terminals().name} 연결은 놓을 곳을 고르지 못해요)`;
     else {
-      const r = arrange.call(terminals(), terminal, SPOT[o.show](Boolean(o.down)), here(), process.env);
+      const r = arrange.call(terminals(), terminal, spot!, here(), process.env);
       placed = r.ok ? o.show : `${o.show}에 놓지 못했어요 (${(r.error ?? '').split('\n')[0]})`;
     }
   }
@@ -268,10 +271,9 @@ export function cmdTidy(a: Args, dir: string) {
   // 같은 노드에 세션을 여러 번 띄웠으면 전부 본다
   const targets = v.nodes.filter(n => n.status === 'done').flatMap(n => n.spawns.map(sp => ({ n, sp })));
   if (!targets.length) return out('닫을 세션이 없어요 (끝난 노드를 맡았던 새 세션만 닫아요)');
-  const live = terminals().list?.(process.env) ?? null;
-  const alive = live ? new Set(live.map(t => t.terminal)) : null;
+  const live = liveTerminals(process.env, targets.map(x => x.sp.terminal));
   for (const { n, sp } of targets) {
-    if (alive && !alive.has(sp.terminal)) {
+    if (live?.knows(sp.terminal) && !live.get(sp.terminal)) {
       out(`  ${n.id}: 이미 없어요 (${sp.terminal})`);
       continue;
     }
@@ -283,7 +285,7 @@ export function cmdTidy(a: Args, dir: string) {
       out(`  ${n.id}: 다른 대화가 그 터미널을 쓰고 있어 닫지 않았어요 (${sp.terminal})`);
       continue;
     }
-    if (live?.find(t => t.terminal === sp.terminal)?.agent === 'none') {
+    if (live?.get(sp.terminal)?.agent === 'none') {
       out(`  ${n.id}: 에이전트가 돌지 않는 터미널이라 닫지 않았어요 (${sp.terminal}). 다른 프로그램이 쓰고 있을 수 있어요`);
       continue;
     }

@@ -10,6 +10,8 @@ const pick = (dir, name) => [`${name}.js`, `${name}.ts`].map(f => path.join(dir,
 const herdr = path.dirname(fileURLToPath(import.meta.resolve('@muwi/herdr/package.json')));
 const terminals = pick(path.join(herdr, 'src'), 'terminals');
 const view = pick(path.resolve(import.meta.dirname, '..', 'src'), 'view');
-if (terminals) process.env.MUWI_TERMINALS ||= terminals;
-if (view) process.env.MUWI_VIEWS ||= view;
+// 이 패키지의 것을 앞에 둔다 (이미 준 것이 있으면 뒤에 붙는다. 같은 패키지의 것은 코어가 한 번만 붙인다)
+const first = (mine, given) => [mine, given].filter(Boolean).join(path.delimiter);
+if (terminals) process.env.MUWI_TERMINALS = first(terminals, process.env.MUWI_TERMINALS);
+if (view) process.env.MUWI_VIEWS = first(view, process.env.MUWI_VIEWS);
 await import('@muwi/core/cli');

@@ -6,5 +6,5 @@ import path from 'node:path';
 
 // npm으로 받은 사본은 .js로 바꾼 src/terminals.js, 저장소에서는 src/terminals.ts
 const terminals = ['terminals.js', 'terminals.ts'].map(name => path.resolve(import.meta.dirname, '..', 'src', name)).find(file => fs.existsSync(file));
-if (terminals) process.env.MUWI_TERMINALS ||= terminals;
+if (terminals) process.env.MUWI_TERMINALS = [terminals, process.env.MUWI_TERMINALS].filter(Boolean).join(path.delimiter);
 await import('@muwi/core/cli');

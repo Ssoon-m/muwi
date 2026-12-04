@@ -213,7 +213,14 @@ test('muwi update가 받을 곳: 지금 도는 muwi가 깔린 npm 전역 자리�
   fs.mkdirSync(path.join(prefix, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(prefix, 'bin', 'npm'), '');
   const node = path.join(prefix, 'bin', 'node');
-  assert.deepEqual(updateTarget(core, [], 'linux', node), { name: '@muwi/herdr-app', prefix, npm: path.join(prefix, 'bin', 'npm'), bin: path.join(prefix, 'bin', 'muwi') });
+  assert.deepEqual(updateTarget(core, [], 'linux', node), { name: '@muwi/herdr-app', names: ['@muwi/herdr-app'], prefix, npm: path.join(prefix, 'bin', 'npm'), bin: path.join(prefix, 'bin', 'muwi') });
+  // Orca용 패키지를 같은 자리에 함께 깔았다: Orca용의 muwi-orca로 돌면 둘 다 같은 판으로 올리고, setup은 muwi-orca로 다시 한다.
+  // 따라 들어온 연결 패키지(@muwi/orca, @muwi/herdr)는 전역에 깐 것이 아니라 넣지 않는다
+  const orcaApp = pkg(path.join(prefix, 'lib', 'node_modules', '@muwi', 'orca-app'), '@muwi/orca-app');
+  fs.writeFileSync(path.join(orcaApp, 'package.json'), JSON.stringify({ name: '@muwi/orca-app', version: '0.7.0', bin: { 'muwi-orca': 'bin/muwi.js' } }));
+  const orcaCore = pkg(path.join(orcaApp, 'node_modules', '@muwi', 'core'), '@muwi/core');
+  const plugins = ['@muwi/orca-app', '@muwi/herdr-app', '@muwi/orca', '@muwi/herdr'];
+  assert.deepEqual(updateTarget(orcaCore, plugins, 'linux', node), { name: '@muwi/orca-app', names: ['@muwi/orca-app', '@muwi/herdr-app'], prefix, npm: path.join(prefix, 'bin', 'npm'), bin: path.join(prefix, 'bin', 'muwi-orca') });
   // 코어만 깔았다
   const alone = pkg(path.join(t, 'p2', 'lib', 'node_modules', '@muwi', 'core'), '@muwi/core');
   assert.equal(updateTarget(alone, [], 'linux', node)?.prefix, path.join(t, 'p2'));
@@ -221,7 +228,7 @@ test('muwi update가 받을 곳: 지금 도는 muwi가 깔린 npm 전역 자리�
   const wprefix = path.join(t, 'npm');
   const wapp = pkg(path.join(wprefix, 'node_modules', '@muwi', 'herdr-app'), '@muwi/herdr-app');
   const wcore = pkg(path.join(wapp, 'node_modules', '@muwi', 'core'), '@muwi/core');
-  assert.deepEqual(updateTarget(wcore, [], 'win32', path.join(t, 'nodejs', 'node.exe')), { name: '@muwi/herdr-app', prefix: wprefix, npm: 'npm.cmd', bin: path.join(wprefix, 'muwi.cmd') });
+  assert.deepEqual(updateTarget(wcore, [], 'win32', path.join(t, 'nodejs', 'node.exe')), { name: '@muwi/herdr-app', names: ['@muwi/herdr-app'], prefix: wprefix, npm: 'npm.cmd', bin: path.join(wprefix, 'muwi.cmd') });
   // 프로젝트 안에 깐 것과 저장소에서 돌리는 것은 다루지 않는다
   const local = pkg(path.join(t, 'project', 'node_modules', '@muwi', 'core'), '@muwi/core');
   assert.equal(updateTarget(local, [], 'linux', node), null);

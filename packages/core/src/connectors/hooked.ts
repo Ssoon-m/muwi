@@ -94,7 +94,7 @@ export const droid: Adapter = {
     const bare = path.join(ctx.home, 'hooks.json');
     const file = fs.existsSync(bare) ? bare : path.join(ctx.home, 'settings.json');
     const wiring = { file: path.basename(file), wrap: file === bare ? 'bare' as const : 'hooks' as const, matcher: 'list' as const, extra: { timeout: 10 } };
-    installEntries(file, shapedEntries(DROID, wiring, toolCommand(ctx.root, 'droid', ctx.platform)), file === bare);
+    installEntries(file, shapedEntries(DROID, wiring, toolCommand(ctx.hook, 'droid', ctx.platform)), file === bare);
     return { settings: [file] };
   },
   remove(wired) {
@@ -164,7 +164,7 @@ export const kimi: Adapter = {
   install(ctx) {
     const file = path.join(ctx.home, 'config.toml');
     const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    const entries = shapedEntries(KIMI, { file: 'config.toml', wrap: 'hooks', matcher: 'regex' }, toolCommand(ctx.root, 'kimi', ctx.platform));
+    const entries = shapedEntries(KIMI, { file: 'config.toml', wrap: 'hooks', matcher: 'regex' }, toolCommand(ctx.hook, 'kimi', ctx.platform));
     const tables = entries.map(e => ['[[hooks]]', `event = "${e.event}"`, ...(e.matcher !== undefined ? [`matcher = ${tomlString(e.matcher)}`] : []), `command = ${tomlString(e.command)}`, 'timeout = 10'].join('\n'));
     const rest = removeTomlRegion(old).replace(/\n+$/, '');
     backup(file);
@@ -214,7 +214,7 @@ export const antigravity: Adapter = {
         throw new Error(`설정 파일이 JSON이 아니라서 고치지 않았어요: ${file}`);
       }
     }
-    const command = toolCommand(ctx.root, 'antigravity-cli', ctx.platform);
+    const command = toolCommand(ctx.hook, 'antigravity-cli', ctx.platform);
     const run = (mode: string, event: string) => ({ type: 'command', command: `${command}${mode} --event ${event}`, timeout: 10 });
     const only = (names: string[]) => `^(${names.join('|')})$`;
     const muwi = {

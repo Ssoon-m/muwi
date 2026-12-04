@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { copyDir } from '@muwi/core/connectors/files';
 import type { ViewInstall } from '@muwi/core/plugins';
 import { config, describeScreen, guardScreen, layoutRemoved } from './commands.ts';
@@ -11,17 +12,22 @@ import { ScreenError, applyLayout, ensurePreview, readLayoutRecord, removeLayout
 /** Herdr 앱의 설정 폴더. 없으면 Herdr 앱이 없는 것이다 */
 export const appHome = (env: NodeJS.ProcessEnv) => env.HERDR_APP_HOME || path.join(env.HOME || os.homedir(), '.config', 'herdr-app');
 
-/** 이 패키지에 든 그래프 칸 */
+/** 이 패키지에 든 것: Herdr 앱에 칸을 알리는 mod.json */
 const MOD = path.resolve(import.meta.dirname, '..', 'app', 'muwi');
+/** 그래프 칸 (main.js, 계산 모듈, 아이콘). Orca의 그래프 패널도 같은 것을 돌려서 따로 든 패키지(@muwi/graph)에 있다 */
+const SHARED = path.dirname(fileURLToPath(import.meta.resolve('@muwi/graph/ui/main.js')));
 
-/** Herdr 앱 칸을 넣는다. 앱은 저장하는 즉시 다시 불러오므로 main.js를 마지막에 쓴다 */
-function installMod(home: string): string {
-  const to = path.join(home, 'mods', 'muwi');
+/** 그래프 칸을 to에 놓는다 (이 패키지의 mod.json + @muwi/graph의 그래프 칸). 앱은 저장하는 즉시 다시 불러오므로 main.js를 마지막에 쓴다 */
+export function stageMod(to: string): string {
   const generated = (name: string) => name.endsWith('.d.ts') || name === 'jsconfig.json' || name === '.gitignore';
   copyDir(MOD, to, name => name === 'main.js' || generated(name));
-  fs.copyFileSync(path.join(MOD, 'main.js'), path.join(to, 'main.js'));
+  copyDir(SHARED, to, name => name === 'main.js');
+  fs.copyFileSync(path.join(SHARED, 'main.js'), path.join(to, 'main.js'));
   return to;
 }
+
+/** Herdr 앱 칸을 넣는다 */
+const installMod = (home: string): string => stageMod(path.join(home, 'mods', 'muwi'));
 
 /** Herdr 앱 칸이 문제없이 불리는지 앱에 확인받는다. 앱 명령이 없으면 건너뛴다 */
 export function checkMod(modDir: string): string | null {
