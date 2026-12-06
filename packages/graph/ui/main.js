@@ -38,6 +38,11 @@ const PLACE_NAME = { top: "Top", bottom: "Bottom", right: "Right" };
 const TIMELINE_HEAD = 24;
 /** 펼친 타임라인의 가장 큰 높이: 큰 그래프 자리의 이 비율, 그리고 이 픽셀. 넘치는 줄은 안에서 세로로 넘긴다 (시간 축과 계획 바뀜 줄은 그대로) */
 const TIMELINE_SHARE = 0.4, TIMELINE_MAX = 220;
+/**
+ * 펼친 타임라인 몸통에서 일한 쪽 줄들 말고 늘 차지하는 높이 (위아래 여백, 시간 축, 계획 바뀜 줄),
+ * 사람이 끌어서 정할 수 있는 가장 작은 몸통 높이, 끌어 키워도 그래프에 남기는 높이
+ */
+const TL_BODY = 56, TL_MIN_H = 88, TL_GRAPH_MIN = 100;
 /** 펼친 타임라인의 좌우 여백, 줄 이름의 너비, 줄 이름과 시간 축 사이. 시간 축의 너비를 셀 때도 쓴다 */
 const TL_PAD = 12, TL_LABEL = 60, TL_GAP = 8;
 /** 지도 줄의 높이: 펼쳤을 때(지도 한 줄)와 접었을 때. 큰 그래프 줄 수를 셀 때 뺀다 */
@@ -431,6 +436,23 @@ export default class Muwi extends View {
       }
     })();
     this.resizing = null;
+    /**
+     * 펼친 타임라인 몸통의 높이. 위쪽 경계를 끌어서 정하고 기억한다 (모든 큰 그래프가 같이 쓴다).
+     * null이면 저절로: 줄 수만큼, 큰 그래프 자리의 40%(넘어도 220)까지. 경계를 두 번 누르면 저절로 돌아간다
+     */
+    this.timelineH = (() => {
+      try {
+        const raw = localStorage.getItem("timelineH");
+        const h = raw === null ? NaN : Number(raw);
+        return Number.isFinite(h) && h >= TL_MIN_H ? h : null;
+      } catch {
+        return null;
+      }
+    })();
+    /** 타임라인 경계를 끄는 중: { work, y(누른 곳), h(누를 때의 몸통 높이), max, moved } */
+    this.tlResizing = null;
+    /** 작업마다 마지막으로 그린 타임라인 몸통의 높이 (끌기 시작할 때 쓴다) */
+    this.tlShown = new Map();
     if (checking()) {
       this.data = SAMPLE;
       // 나눠 그리는 코드를 점검할 때 큰 그래프와 작은 지도에 그릴 견본 그래프
@@ -995,6 +1017,19 @@ export default class Muwi extends View {
       })
       // 오른쪽 기록 칸의 경계를 끄는 중이면 너비를 바꾼다. 그래프 칸이 너무 좁아지지 않게 막는다
       .on_mouse_move((e, cx) => {
+        // 타임라인 위쪽 경계를 끄는 중이면 몸통 높이를 바꾼다 (위로 끌면 커진다). 그래프에 TL_GRAPH_MIN은 남긴다
+        const r = this.tlResizing;
+        if (r) {
+          // 누르기만 하고 손이 조금 떨린 것은 끈 것으로 보지 않는다 (저절로 맞추던 높이가 그대로 굳지 않게)
+          if (!r.moved && Math.abs(r.y - e.position.y) < 3) return;
+          const h = Math.round(Math.max(TL_MIN_H, Math.min(r.max, r.h + (r.y - e.position.y) / uiZoom())));
+          if (h !== this.timelineH) {
+            this.timelineH = h;
+            r.moved = true;
+            cx.notify();
+          }
+          return;
+        }
         if (!this.resizing) return;
         const max = Math.max(DETAIL_MIN, Math.min(900, this.size.width - 360));
         const w = Math.round(Math.max(DETAIL_MIN, Math.min(max, this.resizing.w + (this.resizing.x - e.position.x) / uiZoom())));
@@ -1566,8 +1601,19 @@ export default class Muwi extends View {
       .child(opt("top")).child(opt("bottom")).child(opt("right"));
   }
 
-  /** 경계 끌기를 끝내고 너비를 기억한다 */
+  /** 경계 끌기를 끝내고 너비(타임라인이면 높이)를 기억한다 */
   endResize() {
+    const tl = this.tlResizing;
+    if (tl) {
+      this.tlResizing = null;
+      if (tl.moved) {
+        try {
+          localStorage.setItem("timelineH", String(this.timelineH));
+        } catch {
+          // 기억하지 못해도 이번에는 그 높이로 그린다
+        }
+      }
+    }
     if (!this.resizing) return;
     this.resizing = null;
     try {
@@ -2408,9 +2454,33 @@ export default class Muwi extends View {
     const open = this.timelineOpen.has(view.work);
     const count = view.timeline?.segments?.length ?? 0;
     const lane = this.laneOf(view.work);
+    const dragging = this.tlResizing?.work === view.work;
     return v_flex().id(`canvas-area-${view.work}`).flex_1().min_w(0).min_h(0)
       .on_size_change((px, cx) => this.areaResized(lane, px, cx))
       .child(this.graph(t, view, now, withControls))
+      // 펼친 타임라인의 위쪽 경계: 끌어서 높이를 바꾸고, 두 번 누르면 저절로(줄 수만큼) 돌아간다
+      .when(open && count > 0, (el) => el.child(div().id(`timeline-edge-${view.work}`).flex_none().h(6).mt(-3).mb(-3).cursor_row_resize()
+        .when(dragging, (e2) => e2.bg(t.accent))
+        .when(!dragging, (e2) => e2.hover((st) => st.bg(t.border)))
+        .tooltip("Drag to resize the timeline. Double-click to fit it to its rows.")
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          const area = lane?.areaPx ? unzoom(lane.areaPx) : null;
+          const max = area ? Math.max(TL_MIN_H, area.height - TIMELINE_HEAD - TL_GRAPH_MIN) : 600;
+          this.tlResizing = { work: view.work, y: e.position.y, h: this.tlShown.get(view.work) ?? TL_MIN_H, max, moved: false };
+          cx.notify();
+        })
+        .on_click((e, cx) => {
+          if ((e?.click_count ?? 1) < 2) return;
+          this.tlResizing = null;
+          this.timelineH = null;
+          try {
+            localStorage.removeItem("timelineH");
+          } catch {
+            // 기억을 지우지 못해도 이번에는 저절로 그린다
+          }
+          cx.notify();
+        })))
       .child(h_flex().id(`timeline-head-${view.work}`).flex_none().h(TIMELINE_HEAD).px(10).gap(6).items_center().border_t(1).border_color(t.border).bg(t.surface)
         .cursor_pointer().hover((st) => st.bg(t.hover))
         .on_click((_e, cx) => {
@@ -2449,7 +2519,8 @@ export default class Muwi extends View {
   /**
    * 타임라인: 시간 축, 계획이 바뀐 때(◆), 일한 쪽마다 한 줄의 막대 (timeline.js). 한 줄에서 겹치는 막대는 층을 나눠 쌓는다.
    * ◆에 마우스를 올린 동안만 그때를 지나는 세로선을 모든 줄에 긋는다. 늘 그으면 쉬고 있는 줄에도 무언가 한 것처럼 보인다.
-   * 큰 그래프 자리의 40%(넘어도 220)까지만 높아지고, 넘치는 줄은 안에서 세로로 넘긴다. 시간 축과 계획 바뀜 줄은 위에 그대로 둔다.
+   * 저절로는 큰 그래프 자리의 40%(넘어도 220)까지만 높아지고, 위쪽 경계를 끌면 그 높이로 그린다 (this.timelineH).
+   * 넘치는 줄은 안에서 세로로 넘긴다. 시간 축과 계획 바뀜 줄은 위에 그대로 둔다.
    * 막대를 누르면 그 노드를 고른다 (카드를 누른 것과 같다). 고른 노드의 막대는 진하게 그린다
    */
   timeline(t, view, now, lane) {
@@ -2545,10 +2616,19 @@ export default class Muwi extends View {
         ...T.ticks.map((k) => div().absolute().top(2).left(k.left).text_size(9.5).text_color(t.dim).child(clock(new Date(k.at).toISOString()))),
         div().absolute().top(2).right(0).text_size(9.5).text_color(t.dim).child(T.end.open ? "now" : clock(new Date(T.end.at).toISOString())),
       ]));
-    // 펼친 타임라인의 높이를 막는다: 위아래 여백과 시간 축·계획 바뀜 줄(56)을 뺀 만큼 일한 쪽 줄들을 보이고 나머지는 넘긴다
-    const cap = Math.min(TIMELINE_MAX, area ? area.height * TIMELINE_SHARE : TIMELINE_MAX);
+    // 펼친 타임라인의 높이: 위아래 여백과 시간 축·계획 바뀜 줄(TL_BODY)을 뺀 만큼 일한 쪽 줄들을 보이고 나머지는 넘긴다.
+    // 사람이 경계를 끌어 정했으면 그 높이 그대로 (줄이 적으면 아래가 빈다. 그래프에 TL_GRAPH_MIN은 남긴다),
+    // 아니면 줄 수만큼 큰 그래프 자리의 40%(넘어도 220)까지
     const content = T.lanes.reduce((sum, l) => sum + l.height, 0) + 2 * Math.max(0, T.lanes.length - 1);
-    const rowsH = Math.min(content, Math.max(32, cap - 56));
+    let rowsH;
+    if (this.timelineH !== null) {
+      const max = area ? Math.max(TL_MIN_H, area.height - TIMELINE_HEAD - TL_GRAPH_MIN) : this.timelineH;
+      rowsH = Math.max(32, Math.min(this.timelineH, max) - TL_BODY);
+    } else {
+      const cap = Math.min(TIMELINE_MAX, area ? area.height * TIMELINE_SHARE : TIMELINE_MAX);
+      rowsH = Math.min(content, Math.max(32, cap - TL_BODY));
+    }
+    this.tlShown.set(view.work, rowsH + TL_BODY);
     return v_flex().flex_none().min_w(0).bg(t.surface).pt(2).px(TL_PAD).pb(10).gap(2)
       .child(axis).child(plan)
       .child(v_flex().id(`timeline-rows-${view.work}`).flex_none().h(rowsH).min_w(0).gap(2)
