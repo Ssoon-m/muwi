@@ -25,15 +25,18 @@ export const SPLIT_ID = 'muwi-split';
  */
 export const PLACE_VERSION = 3;
 const GRAPH_PX = 300;
+/** 오른쪽에 둘 때의 너비. 세로로 긴 칸이라 그래프는 위→아래로 흐르고, 기록 칸은 그래프 아래로, 여러 작업은 세로로 쌓인다 */
+const GRAPH_SIDE_PX = 480;
 
 /**
- * 그래프 칸의 자리: 터미널 영역의 아래, 위. 그래프 칸은 여러 작업을 가로로 나눠 그리고 지도 줄을 가로로 깔아서 너비가 필요하다.
- * 0.10까지 고를 수 있던 오른쪽은 없앴다 (기록에 남은 'right'는 다음 muwi setup·muwi layout 때 아래로 옮긴다)
+ * 그래프 칸의 자리: 터미널 영역의 아래, 위, 오른쪽. 아래·위는 세로 묶음, 오른쪽은 가로 묶음으로 터미널 영역과 나눈다.
+ * (0.11~0.18에는 오른쪽이 없었다. 그때 남은 'right' 기록은 그대로 오른쪽이다)
  */
-export type GraphAt = 'bottom' | 'top';
-export const GRAPH_AT: GraphAt[] = ['bottom', 'top'];
-/** 기록에 적힌 자리를 지금 고를 수 있는 자리로 (없거나 0.10까지의 오른쪽이면 아래) */
-export const placeOf = (record: { graphAt?: string } | null | undefined): GraphAt => (record?.graphAt === 'top' ? 'top' : 'bottom');
+export type GraphAt = 'bottom' | 'top' | 'right';
+export const GRAPH_AT: GraphAt[] = ['bottom', 'top', 'right'];
+/** 기록에 적힌 자리 (없거나 모르는 값이면 아래) */
+export const placeOf = (record: { graphAt?: string } | null | undefined): GraphAt =>
+  GRAPH_AT.includes(record?.graphAt as GraphAt) ? (record!.graphAt as GraphAt) : 'bottom';
 /** Herdr가 직접 내는 레이아웃. 업데이트되면 그 모양을 따라 다시 복제할 수 있다 */
 const SHIPPED = new Set(['main', 'terminals', 'win98']);
 
@@ -63,8 +66,8 @@ export type LayoutRecord = {
   shape?: number;
   list: boolean;
   graph: boolean;
-  /** 그래프 칸을 둔 자리. 없으면 아래. 'right'는 0.10까지 고를 수 있던 자리 (placeOf로 읽는다) */
-  graphAt?: GraphAt | 'right';
+  /** 그래프 칸을 둔 자리. 없으면 아래 (placeOf로 읽는다) */
+  graphAt?: GraphAt;
   at: string;
 };
 
@@ -142,8 +145,8 @@ export function hasMuwi(tree: LayoutNode): boolean {
  *         목록은 muwi 작업만 그린다 (props.sessions false). Agents 칸이 세로 묶음 안에 있지 않으면(탭 묶음 등) 끼우지 않고
  *         예전처럼 그 칸의 내용을 작업 목록으로 바꾼다 (그때 목록이 세션도 보여 준다). 이미 작업 목록이 있으면 더 넣지 않는다
  *   above: 작업 목록이 Agents 칸 위에 있다 (세션은 Agents 칸이 보여 준다). 바꿔 넣었거나 예전 배치의 목록이면 false
- *   graph: 터미널 영역(content.tab "active")을 담은 칸 아래에 그래프 칸을 넣었다. 둘을 새 세로 묶음으로 감싸서
- *          그 사이 경계를 끌어 높이를 바꿀 수 있게 한다 (Herdr의 기본 레이아웃은 작업 영역의 경계를 끌 수 없게 해 둔다)
+ *   graph: 터미널 영역(content.tab "active")을 담은 칸의 아래(위, 오른쪽)에 그래프 칸을 넣었다. 둘을 새 묶음(아래·위는 세로,
+ *          오른쪽은 가로)으로 감싸서 그 사이 경계를 끌어 크기를 바꿀 수 있게 한다 (Herdr의 기본 레이아웃은 작업 영역의 경계를 끌 수 없게 해 둔다)
  */
 export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: LayoutNode; list: boolean; graph: boolean; above: boolean } {
   const root = structuredClone(tree);
@@ -177,12 +180,13 @@ export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: 
   const trail = trailTo(root, n => n.type === 'block' && n.content?.tab === 'active');
   let graph = false;
   if (trail && trail.length > 1) {
+    const side = where === 'right';
     const block: LayoutNode = {
       id: GRAPH_ID,
       type: 'block',
-      size: { px: GRAPH_PX },
-      min: 140,
-      max: 900,
+      size: { px: side ? GRAPH_SIDE_PX : GRAPH_PX },
+      min: side ? 280 : 140,
+      max: side ? 1400 : 900,
       content: { mod: 'muwi', props: { variant: list ? 'graph' : 'full' } },
     };
     // 터미널 영역을 담은 가장 가까운 세로 묶음에서 터미널 영역 쪽 칸을 고른다 (오른쪽 패널이 있으면 그것까지).
@@ -195,14 +199,15 @@ export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: 
       target = trail[i + 1];
       break;
     }
-    // 고른 칸과 그래프를 끌 수 있는 경계로 나눈 세로 묶음으로 감싼다.
+    // 고른 칸과 그래프를 끌 수 있는 경계로 나눈 묶음으로 감싼다 (아래·위는 세로, 오른쪽은 가로).
+    // 오른쪽이면 그래프 칸은 탭 줄 아래, 상태 줄 위에서 터미널 영역(오른쪽 패널까지)의 오른쪽에 선다.
     // 묶음은 고른 칸의 자리와 크기를 물려받는다
     const at = parent.children!.indexOf(target);
     const { size, min, max, ...rest } = target;
-    const main = { ...rest, size: { weight: 1 }, min: 120 };
+    const main = { ...rest, size: { weight: 1 }, min: side ? 320 : 120 };
     parent.children![at] = {
       id: SPLIT_ID,
-      type: 'column',
+      type: side ? 'row' : 'column',
       resizable: true,
       divider: { width: 1, color: 'border' },
       ...(size !== undefined ? { size } : {}),
@@ -340,10 +345,13 @@ function writeLayout(env: NodeJS.ProcessEnv, name: string, tree: LayoutNode, bef
   return problem;
 }
 
-/** 0.10까지의 오른쪽(가로로 둔 그래프 칸)에서 옮겼으면 위·아래의 기본 높이로 맞춘다 */
-function fitGraph(env: NodeJS.ProcessEnv, was: GraphAt | 'right', where: GraphAt) {
-  if (was !== 'right' || was === where) return;
-  herdrApp(['do', 'layout.resize', JSON.stringify({ id: GRAPH_ID, px: GRAPH_PX })], env);
+/**
+ * 그래프 칸이 가로·세로를 바꿨으면(오른쪽 ↔ 아래·위) 그 방향의 기본 크기로 맞춘다.
+ * Herdr는 사람이 끌어 둔 칸 크기를 칸 id로 기억해서, 맞추지 않으면 전에 쓰던 높이가 너비로 붙는다
+ */
+function fitGraph(env: NodeJS.ProcessEnv, was: GraphAt, where: GraphAt) {
+  if ((was === 'right') === (where === 'right')) return;
+  herdrApp(['do', 'layout.resize', JSON.stringify({ id: GRAPH_ID, px: where === 'right' ? GRAPH_SIDE_PX : GRAPH_PX })], env);
 }
 
 function freeName(env: NodeJS.ProcessEnv, record: LayoutRecord | null): string {
@@ -370,8 +378,8 @@ export function applyLayout(dir: string, env: NodeJS.ProcessEnv = process.env, o
   const state = screenState(dir, env);
   if (!state.app || !state.shown) throw new ScreenError('Herdr 앱이 열려 있지 않거나 herdr-app 명령이 없어요. Herdr 앱을 켠 뒤에 다시 실행해요.');
   const ours = Boolean(state.record && state.record.name === state.shown);
-  const was = state.record?.graphAt ?? 'bottom';
-  // 자리를 말하지 않으면 전에 고른 자리를 쓴다 (0.10까지의 오른쪽이면 아래로 옮긴다)
+  const was = placeOf(state.record);
+  // 자리를 말하지 않으면 전에 고른 자리를 쓴다
   const where = o.graphAt ?? placeOf(state.record);
   const base = state.shown;
   // 그래프 자리만 바꾸는 것이면 지금 레이아웃에서 그 칸만 옮긴다. 레이아웃을 바꾸지 않으니 화면이 번쩍이지 않는다.
@@ -443,7 +451,7 @@ export function applyLayout(dir: string, env: NodeJS.ProcessEnv = process.env, o
  */
 function rebuild(dir: string, env: NodeJS.ProcessEnv, state: Screen, where: GraphAt): Applied {
   const record = state.record!;
-  const was = record.graphAt ?? 'bottom';
+  const was = placeOf(record);
   const from = readTree(env, record.base);
   if (!from) throw new ScreenError(`${record.base} 레이아웃 파일을 읽지 못했어요.`);
   const placed = placeMuwi(from.tree, where);
@@ -538,7 +546,7 @@ function moveGraph(dir: string, env: NodeJS.ProcessEnv, record: LayoutRecord, wh
     drawPreview(env, record.name, placeOf(record));
     throw new ScreenError(`Herdr 앱이 옮긴 레이아웃을 받아들이지 않아 원래대로 돌렸어요: ${problem}`);
   }
-  fitGraph(env, record.graphAt ?? 'bottom', where);
+  fitGraph(env, placeOf(record), where);
   writeJson(recordFile(dir), { ...record, graphAt: where, hash: treeHash(tree), hashKind: 'tree', at: new Date().toISOString() });
   return { name: record.name, base: record.base, list: record.list, graph: true, graphAt: where, moved: true };
 }
@@ -584,8 +592,6 @@ export function ensurePreview(dir: string, env: NodeJS.ProcessEnv = process.env)
   if (!record) return false;
   const file = readTree(env, record.name);
   if (!file || !untouched(record, file)) return false;
-  // 0.10까지의 오른쪽 자리에 그대로 있는 레이아웃은 옮길 때 그림도 새로 그린다 (그 전에 아래 그림으로 바꾸지 않는다)
-  if (record.graphAt === 'right') return false;
   if (file.tree.preview && fs.existsSync(previewPath(env, record.name))) {
     // 그림이 이미 있으면 그림 파일만 지금 판의 그림으로 맞춘다 (색 같은 것이 바뀌었을 때). 레이아웃 파일은 건드리지 않는다
     const want = layoutPreview(placeOf(record));

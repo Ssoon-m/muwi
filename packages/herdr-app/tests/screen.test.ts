@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { layoutPreview } from '../src/preview.ts';
-import { moveOffRight, setupHerdr } from '../src/install.ts';
+import { setupHerdr } from '../src/install.ts';
 import { PLACE_VERSION, ScreenError, applyLayout, ensurePreview, hasMuwi, placeMuwi, readLayoutRecord, removeLayout, screenState, treeHash, type LayoutNode } from '../src/screen.ts';
 
 /** @muwi/herdr-app의 muwi 명령: Herdr 화면을 붙인 muwi */
@@ -74,15 +74,26 @@ test('레이아웃에 muwi 칸 넣기: Agents 칸 위에 작업 목록, 터미�
   assert.equal(hasMuwi(MAIN), false);
 });
 
-test('레이아웃에 muwi 칸 넣기: 그래프를 터미널 영역의 위에 둘 수 있다 (오른쪽은 없다)', () => {
+test('레이아웃에 muwi 칸 넣기: 그래프를 터미널 영역의 위나 오른쪽에 둘 수 있다', () => {
   const top = placeMuwi(MAIN, 'top').tree;
   const upper = find(top, 'muwi-split')!;
   assert.equal(upper.type, 'column');
   assert.equal(upper.resizable, true);
   assert.deepEqual(upper.children!.map(c => c.id), ['muwi-graph', 'work-body']);
   assert.deepEqual(find(top, 'muwi-graph')!.size, { px: 300 });
-  // 어디에 두든 작업 영역의 탭 줄·상태 줄 사이에 들어간다
-  assert.deepEqual(find(top, 'work')!.children!.map(c => c.id), ['tabs', 'muwi-split', 'status']);
+  // 오른쪽은 가로 묶음으로 나눈다. 그래프 칸은 세로로 길어서 너비로 크기를 정한다
+  const right = placeMuwi(MAIN, 'right').tree;
+  const side = find(right, 'muwi-split')!;
+  assert.equal(side.type, 'row');
+  assert.equal(side.resizable, true);
+  assert.deepEqual(side.children!.map(c => c.id), ['work-body', 'muwi-graph']);
+  assert.deepEqual(side.children![0].size, { weight: 1 });
+  assert.equal(side.children![0].min, 320);
+  const graph = find(right, 'muwi-graph')!;
+  assert.deepEqual([graph.size, graph.min, graph.max], [{ px: 480 }, 280, 1400]);
+  assert.deepEqual(graph.content, { mod: 'muwi', props: { variant: 'graph' } });
+  // 어디에 두든 작업 영역의 탭 줄·상태 줄 사이에 들어간다 (오른쪽 패널까지 담은 줄의 오른쪽)
+  for (const tree of [top, right]) assert.deepEqual(find(tree, 'work')!.children!.map(c => c.id), ['tabs', 'muwi-split', 'status']);
 });
 
 test('레이아웃에 muwi 칸 넣기: 이미 작업 목록이 있으면 더 넣지 않고, Agents 칸이 세로 묶음 밖이면 그 칸을 목록으로 바꾼다', () => {
@@ -345,90 +356,59 @@ test('muwi layout --graph: 그래프 자리를 바꾸면 다시 만들고, 고�
   assert.equal(applyLayout(h.records, h.env).graphAt, 'top');
 });
 
-/** 0.10까지 고를 수 있던 오른쪽 자리에 그래프 칸을 둔 muwi 레이아웃 (가로 묶음, 기록에 right) */
-function onRight(h: ReturnType<typeof fakeApp>) {
+test('muwi layout --graph right: 그래프 칸을 오른쪽으로 옮기면 가로 묶음이 되고 너비를 기본값으로, 아래로 돌아오면 높이를 기본값으로 맞춘다', () => {
+  const h = fakeApp();
   applyLayout(h.records, h.env);
-  const file = path.join(h.app, 'layouts', 'muwi.json');
-  const tree = JSON.parse(fs.readFileSync(file, 'utf8')) as LayoutNode;
-  const split = find(tree, 'muwi-split')!;
-  split.type = 'row';
-  find(tree, 'muwi-graph')!.size = { px: 480 };
-  fs.writeFileSync(file, JSON.stringify(tree, null, 2));
-  const record = readLayoutRecord(h.records)!;
-  fs.writeFileSync(path.join(h.records, 'layout.json'), JSON.stringify({ ...record, graphAt: 'right', hash: treeHash(tree), hashKind: 'tree' }));
-}
-
-test('0.10까지의 오른쪽 자리: muwi layout과 muwi setup이 그래프 칸을 터미널 아래로 옮기고 기본 높이로 맞춘다', () => {
-  const h = fakeApp();
-  onRight(h);
-  const moved = applyLayout(h.records, h.env);
-  assert.deepEqual([moved.moved, moved.graphAt], [true, 'bottom']);
+  h.pickTheme('atom-one-dark');
+  const moved = applyLayout(h.records, h.env, { graphAt: 'right' });
+  assert.deepEqual([moved.moved, moved.graphAt], [true, 'right']);
+  // 레이아웃을 바꾸지 않고 파일을 그 자리에서 고친다 (테마와 칸 크기가 남는다)
+  assert.deepEqual([h.state().sets, h.state().switches, h.state().clones], [undefined, undefined, 1]);
+  assert.deepEqual(h.themeOf('muwi'), { light: 'paper', dark: 'atom-one-dark' });
+  const split = find(h.layout('muwi')!, 'muwi-split')!;
+  assert.equal(split.type, 'row');
+  assert.deepEqual(split.children!.map(c => c.id), ['work-body', 'muwi-graph']);
+  // Herdr가 기억하는 칸 크기(전에 쓰던 높이)가 너비로 붙지 않게 오른쪽의 기본 너비로 맞춘다
+  assert.deepEqual(h.state().resized, { id: 'muwi-graph', px: 480 });
+  assert.equal(readLayoutRecord(h.records)!.graphAt, 'right');
+  assert.equal(screenState(h.records, h.env).edited, false);
+  // 자리를 말하지 않으면 그대로 둔다
+  assert.deepEqual([applyLayout(h.records, h.env).already, applyLayout(h.records, h.env).graphAt], [true, 'right']);
+  // 위로 옮기면 세로 묶음으로 돌아가고 높이를 기본값으로 맞춘다
+  const back = applyLayout(h.records, h.env, { graphAt: 'top' });
+  assert.deepEqual([back.moved, back.graphAt], [true, 'top']);
   assert.equal(find(h.layout('muwi')!, 'muwi-split')!.type, 'column');
-  assert.deepEqual(find(h.layout('muwi')!, 'muwi-split')!.children!.map(c => c.id), ['work-body', 'muwi-graph']);
+  assert.deepEqual(find(h.layout('muwi')!, 'muwi-split')!.children!.map(c => c.id), ['muwi-graph', 'work-body']);
   assert.deepEqual(h.state().resized, { id: 'muwi-graph', px: 300 });
-  assert.equal(readLayoutRecord(h.records)!.graphAt, 'bottom');
-  // muwi setup이 부르는 것: 옮겼다고 알린다. 옮길 것이 없으면 아무 말도 하지 않는다
-  const h2 = fakeApp();
-  onRight(h2);
-  assert.match(moveOffRight(h2.records, h2.env)!, /오른쪽 자리는 없어져서 터미널 아래로 옮겼어요/);
-  assert.equal(find(h2.layout('muwi')!, 'muwi-split')!.type, 'column');
-  assert.equal(moveOffRight(h2.records, h2.env), null);
-  // 다른 레이아웃을 보는 중이면 건드리지 않고 다음에 옮긴다고 알린다
-  const h3 = fakeApp();
-  onRight(h3);
-  h3.set({ layout: 'main' });
-  assert.match(moveOffRight(h3.records, h3.env)!, /muwi layout을 실행하면 터미널 아래로 옮겨요/);
-  assert.equal(find(h3.layout('muwi')!, 'muwi-split')!.type, 'row');
-  // 그동안 설정 화면의 그림도 아래 그림으로 바꾸지 않는다 (옮길 때 새로 그린다)
-  assert.equal(ensurePreview(h3.records, h3.env), false);
-  // 손으로 고친 레이아웃이면 그 까닭과 고치는 법을 알린다
-  const h4 = fakeApp();
-  onRight(h4);
-  const file = path.join(h4.app, 'layouts', 'muwi.json');
-  const edited = JSON.parse(fs.readFileSync(file, 'utf8'));
-  edited.note = '손으로 고침';
-  fs.writeFileSync(file, JSON.stringify(edited));
-  assert.match(moveOffRight(h4.records, h4.env)!, /오른쪽 자리는 없어졌어요\. 그래프 자리를 바꾸려고 했지만[\s\S]*손으로 고친 것 같아/);
-  // 앱이 닫혀 있으면 건드리지 않고 다음에 옮긴다고 알린다
-  const h5 = fakeApp();
-  onRight(h5);
-  h5.set({ up: false });
-  assert.match(moveOffRight(h5.records, h5.env)!, /muwi layout을 실행하면 터미널 아래로 옮겨요/);
-  assert.equal(find(h5.layout('muwi')!, 'muwi-split')!.type, 'row');
+  // 위↔아래는 같은 방향이라 크기를 다시 맞추지 않는다
+  const resizes = h.state().resizes.length;
+  applyLayout(h.records, h.env, { graphAt: 'bottom' });
+  assert.equal(h.state().resizes.length, resizes);
 });
 
-test('0.10까지의 오른쪽 자리: Herdr가 업데이트돼 다시 만들 레이아웃이어도 아래로 옮기고 기본 높이로 맞춘다', () => {
+test('오른쪽 자리: Herdr가 업데이트돼 다시 만들어도 오른쪽에 두고, muwi setup은 옮기지 않는다', () => {
   const h = fakeApp();
-  onRight(h);
-  const file = path.join(h.records, 'layout.json');
-  const old = JSON.parse(fs.readFileSync(file, 'utf8'));
-  delete old.shape;
-  fs.writeFileSync(file, JSON.stringify(old));
-  assert.equal(screenState(h.records, h.env).outdated, true);
-  assert.match(moveOffRight(h.records, h.env)!, /터미널 아래로 옮겼어요/);
-  assert.equal(find(h.layout('muwi')!, 'muwi-split')!.type, 'column');
-  // 옛 판이라 사이드바 칸 높이도 같이 맞춘다
-  assert.deepEqual(h.state().resizes.find((r: { id: string }) => r.id === 'muwi-graph'), { id: 'muwi-graph', px: 300 });
-  assert.equal(readLayoutRecord(h.records)!.graphAt, 'bottom');
-});
-
-test('muwi setup: 0.10의 오른쪽 자리는 사람이 setup을 실행할 때 옮긴다 (업데이트 뒤 훅이 다시 맞출 때는 옮기지 않는다)', () => {
-  const h = fakeApp();
-  onRight(h);
-  const quiet: string[] = [];
-  setupHerdr({ dir: h.records, env: h.env, log: l => quiet.push(l) });
+  applyLayout(h.records, h.env, { graphAt: 'right' });
   assert.equal(find(h.layout('muwi')!, 'muwi-split')!.type, 'row');
-  assert.doesNotMatch(quiet.join('\n'), /오른쪽 자리/);
+  // 0.11~0.18의 muwi setup은 오른쪽 자리를 아래로 옮겼다. 이제 그대로 두고 아무 말도 하지 않는다
   const lines: string[] = [];
   setupHerdr({ dir: h.records, env: h.env, log: l => lines.push(l), report: true });
-  assert.match(lines.join('\n'), /오른쪽 자리는 없어져서 터미널 아래로 옮겼어요/);
-  assert.equal(find(h.layout('muwi')!, 'muwi-split')!.type, 'column');
+  assert.doesNotMatch(lines.join('\n'), /오른쪽/);
+  assert.equal(find(h.layout('muwi')!, 'muwi-split')!.type, 'row');
+  assert.equal(readLayoutRecord(h.records)!.graphAt, 'right');
+  // Herdr가 업데이트되면 원래 레이아웃의 새 모양으로 다시 만들어도 고른 자리(오른쪽)를 지킨다
+  h.set({ version: '0.1.17' });
+  assert.equal(screenState(h.records, h.env).outdatedBy, 'herdr');
+  const r = applyLayout(h.records, h.env);
+  assert.deepEqual([r.refreshed, r.graphAt], [true, 'right']);
+  assert.equal(find(h.layout('muwi')!, 'muwi-split')!.type, 'row');
+  assert.equal(readLayoutRecord(h.records)!.graphAt, 'right');
 });
 
 test('레이아웃 그림: 설정 화면에 보일 그림을 그래프 자리마다 다르게 그린다', () => {
-  const pictures = (['bottom', 'top'] as const).map(w => layoutPreview(w));
+  const pictures = (['bottom', 'top', 'right'] as const).map(w => layoutPreview(w));
   for (const svg of pictures) assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 320 200">/);
-  assert.equal(new Set(pictures).size, 2);
+  assert.equal(new Set(pictures).size, 3);
 });
 
 test('muwi layout: Herdr 설정 화면에 보일 그림을 그래프 자리대로 같이 쓰고, 자리를 옮기면 다시 그리고, 되돌리면 지운다', () => {
@@ -445,6 +425,9 @@ test('muwi layout: Herdr 설정 화면에 보일 그림을 그래프 자리대�
   applyLayout(h.records, h.env, { graphAt: 'top' });
   assert.equal(h.layout('muwi')!.preview, 'layouts/muwi.svg');
   assert.equal(picture(), layoutPreview('top'));
+  assert.equal(screenState(h.records, h.env).edited, false);
+  applyLayout(h.records, h.env, { graphAt: 'right' });
+  assert.equal(picture(), layoutPreview('right'));
   assert.equal(screenState(h.records, h.env).edited, false);
   removeLayout(h.records, h.env);
   assert.equal(picture(), null);
@@ -512,12 +495,9 @@ test('muwi layout 명령: 상태 보기, 바꾸기, 되돌리기를 사람이 �
   assert.match(applied.out, /되돌리려면 muwi layout --remove/);
   assert.match(muwi('layout').out, /이미 muwi 칸이 있는 레이아웃이에요: muwi \(그래프: 터미널 아래\)/);
   assert.match(muwi('layout', '--graph', 'top').out, /그래프를 터미널 위에 뒀어요/);
-  assert.match(muwi('layout', '--graph', 'right').err, /오른쪽 자리는 없어졌어요[\s\S]*--graph는 bottom, top 중 하나예요/);
-  assert.match(muwi('layout', '--graph', 'left').err, /--graph는 bottom, top 중 하나예요/);
-  // muwi open --right도 없어졌다고 알린다 (앱에 묻기 전에 멈춘다)
-  const right = muwi('open', '--right');
-  assert.equal(right.code, 1);
-  assert.match(right.err, /오른쪽 자리는 없어졌어요[\s\S]*이 터미널 아래에 열어요/);
+  assert.match(muwi('layout', '--graph', 'right').out, /그래프를 터미널 오른쪽에 뒀어요/);
+  assert.match(muwi('layout').out, /이미 muwi 칸이 있는 레이아웃이에요: muwi \(그래프: 터미널 오른쪽\)/);
+  assert.match(muwi('layout', '--graph', 'left').err, /--graph는 bottom, top, right 중 하나예요/);
   assert.equal(JSON.parse(muwi('layout', '--status', '--json').out).muwi, true);
   const removed = muwi('layout', '--remove');
   assert.match(removed.out, /main 레이아웃으로 되돌렸어요[\s\S]*복제본을 지웠어요/);
@@ -525,4 +505,27 @@ test('muwi layout 명령: 상태 보기, 바꾸기, 되돌리기를 사람이 �
   const closed = muwi('layout');
   assert.equal(closed.code, 1);
   assert.match(closed.err, /Herdr 앱이 열려 있지 않거나/);
+});
+
+test('muwi open --right: 그래프 칸을 이 터미널 오른쪽에 연다 (없으면 아래)', { skip: process.platform === 'win32' && 'herdr-app을 PATH의 sh 스크립트로 흉내 낸다' }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-open-'));
+  const calls = path.join(home, 'calls.log');
+  // 이 터미널(HC_TERMINAL_ID)이 있는 칸을 알려 주고, 칸 나누기를 적는다
+  fs.writeFileSync(path.join(home, 'herdr-app'), `#!/bin/sh
+case "$1" in
+  ls) echo '{"spaces":[{"tabs":[{"terminals":[{"terminal":"t1","pane":"p1"}]}]}]}' ;;
+  status) echo '{"focused_pane":"p1"}' ;;
+  do) printf '%s %s\\n' "$2" "$3" >> "${calls}"; echo '{"pane":"p2"}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  const env = { HOME: home, PATH: `${home}${path.delimiter}${process.env.PATH}`, HC_TERMINAL_ID: 't1', MUWI_HERDR_APP: path.join(home, 'herdr-app'), MUWI_DIR: path.join(home, '.muwi') } as NodeJS.ProcessEnv;
+  const open = (...args: string[]) => spawnSync(process.execPath, [CLI, 'open', ...args], { env, encoding: 'utf8' });
+  const right = open('--right');
+  assert.equal(right.status, 0, right.stderr);
+  assert.match(right.stdout, /그래프 칸을 열었어요 \(p2\)/);
+  const below = open();
+  assert.equal(below.status, 0, below.stderr);
+  const splits = fs.readFileSync(calls, 'utf8').split('\n').filter(l => l.startsWith('pane.split ')).map(l => JSON.parse(l.slice('pane.split '.length)));
+  assert.deepEqual(splits, [{ direction: 'right', mod: 'muwi', pane: 'p1' }, { direction: 'down', mod: 'muwi', pane: 'p1' }]);
 });

@@ -33,7 +33,7 @@ const JUMP = "muwi.jump";
 const PINS = "muwi.pins";
 /** 새 결과를 본 것으로 적기 시작한 칸이 있는 작업들 { 작업: 맡은 때 }. 칸이 여럿이어도(사이드바 목록, 그래프 칸) 한 칸만 적는다 (seen.js의 claimSeen) */
 const SEEN = "muwi.seen";
-const PLACE_NAME = { bottom: "Bottom", top: "Top" };
+const PLACE_NAME = { top: "Top", bottom: "Bottom", right: "Right" };
 /** 큰 그래프 아래 타임라인 머리줄의 높이. 배치에 넘기는 크기를 잴 때 뺀다 */
 const TIMELINE_HEAD = 24;
 /** 펼친 타임라인의 가장 큰 높이: 큰 그래프 자리의 이 비율, 그리고 이 픽셀. 넘치는 줄은 안에서 세로로 넘긴다 (시간 축과 계획 바뀜 줄은 그대로) */
@@ -1533,17 +1533,21 @@ export default class Muwi extends View {
       .when(Boolean(place), (el) => el.child(place));
   }
 
-  /** 지금 그래프 칸의 자리. muwi layout이 만든 화면의 그래프 칸이 아니면 null (옮길 수 없다) */
+  /**
+   * 지금 그래프 칸의 자리. muwi layout이 만든 화면의 그래프 칸이 아니면 null (옮길 수 없다).
+   * muwi layout은 그래프 칸에 모양(variant)을 늘 적는다: 사이드바 목록이 있으면 graph, 없으면 full.
+   * muwi open으로 터미널 옆에 연 칸은 모양을 적지 않으므로 여기서 걸러진다
+   */
   graphAtNow() {
-    if (checking() || this.variant() !== "graph") return null;
+    const v = (blockProps() ?? {}).variant;
+    if (checking() || (v !== "graph" && v !== "full")) return null;
     const split = findNode(shownLayout(), "muwi-split");
     if (!split) return null;
-    // 0.10까지 고를 수 있던 오른쪽(가로 묶음)이면 어느 쪽도 고르지 않은 것으로 보인다. 누르면 그 자리로 옮긴다
     return split.type === "row" ? "right" : split.children?.[0]?.id === "muwi-graph" ? "top" : "bottom";
   }
 
   /**
-   * 그래프 칸의 자리 고르기: 위 · 아래. muwi layout이 만든 화면의 그래프 칸에만 둔다.
+   * 그래프 칸의 자리 고르기: 위 · 아래 · 오른쪽. muwi layout이 만든 화면의 그래프 칸에만 둔다.
    * 누르면 지금 레이아웃에서 그래프 칸만 그 자리로 옮긴다 (muwi layout --graph, 레이아웃은 그대로라 번쩍이지 않는다)
    */
   placeControl(t) {
@@ -1559,7 +1563,7 @@ export default class Muwi extends View {
     };
     return h_flex().id("place").flex_none().gap(2).p(2).items_center().rounded(7).border_1().border_color(t.border).bg(t.chrome)
       .when(this.moving, (el) => el.child(div().px(5).text_size(10.5).text_color(t.dim).child("Moving…")))
-      .child(opt("top")).child(opt("bottom"));
+      .child(opt("top")).child(opt("bottom")).child(opt("right"));
   }
 
   /** 경계 끌기를 끝내고 너비를 기억한다 */
