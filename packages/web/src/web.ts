@@ -43,9 +43,13 @@ function forget(dir: string) {
   return true;
 }
 
-/** 적어 둔 pid를 지운다. 서버는 그것을 보고 1분 안에 스스로 끝난다 (기다리지 않고 끝내야 할 때: setup --remove). 지웠으면 true */
+/**
+ * 적어 둔 pid를 지운다. 서버는 그것을 보고 1분 안에 스스로 끝난다 (기다리지 않고 끝내야 할 때: setup --remove).
+ * 그 pid가 살아 있었으면 true (재부팅 뒤처럼 서버 없이 pid만 남아 있었으면 false)
+ */
 export function releaseServer(dir: string): boolean {
-  return forget(dir);
+  const pid = readState(dir)?.pid;
+  return forget(dir) && pid !== undefined && alive(pid);
 }
 
 /** 서버(토큰으로 내 것인지 확인한 pid)를 끄고, 포트를 놓을 때까지 기다린다 */
@@ -91,7 +95,7 @@ function lastLog(dir: string): string {
 
 /**
  * 서버가 떠 있으면 그대로, 없으면 뒤에서 띄운다. 떠 있는 서버가 더 낮은 판이거나(업데이트한 뒤) 그 서버의 파일이 없어졌으면(그 패키지를 지웠다) 끄고 새로 띄운다.
- * 포트와 토큰은 전에 쓰던 것을 그대로 쓴다 (열어 둔 페이지와 북마크가 그대로 이어진다). 끝나는 중인 이 폴더의 서버가 그 포트를 잡고 있으면 끄고 띄운다.
+ * 토큰은 전에 쓰던 것을 그대로 쓴다. 떠 있던 서버를 바꿔 띄우면 그 포트를, 새로 띄우면 원하던 포트를 먼저 쓴다 (열어 둔 페이지와 북마크가 그대로 이어진다). 끝나는 중인 이 폴더의 서버가 그 포트를 잡고 있으면 끄고 띄운다.
  * MUWI_WEB_PORT를 주면 그 포트로 띄운다 (다른 프로그램이 쓰고 있으면 떠 있는 서버를 그대로 두고 실패. 0은 비어 있는 아무 포트)
  */
 export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<WebState & { started: boolean }> {
@@ -110,7 +114,8 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const saved = readState(dir);
     if (!saved) writeState(dir, { port: DEFAULT_PORT, token: newToken() });
     else forget(dir);
-    const child = spawnServer(dir, env, chosen);
+    // 떠 있던 서버를 바꿔 띄우면 그 포트를 먼저 쓴다 (열어 둔 페이지가 같은 주소로 이어진다)
+    const child = spawnServer(dir, env, chosen, chosen === undefined && now ? now.port : undefined);
     const up = await waitUp(dir, child);
     if (up) return { ...up, started: true };
     const why = lastLog(dir);

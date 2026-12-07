@@ -66,6 +66,9 @@ test('페이지 실행: 그래프 칸이 부르는 muwi 명령만 받는다 (Win
   assert.equal(muwiArgs('cmd.exe', ['/d', '/c', cmd, 'title', 'w', '--', 'x&calc'], win), null);
   assert.equal(muwiArgs('cmd.exe', ['/d', '/c', cmd, 'title', 'w', '--', 'say "hi"'], win), null);
   assert.equal(muwiArgs('cmd.exe', ['/d', '/c', cmd, 'setup'], win), null);
+  // 그 글자 때문에만 받지 않은 것인지 따로 볼 수 있다 (페이지에 까닭을 알린다)
+  assert.deepEqual(muwiArgs('cmd.exe', ['/d', '/c', cmd, 'title', 'w', '--', 'x&calc'], { ...win, anyChars: true }), ['title', 'w', '--', 'x&calc']);
+  assert.equal(muwiArgs('cmd.exe', ['/d', '/c', cmd, 'setup', 'x&y'], { ...win, anyChars: true }), null);
   assert.equal(muwiArgs('cmd.exe', ['/c', 'calc'], win), null);
   // 같은 파일이면 경로 모양이 달라도 받는다 (HOME이 /로 끝난다, Windows의 대소문자)
   assert.deepEqual(muwiArgs('/Users/x//.local/bin/muwi', ['board'], { home: '/Users/x/', win: false }), ['board']);
@@ -217,6 +220,12 @@ test('그래프가 읽는 기록만 깨운다 (작업 폴더에 둔 파일, 잠�
   for (const p of ['.web.json', '.web.log', '.web.lock', 'w1/notes.md', 'w1/repo/a.ts', 'w1/plan.json.123.tmp', '.sessions/.s1.lock', '.sessions/s1.json.9.tmp', '.trash/2026-w1/plan.json', '.spawns/t.json', '.orca-plugin/x']) {
     assert.equal(graphReads(p), false, p);
   }
+  // 폴더 자체가 바뀌었다는 알림(Windows는 안에 파일을 만들거나 지우면 보낸다)으로는 깨우지 않는다. 생기거나 없어진 것은 깨운다
+  for (const p of ['w1', '.sessions', '.trash', '.subagents', '.subagents/s1']) {
+    assert.equal(graphReads(p, 'change'), false, p);
+    assert.equal(graphReads(p, 'rename'), true, p);
+  }
+  for (const p of ['config.json', 'w1/plan.json', 'w1/events.jsonl', '.sessions/s1.json', '.subagents/s1/a1']) assert.equal(graphReads(p, 'change'), true, p);
 });
 
 for (const mode of ['recursive', 'targeted'] as const) {
@@ -328,6 +337,44 @@ test('muwi web 둘을 동시에 쳐도 서버는 하나, 주소는 그대로다'
   } finally {
     await stopServer(dir);
   }
+});
+
+test('낮은 판의 서버를 바꿔 띄우면 원하던 포트가 그사이 비었어도 그 서버의 포트로 뜬다 (열어 둔 페이지가 이어진다)', async () => {
+  const dir = tmp('keep');
+  const wanted = await freePort();
+  // 원하던 포트를 다른 프로그램이 쓰던 때 비켜 간 포트에서 도는 낮은 판의 서버를 흉내 낸다
+  const fake = spawn(process.execPath, ['-e', `
+    const http = require('node:http');
+    const s = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ version: '0.0.1', pid: process.pid, ok: true })); });
+    s.listen(0, '127.0.0.1', () => console.log(s.address().port));
+    process.on('SIGTERM', () => process.exit(0));
+  `], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const port = await new Promise<number>(resolve => fake.stdout!.once('data', d => resolve(Number(String(d).trim()))));
+  writeState(dir, { port, token: TOKEN, preferredPort: wanted, pid: fake.pid, version: '0.0.1' });
+  try {
+    const s = await ensureServer(dir);
+    assert.equal(s.started, true);
+    assert.equal(s.port, port);
+    assert.equal(readState(dir)?.preferredPort, wanted);
+  } finally {
+    fake.kill();
+    await stopServer(dir);
+  }
+  // 사람이 끄고 다시 띄우면 원하던 포트로 돌아간다
+  const back = await ensureServer(dir);
+  try {
+    assert.equal(back.port, wanted);
+  } finally {
+    await stopServer(dir);
+  }
+});
+
+test('setup --remove는 서버가 살아 있을 때만 꺼진다고 알린다 (재부팅 뒤에 남은 pid)', () => {
+  const dir = tmp('stale');
+  writeState(dir, { port: 1, token: TOKEN, pid: 2 ** 22 + 12345, version: VERSION });
+  assert.equal(releaseServer(dir), false);
+  assert.equal(readState(dir)?.pid, undefined);
+  assert.equal(readState(dir)?.token, TOKEN);
 });
 
 test('끝나는 중인 서버(setup --remove 뒤)가 포트를 잡고 있으면 끄고 같은 주소로 띄운다', async () => {
