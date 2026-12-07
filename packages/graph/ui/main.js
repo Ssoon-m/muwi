@@ -1592,9 +1592,10 @@ export default class Muwi extends View {
   graphAtNow() {
     const v = (blockProps() ?? {}).variant;
     if (checking() || (v !== "graph" && v !== "full")) return null;
+    // 이 칸이 muwi layout이 만든 묶음 안에 있어야 한다 (묶음 밖에 따로 둔 그래프 칸은 옮길 수 없다)
     const split = findNode(shownLayout(), "muwi-split");
-    if (!split) return null;
-    return split.type === "row" ? "right" : split.children?.[0]?.id === "muwi-graph" ? "top" : "bottom";
+    if (!split?.children?.some((c) => c?.id === "muwi-graph")) return null;
+    return split.type === "row" ? "right" : split.children[0]?.id === "muwi-graph" ? "top" : "bottom";
   }
 
   /**
@@ -2176,7 +2177,8 @@ export default class Muwi extends View {
     if (checking() || this.bannerClosed) {
       // 견본과 닫은 뒤에는 화면 안내를 보지 않는다
     } else if (!has && variant === "full" && this.data.suggest) {
-      text = "You can put the task list above the Agents panel in the sidebar and keep the graph below the terminal. Your current layout is kept.";
+      const at = { top: "above the terminal", right: "to the right of the terminal" }[this.data.graphAt] ?? "below the terminal";
+      text = `You can put the task list above the Agents panel in the sidebar and keep the graph ${at}. Your current layout is kept.`;
       act = { label: "Switch layout", run: (cx) => this.applyLayout(cx, true) };
       later = { label: "Don't ask again", run: (cx) => this.stopAsking(cx) };
     } else if (has && /^muwi(-\d+)?$/.test(String(shared("layout") ?? ""))) {

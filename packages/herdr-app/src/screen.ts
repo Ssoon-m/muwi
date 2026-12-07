@@ -32,8 +32,9 @@ const TERMINAL_MIN_W = 320;
 
 /**
  * 터미널 영역을 담은 칸(target)에서 터미널 칸까지 가는 길에 있는 가로 묶음의, 길 밖 칸들이 차지하는 너비.
- * 여백(px)과 오른쪽 패널(최소 너비)을 더한다. 숨긴 패널도 사람이 열 수 있으므로 더한다.
- * 그래프를 오른쪽에 둘 때 이만큼을 터미널 최소 너비에 더해야 그래프를 넓혀도 터미널이 남는다
+ * 여백과 오른쪽 패널을 레이아웃에 적힌 너비(최소 너비보다 작으면 최소 너비)로 더한다. 숨긴 패널도 사람이 열 수 있으므로 더한다.
+ * 그래프를 오른쪽에 둘 때 이만큼을 터미널 최소 너비에 더해야 그래프를 넓혀도 터미널이 남는다.
+ * 사람이 패널을 끌어 넓힌 너비는 Herdr만 안다 (layouts/.state). 그만큼 넓힌 채로 그래프도 넓히면 터미널이 좁아질 수 있다
  */
 function besideTerminal(path: LayoutNode[]): number {
   let sum = 0;
@@ -41,8 +42,8 @@ function besideTerminal(path: LayoutNode[]): number {
     if (path[i].type !== 'row') continue;
     for (const c of path[i].children ?? []) {
       if (c === path[i + 1]) continue;
-      const size = c.size as { px?: number } | undefined;
-      sum += typeof c.min === 'number' ? c.min : typeof size?.px === 'number' ? size.px : 0;
+      const px = (c.size as { px?: number } | undefined)?.px;
+      sum += Math.max(typeof c.min === 'number' ? c.min : 0, typeof px === 'number' ? px : 0);
     }
   }
   return sum;

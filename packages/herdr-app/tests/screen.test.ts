@@ -92,7 +92,7 @@ test('레이아웃에 muwi 칸 넣기: 그래프를 터미널 영역의 위나 �
   assert.equal(side.children![0].min, 320 + 368);
   const graph = find(right, 'muwi-graph')!;
   assert.deepEqual([graph.size, graph.min, graph.max], [{ px: 480 }, 280, 900]);
-  // 실제 Herdr의 모양: 여백(px)과 최소 너비가 있는 패널은 최소 너비로 센다
+  // 실제 Herdr의 모양: 여백과 패널은 레이아웃에 적힌 너비로 센다 (처음 열면 그 너비라서). 적힌 너비가 최소 너비보다 작으면 최소 너비
   const framed = structuredClone(MAIN);
   const body = find(framed, 'work-body')!;
   body.children = [
@@ -100,6 +100,8 @@ test('레이아웃에 muwi 칸 넣기: 그래프를 터미널 영역의 위나 �
     { id: 'sheet', type: 'row', children: [{ id: 'main', type: 'block', content: { tab: 'active' } }, { id: 'panel', type: 'column', size: { px: 368 }, min: 280, hidden: true, children: [] }] },
     { id: 'right-margin', type: 'row', size: { px: 8 } },
   ];
+  assert.equal(find(placeMuwi(framed, 'right').tree, 'muwi-split')!.children![0].min, 320 + 8 + 368 + 8);
+  (find(framed, 'panel')!.size as { px: number }).px = 200;
   assert.equal(find(placeMuwi(framed, 'right').tree, 'muwi-split')!.children![0].min, 320 + 8 + 280 + 8);
   assert.deepEqual(graph.content, { mod: 'muwi', props: { variant: 'graph' } });
   // 어디에 두든 작업 영역의 탭 줄·상태 줄 사이에 들어간다 (오른쪽 패널까지 담은 줄의 오른쪽)
