@@ -1,7 +1,7 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { ANY_WORK, STARTING_MS, markAgent, readSession, startingKey, touchSession, type Session } from './session.ts';
+import { ANY_WORK, markAgent, readSession, startingFresh, startingKey, touchSession, type Session } from './session.ts';
 import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
@@ -12,7 +12,7 @@ import type { NodeStatus, Plan, PlanNode } from './store.ts';
  */
 function startingFor(session: Session | null | undefined, work: string, id: string): { name: string; agent?: string; keep?: true } | undefined {
   const all = session?.starting ?? {};
-  const fresh = (name: string) => clock.now().getTime() - Date.parse(all[name].at) < STARTING_MS;
+  const fresh = (name: string) => startingFresh(name, all[name].at, clock.now().getTime());
   const exact = startingKey(work, id);
   if (all[exact]) return { name: exact, ...(fresh(exact) ? { agent: all[exact].agent } : {}) };
   const any = startingKey(ANY_WORK, id);

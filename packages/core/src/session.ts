@@ -4,6 +4,7 @@
 import { detectTool, sessionFromEnv, toolById } from './connectors/tools.ts';
 import { agentProcess, procGone, sameProc, type Proc } from './proc.ts';
 import { terminals } from './plugins.ts';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan, withLock, writeJson } from './store.ts';
@@ -45,7 +46,7 @@ export type Session = {
   /**
    * 서브에이전트가 곧 시작할 노드. 명령만 봐서는 누가 실행하는지 알 수 없어서(세션 id가 같다)
    * 훅이 명령을 보고 적어 두고, muwi node … start가 읽어서 그 서브에이전트가 시작한 것으로 적는다. 이름은 <작업>/<노드> (startingKey).
-   * 작업을 변수로 줘서(반복문) 명령으로 알 수 없으면 `*` 작업의 <노드> (ANY_WORK, 키는 별표·빗금·노드): 어느 작업의 그 노드든 그 서브에이전트의 것이고, 여러 번 쓴다
+   * 작업을 변수로 줘서 명령으로 알 수 없으면 `*` 작업의 <노드> (ANY_WORK, 키는 별표·빗금·노드): 30초 동안 어느 작업의 그 노드든 그 서브에이전트의 것이고, 여러 번 쓴다
    */
   starting?: Record<string, { agent: string; at: string }>;
   /** 이 세션의 서브에이전트가 하는 노드(own) 또는 뜰 때 세션이 하고 있던 노드(도운 노드) */
@@ -60,6 +61,13 @@ export const startingKey = (work: string, node: string) => `${work}/${node}`;
 export const ANY_WORK = '*';
 /** 훅이 적어 둔 "곧 시작한다"를 얼마 동안 믿을지 (명령이 실행되지 않았으면 남는다) */
 export const STARTING_MS = 120_000;
+/**
+ * 작업을 모르는 "곧 시작한다"(*)는 더 짧게 믿는다: 그동안 세션이 다른 작업에서 같은 id의 노드를 직접 시작하면 서브에이전트의 것으로 적히기 때문이다.
+ * 반복문은 보통 곧바로 노드들을 시작한다 (목록을 글자로 적은 반복문은 훅이 작업마다 펼쳐 적는다)
+ */
+export const ANY_MS = 30_000;
+/** 적어 둔 "곧 시작한다"가 아직 믿을 만한가 */
+export const startingFresh = (name: string, at: string, now: number) => now - Date.parse(at) < (name.startsWith(`${ANY_WORK}/`) ? ANY_MS : STARTING_MS);
 
 /** muwi 명령을 실행한 세션. 알 수 없으면 null (세션 없이도 기록은 된다) */
 export function sessionKey(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -79,7 +87,11 @@ export function terminalKey(env: NodeJS.ProcessEnv = process.env): string | null
 
 export const toolOf = (env: NodeJS.ProcessEnv = process.env): Session['tool'] => detectTool(env);
 
-const safe = (key: string) => key.replace(/[^A-Za-z0-9_.-]/g, '_');
+/** 세션 파일의 이름. 너무 긴 세션 id는 잘라 쓰고 해시를 붙인다 (파일 시스템은 255바이트까지 받는다) */
+const safe = (key: string) => {
+  const n = key.replace(/[^A-Za-z0-9_.-]/g, '_');
+  return n.length <= NAME_MAX ? n : `${n.slice(0, NAME_MAX - 17)}-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
+};
 /** 파일 이름의 길이 (파일 시스템은 255바이트까지 받는다. 잠금 이름은 앞뒤에 글자를 더 붙인다) */
 const NAME_MAX = 200;
 /**
@@ -121,10 +133,14 @@ export function markAgent(dir: string, key: string, agent: string, up: boolean):
   const file = path.join(agentsDir(dir, key), fileName(agent));
   try {
     if (!up) {
-      const had = fs.existsSync(file);
-      fs.rmSync(file, { force: true });
+      // 지운 쪽만 true다 (끝을 알리는 훅 둘이 동시에 와도 끝은 한 번만 적힌다).
       // 빈 세션 폴더는 여기서 지우지 않는다: 다른 서브에이전트가 막 폴더를 만들고 파일을 쓰려는 참일 수 있다. 세션이 끝날 때와 board가 치운다
-      return had;
+      try {
+        fs.unlinkSync(file);
+        return true;
+      } catch {
+        return false;
+      }
     }
     // 폴더를 만든 순간 board가 오래된 빈 폴더로 보고 지웠을 수 있다: 한 번 더 만든다
     for (let tries = 0; ; tries++) {
@@ -233,10 +249,10 @@ export function whereNow(plan: Plan, session: Pick<Session, 'key' | 'agents'>, a
  * 지금 값에 더해 고칠 것(starting, agents)은 patch를 함수로 준다: 잠근 뒤 읽은 값을 받는다
  */
 export function touchSession(dir: string, key: string, patch: Partial<Session> | ((old: Session | null) => Partial<Session>) = {}, env: NodeJS.ProcessEnv = process.env): Session {
-  // 세션마다 따로 잠근다 (.sessions/.<세션>.lock). 쓰는 데 몇 ms면 되므로 오래 기다리지 않는다: 1초 안에 잡지 못하면 잠그지 않고 쓴다
-  // (훅이 늦거나 실패하는 것보다 낫다. 훅에 10초 제한을 거는 도구가 있다). 5초 넘은 잠금은 죽은 프로세스의 것으로 보고 넘겨받는다
-  // (쥔 쪽이 느릴 때(ps가 늦다) 넘겨받지 않게 넉넉히 둔다. 넘겨받히더라도 쥔 쪽은 풀 때 자기 잠금만 지운다)
-  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env), { name: `.${fileName(key)}.lock`, orRun: true, wait: 1000, stale: 5000 });
+  // 세션마다 따로 잠근다 (.sessions/.<세션>.lock). 쥔 프로세스가 죽었으면 바로 넘겨받는다 (withLock). 쓰는 데 몇 ms면 되므로 오래 기다리지 않는다:
+  // 3초 안에 잡지 못하면 잠그지 않고 쓴다 (훅이 늦거나 실패하는 것보다 낫다. 훅에 10초 제한을 거는 도구가 있다).
+  // 5초 넘은 잠금은 넘겨받는다 (쥔 쪽이 느릴 때(ps가 늦다) 넘겨받지 않게 넉넉히 둔다)
+  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env), { name: `.${fileName(key)}.lock`, orRun: true, wait: 3000, stale: 5000 });
 }
 
 function writeSession(dir: string, key: string, given: Partial<Session> | ((old: Session | null) => Partial<Session>), env: NodeJS.ProcessEnv): Session {

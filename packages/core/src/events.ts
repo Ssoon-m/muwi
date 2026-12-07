@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
-import { ANY_WORK, STARTING_MS, agentName, attach, clearAgents, markAgent, readSession, recordSkill, runningAgents, startingKey, touchSession, whereNow, type Session } from './session.ts';
+import { ANY_WORK, agentName, attach, clearAgents, markAgent, readSession, recordSkill, runningAgents, startingFresh, startingKey, touchSession, whereNow, type Session } from './session.ts';
 import { VALUED } from './kit.ts';
 import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
@@ -120,12 +120,41 @@ function simpleCommands(command: string): string[][] {
     if (words.length) out.push(words);
     words = [];
   };
+  /** 이 줄이 끝나면 건너뛸 heredoc 본문 (끝 낱말, 앞의 탭을 무시하나) */
+  const docs: { end: string; tabs: boolean }[] = [];
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
     if (quote) {
       if (c === quote) quote = null;
       else if (c === '\\' && quote === '"' && i + 1 < command.length) word += command[++i];
       else word += c;
+    } else if (c === '#' && !has) {
+      // 주석: 줄 끝까지 버린다
+      while (i + 1 < command.length && command[i + 1] !== '\n') i++;
+    } else if (c === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
+      // heredoc (<<END, <<-'END'): 끝 낱말을 읽어 두고, 이 줄이 끝나면 본문을 건너뛴다 (본문은 명령이 아니다)
+      end();
+      i += 2;
+      const tabs = command[i] === '-';
+      if (tabs) i++;
+      while (command[i] === ' ' || command[i] === '\t') i++;
+      let name = '';
+      for (; i < command.length && !/[\s;|&<>()]/.test(command[i]); i++) if (!`'"\\`.includes(command[i])) name += command[i];
+      i--;
+      if (name) docs.push({ end: name, tabs });
+    } else if (c === '<' || c === '>') {
+      // 돌려 보내기(>log, <in)는 낱말을 끊는다
+      end();
+    } else if (c === '\n' && docs.length) {
+      cut();
+      for (const doc of docs.splice(0)) {
+        for (;;) {
+          const next = command.indexOf('\n', i + 1);
+          const line = command.slice(i + 1, next < 0 ? command.length : next);
+          i = next < 0 ? command.length : next;
+          if ((doc.tabs ? line.replace(/^\t+/, '') : line) === doc.end || next < 0) break;
+        }
+      }
     } else if (c === '"' || c === "'") {
       quote = c;
       has = true;
@@ -164,7 +193,20 @@ export function nodeStartsIn(command: unknown): { node: string; work?: string; a
   if (typeof command !== 'string') return [];
   const found: { node: string; work?: string; anyWork?: true }[] = [];
   let exported: string | undefined;
+  /** 목록을 글자로 적은 반복문의 변수 (for w in a b). 목록을 알 수 없으면 null */
+  const loops = new Map<string, string[] | null>();
+  /** 값을 명령에서 알 수 있으면 그 값들 (반복문 변수면 목록), 알 수 없으면 null */
+  const values = (v: string): string[] | null => {
+    const ref = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(v);
+    if (ref && loops.get(ref[1])) return loops.get(ref[1])!;
+    return unknown(v) ? null : [v];
+  };
   for (const words of simpleCommands(command)) {
+    if (words[0] === 'for' && words[2] === 'in' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[1] ?? '')) {
+      const list = words.slice(3);
+      loops.set(words[1], list.length && list.every(w => !unknown(w) && !/[*?[]/.test(w)) ? list : null);
+      continue;
+    }
     if (words[0] === 'export') {
       for (const w of words.slice(1)) if (w.startsWith('MUWI_WORK=')) exported = w.slice('MUWI_WORK='.length);
       continue;
@@ -188,10 +230,15 @@ export function nodeStartsIn(command: unknown): { node: string; work?: string; a
       if (key === 'work' && value !== undefined) flag = value;
     }
     const node = pos[0] === 'node' && pos[2] === 'start' ? pos[1] : pos[0] === 'start' ? pos[1] : undefined;
-    if (!node || unknown(node)) continue;
+    const nodes = node ? values(node) : null;
+    if (!nodes) continue;
     const prefix = words.slice(0, at).filter(w => w.startsWith('MUWI_WORK=')).at(-1)?.slice('MUWI_WORK='.length);
     const work = flag ?? prefix ?? exported;
-    found.push(work === undefined ? { node } : unknown(work) ? { node, anyWork: true } : { node, work });
+    const works = work === undefined ? [undefined] : values(work);
+    for (const n of nodes) {
+      if (!works) found.push({ node: n, anyWork: true });
+      else for (const w of works) found.push(w === undefined ? { node: n } : { node: n, work: w });
+    }
   }
   return found;
 }
@@ -329,9 +376,10 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
       const at = nowIso();
       touchSession(dir, key, old => {
         const now = Date.parse(at);
-        const starting = Object.fromEntries(Object.entries(old?.starting ?? {}).filter(([, v]) => now - Date.parse(v.at) < STARTING_MS));
+        const starting = Object.fromEntries(Object.entries(old?.starting ?? {}).filter(([name, v]) => startingFresh(name, v.at, now)));
         for (const s of started) {
-          const work = s.anyWork ? ANY_WORK : (s.work ?? old?.work);
+          // muwi 명령처럼 고른다: --work, 명령 앞의 MUWI_WORK, 도구가 넘긴 환경의 MUWI_WORK, 세션이 붙은 작업
+          const work = s.anyWork ? ANY_WORK : (s.work ?? (env.MUWI_WORK || undefined) ?? old?.work);
           if (work) starting[startingKey(work, s.node)] = { agent, at };
         }
         return { starting, hooked: at };
@@ -417,8 +465,10 @@ function agentEnded(dir: string, key: string, agent: string, kind: string | unde
   // 끝난 서브에이전트가 "곧 시작한다"고 남긴 것(실행되지 않은 muwi node … start)은 버린다.
   // 남겨 두면 부모가 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다
   const session = touchSession(dir, key, old => (old?.starting ? { ...patch, starting: Object.fromEntries(Object.entries(old.starting).filter(([, v]) => v.agent !== agent)) } : patch), env);
-  const plan = session.work ? readPlan(dir, session.work) : null;
-  if (had && session.work && plan) appendEvent(dir, session.work, { type: 'agent', agent, what: 'stop', ...(kind ? { kind } : {}) }, key);
+  // 끝은 그 서브에이전트가 노드에 붙었던 작업에 적는다 (그사이 세션이 다른 작업으로 옮겼어도). 모르면 세션이 붙은 작업
+  const work = (session.agents?.[agent]?.work && readPlan(dir, session.agents[agent].work) ? session.agents[agent].work : undefined) ?? session.work;
+  const plan = work ? readPlan(dir, work) : null;
+  if (had && work && plan) appendEvent(dir, work, { type: 'agent', agent, what: 'stop', ...(kind ? { kind } : {}) }, key);
 }
 
 /**
