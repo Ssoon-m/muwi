@@ -577,8 +577,12 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     return {};
   }
   if (h.kind === 'interrupted') {
-    // 세션의 차례가 끊겼다 (차례 끝의 훅이 오지 않는다): 세션 자신이 남긴 것 중 뒤로 간 명령의 것이 아닌 것을 버린다
-    if (key && !agent) dropStarting(dir, key, { self: true });
+    // 세션의 차례가 끊겼다 (차례 끝의 훅이 오지 않는다): 세션 자신이 남긴 것 중 뒤로 간 명령의 것이 아닌 것을 버리고,
+    // 차례를 마친 것으로 적는다 (다음 말을 기다린다. 터미널이 없는 세션은 이것으로만 안다)
+    if (key && !agent) {
+      dropStarting(dir, key, { self: true });
+      touchSession(dir, key, { tool: h.tool, turn: 'done', hooked: nowIso() }, env);
+    }
     return {};
   }
 

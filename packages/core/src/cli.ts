@@ -172,7 +172,7 @@ type Paused = { id: string; by: string[] };
  * make는 잠금을 잡은 뒤에 지금 계획을 받아 새 계획을 만든다 (그 사이에 다른 세션이 바꾼 것을 덮어쓰지 않게).
  * whole: 계획을 통째로 다시 낸 것. 이미 시작했거나 끝난 노드가 빠져 있으면 받지 않는다
  */
-function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInput, a: Args, whole = false): { plan: Plan; created: boolean; changed: boolean; paused: Paused[]; keptTitle?: boolean } {
+function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInput, a: Args, whole = false, sub = false): { plan: Plan; created: boolean; changed: boolean; paused: Paused[]; keptTitle?: boolean } {
   const key = sessionKey();
   const by = a.flags.human || str(a, 'by') === 'human' ? 'human' : 'ai';
   const why = str(a, 'why')?.trim() || undefined;
@@ -197,7 +197,7 @@ function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInp
         nodes: carryStatus([], input.nodes),
       };
       writePlan(dir, plan);
-      appendEvent(dir, work, { type: 'plan', by, ...(why ? { why } : {}), first: true, added: plan.nodes.map(n => n.id), removed: [], changed: [], shapes: input.nodes.map(shape) }, key, at);
+      appendEvent(dir, work, { type: 'plan', by, ...(why ? { why } : {}), ...(sub ? { sub: true as const } : {}), first: true, added: plan.nodes.map(n => n.id), removed: [], changed: [], shapes: input.nodes.map(shape) }, key, at);
       return { plan, created: true, changed: true, paused: [] };
     }
     const diff = diffPlan(old.nodes, input.nodes);
@@ -233,7 +233,7 @@ function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInp
     writePlan(dir, plan);
     if (!isEmptyDiff(diff)) {
       appendEvent(dir, work, {
-        type: 'plan', by, ...(why ? { why } : {}), ...diff,
+        type: 'plan', by, ...(why ? { why } : {}), ...(sub ? { sub: true as const } : {}), ...diff,
         // 생긴 노드의 모양과 바뀐 노드의 전과 뒤. 무엇이 어떻게 바뀌었는지 기록만으로 알 수 있게
         ...(diff.added.length ? { shapes: input.nodes.filter(n => diff.added.includes(n.id)).map(shape) } : {}),
         ...(diff.changed.length ? { edits: editsOf(old.nodes, input.nodes, diff.changed) } : {}),
@@ -320,10 +320,12 @@ function cmdPlan(a: Args, dir: string) {
       );
     }
   }
-  const saved = savePlan(dir, work, () => input, a, true);
+  // 서브에이전트가 적는 계획은 맡긴 세션을 그 작업에 붙이지 않는다 (세션이 하던 노드가 다른 작업으로 간 것으로 보이지 않게).
+  // 계획 기록에도 적는다: 그 작업을 맡은 세션이 다른 작업으로 간 것으로 보지 않게 (서브에이전트가 적은 계획은 세션이 직접 한 일이 아니다)
+  const sub = planFromSubagent(dir, work, sessionKey(), Boolean(a.flags.sub));
+  const saved = savePlan(dir, work, () => input, a, true, sub);
   const { created, changed, paused, keptTitle } = saved;
-  // 서브에이전트가 적는 계획은 맡긴 세션을 그 작업에 붙이지 않는다 (세션이 하던 노드가 다른 작업으로 간 것으로 보이지 않게)
-  if (!planFromSubagent(dir, work, sessionKey(), Boolean(a.flags.sub))) join(dir, work);
+  if (!sub) join(dir, work);
   pausePlanned(dir, work, paused, a.flags.json ? () => {} : out);
   const plan = paused.length ? (readPlan(dir, work) ?? saved.plan) : saved.plan;
   if (a.flags.json) return out(JSON.stringify({ work, created, changed, nodes: plan.nodes, ...(paused.length ? { paused } : {}) }, null, 2));
@@ -331,7 +333,9 @@ function cmdPlan(a: Args, dir: string) {
   if (!changed) return out(`바뀐 것이 없어요: ${work}${kept}`);
   out(`${created ? '계획을 적었어요' : '계획을 바꿨어요'}: ${work} (노드 ${plan.nodes.length}개)${kept}`);
   printPlan(plan);
-  if (created) out('노드를 시작할 때 muwi node <id> start, 끝낼 때 muwi node <id> done "<결과 한 줄>"');
+  // 서브에이전트는 세션이 붙지 않았으므로 이 작업에 적는 명령마다 --work를 붙인다 (muwi는 시작이 아닌 명령을 누가 실행했는지 모른다: 붙이지 않으면 맡긴 세션의 작업에 적힌다)
+  if (created) out(sub ? `노드를 시작할 때 muwi node <id> start --work ${work}, 끝낼 때 muwi node <id> done "<결과 한 줄>" --work ${work}` : '노드를 시작할 때 muwi node <id> start, 끝낼 때 muwi node <id> done "<결과 한 줄>"');
+  if (sub) out(`서브에이전트가 적은 계획이라 맡긴 세션을 ${work}에 붙이지 않았어요. 이 작업에 적는 명령에는 늘 --work ${work}를 붙여요 (붙이지 않으면 맡긴 세션의 작업에 적혀요).`);
   if (created) warnUnhooked(dir);
 }
 

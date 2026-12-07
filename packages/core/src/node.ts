@@ -1,7 +1,7 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { ANY_WORK, PLAN_NODE, pendingStarts, readSession, takeStarting, touchSession, type PendingStart } from './session.ts';
+import { ANY_WORK, PLAN_NODE, pendingStarts, readSession, runningAgents, takeStarting, touchSession, type PendingStart } from './session.ts';
 import { appendEvent, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
@@ -49,12 +49,15 @@ export function planFromSubagent(dir: string, work: string, key: string | null, 
 
 /**
  * 작업을 주지 않은 시작이 쓸 작업: 서브에이전트가 같은 명령의 앞 muwi plan --work X로 정한 작업 (그 계획은 세션을 X에 붙이지 않는다).
- * 그런 항목이 그 노드에 한 작업뿐일 때만이다
+ * 그 노드를 세션 자신도 시작하겠다고 남겼으면 쓰지 않는다: 세션 자신의 시작은 세션이 붙은 작업이다 (다른 작업에서 같은 id를 시작하려는 서브에이전트가 있어도).
+ * 그런 항목이 여러 작업에 있으면(서브에이전트 여럿이 각자 계획을 적고 같은 id를 시작한다) 이 명령이 누구의 것인지 모른다: 먼저 남긴 것을 쓴다
+ * (세션이 붙은 작업으로 가면 그 노드를 세션의 것으로 적는다)
  */
 export function plannedWork(dir: string, id: string, key: string | null): string | undefined {
   if (!key) return undefined;
-  const works = new Set(pendingStarts(dir, key).filter(s => s.planned && s.node === id && s.work !== ANY_WORK).map(s => s.work));
-  return works.size === 1 ? [...works][0] : undefined;
+  const list = pendingStarts(dir, key).filter(s => s.node === id);
+  if (list.some(s => !s.agent)) return undefined;
+  return list.find(s => s.planned && s.work !== ANY_WORK)?.work;
 }
 
 /**
@@ -97,6 +100,10 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     ? [...new Set(candidates.flatMap(s => (s.agent && s.agent !== hooked ? [s.agent] : [])))]
     : pending ? [...new Set(candidates.flatMap(s => (s.agent && s.work === pending.work ? [s.agent] : [])))] : [];
   const declared = status === 'doing' && o.sub && !hooked;
+  // 훅이 서브에이전트를 알려 주는 도구인데 이 시작의 항목이 없다 (훅이 읽지 못하는 꼴의 명령, 12시간 넘게 기다린 시작): 이름을 지어 적고,
+  // 그 세션에서 도는 서브에이전트를 후보로 함께 적는다 (그중 하나라도 돌면 멈춤이 아니다). 그 서브에이전트들을 이 노드의 것으로 옮기지는 않는다
+  const guessed = declared && key && session?.hooked ? runningAgents(dir, key) : [];
+  const maybes = [...maybe, ...guessed.filter(a => !maybe.includes(a))];
 
   const plan = withLock(workDir(dir, work), () => {
     const plan = readPlan(dir, work);
@@ -133,7 +140,7 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
         ...(o.why ? { why: o.why } : {}),
         // 시작할 때의 모델을 노드에 적어 둔다. 세션이 도중에 모델을 바꿔도 앞에서 한 노드의 기록은 그대로 남는다.
         // 서브에이전트는 세션과 다른 모델을 쓸 수 있어서 세션의 모델로 적지 않는다
-        ...(status === 'doing' ? { ...(agent ? { agent } : {}), ...(maybe.length ? { maybe } : {}), ...(declared ? { declared: true } : {}), seen: Boolean(session?.hooked), ...(!agent && session?.model ? { model: session.model } : {}) } : {}),
+        ...(status === 'doing' ? { ...(agent ? { agent } : {}), ...(maybes.length ? { maybe: maybes } : {}), ...(declared ? { declared: true } : {}), seen: Boolean(session?.hooked), ...(!agent && session?.model ? { model: session.model } : {}) } : {}),
       }, key, at);
     }
     return plan;

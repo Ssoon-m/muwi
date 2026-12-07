@@ -118,13 +118,6 @@ pending() {
     [ -e "$f" ] || return 1
     break
   done
-  # 사람이 세션의 차례를 끊었으면(Interrupt) muwi는 세션 자신이 남긴 항목만 버린다: 그것(agent가 없는 항목)이 있을 때만 넘긴다
-  case "$payload" in
-    *'"hook_event_name":"Interrupt"'*)
-      [ -n "$(LC_ALL=C grep -L '"agent":' "$folder/"* 2>/dev/null)" ]
-      return
-      ;;
-  esac
   # 명령이 끝났거나(PostToolUse, PostToolUseFailure, PermissionDenied) 한 묶음의 도구 호출이 끝났으면(PostToolBatch) 그 명령들이 남긴 항목이 있을 때만 넘긴다:
   # 다른 명령의 항목(뒤로 간 명령, 권한 확인을 기다리는 서브에이전트의 것)이 오래 남아 있어도 도구를 쓸 때마다 Node를 띄우지 않게.
   # 명령 id는 "tool_use_id"들이다 (명령과 출력 안의 따옴표는 \"로 오므로 그 안의 글은 걸리지 않는다). 하나도 찾지 못하면 넘긴다. 출력이 길어도 한 번 훑게 grep으로 찾는다
@@ -156,7 +149,11 @@ case "${1:-}" in
     # 그 세션에 "곧 시작한다"가 남아 있을 때만 넘긴다: 그 명령이 쓰지 않은 시작을 muwi가 버리거나 뒤로 간 명령의 것으로 적는다.
     # 처음 보는 서브에이전트도 여기서는 넘기지 않는다 (그 명령 앞에서 봤다. 멈춘 서브에이전트의 끊긴 명령이 늦게 알려 와도 되살리지 않게)
     case "$payload" in *'"cursor_version"'*) skip ;; esac
-    pending || skip
+    # 사람이 세션의 차례를 끊었으면(Interrupt. 메인 대화의 차례만 온다) 늘 넘긴다: 차례를 마친 것으로 적는다 (드물게 온다)
+    case "$payload" in
+      *'"hook_event_name":"Interrupt"'*) ;;
+      *) pending || skip ;;
+    esac
     ;;
   nudge)
     # 0.5.x의 훅 설정이 부르던 갈래 (계획 없이 고칠 때 알림). 0.6.0에서 뺐다. 조용히 지나간다

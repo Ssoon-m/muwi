@@ -81,6 +81,8 @@ export type EventBody =
    */
   | {
     type: 'plan'; by: 'ai' | 'human'; why?: string; first?: boolean; added: string[]; removed: string[]; changed: string[];
+    /** 서브에이전트가 적은 계획 (맡긴 세션을 그 작업에 붙이지 않았다) */
+    sub?: true;
     shapes?: NodeShape[]; edits?: NodeEdit[]; gone?: (NodeShape & { status: NodeStatus })[];
   }
   /**
@@ -214,6 +216,9 @@ function pidAlive(pid: number): boolean {
  * wait: 얼마나 기다리는가. stale: 이보다 오래된 잠금은 죽은 프로세스가 남긴 것으로 보고 넘겨받는다 (잠그고 하는 일이 짧은 곳은 줄인다).
  * 쥔 프로세스(잠금 옆에 적은 번호)가 죽었으면 바로 넘겨받는다
  */
+/** 이 프로세스가 기다리다 잠그지 않고 넘어간 잠금 (그 잠금 폴더의 ino·만든 시각). 같은 잠금이 그대로 있으면 다시 기다리지 않는다 */
+const waitedOut = new Map<string, string>();
+
 export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orRun?: boolean; wait?: number; stale?: number } = {}): T {
   fs.mkdirSync(folder, { recursive: true });
   const lock = path.join(folder, o.name ?? '.lock');
@@ -247,8 +252,14 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
       const holder = lockHolder(lock, seen);
       const dead = holder !== null && holder !== process.pid && !pidAlive(holder);
       if ((dead || Date.now() - seen.mtimeMs > (o.stale ?? 10_000)) && takeOver(lock, seen, holder)) continue;
-      if (Date.now() > deadline) {
-        if (o.orRun) break;
+      // 쥔 번호를 적기 전에 죽은 쪽이 남긴 잠금은 오래될 때까지 넘겨받지 못한다: 한 번 기다려 넘어갔으면 같은 잠금은 다시 기다리지 않는다
+      // (차례 끝처럼 세션 파일을 여러 번 고치는 훅이 고칠 때마다 기다리지 않게)
+      const id = `${seen.ino}:${seen.birthtimeMs}`;
+      if (Date.now() > deadline || (o.orRun && waitedOut.get(lock) === id)) {
+        if (o.orRun) {
+          waitedOut.set(lock, id);
+          break;
+        }
         throw new Error('다른 muwi 명령이 같은 작업을 쓰고 있어요. 잠시 뒤 다시 실행하세요.');
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);

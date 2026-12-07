@@ -473,8 +473,10 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     const running = cur ? (sessions[cur]?.agents ?? []) : [];
     // 그 노드를 시작한 서브에이전트가 돈다. 누구의 시작인지 모르는 후보(maybe)가 돌아도 그렇다
     const ownLive = doers.some(x => x.agent && [x.agent, ...(x.maybe ?? [])].some(a => running.includes(agentName(a))));
-    // 세션이 직접 시작한 회차: 그 세션의 서브에이전트가 하나라도 돈다 (그 세션이 다른 작업으로 갔으면 그 작업의 일이다)
-    const helperLive = !view.moved && doers.some(x => !x.agent) && running.length > 0;
+    // 세션이 직접 시작한 회차: 그 세션의 서브에이전트가 하나라도 돈다. 그 세션이 다른 작업에 붙어 있으면 그 작업의 일이다
+    // (마지막으로 시작한 쪽이 서브에이전트여도: 그 서브에이전트가 이 노드를 끝내지 않고 끝난 뒤 세션이 다른 작업으로 갔으면 이 노드는 멈췄다)
+    const elsewhere = Boolean(cur && sessions[cur]?.work && sessions[cur].work !== plan.work);
+    const helperLive = !view.moved && !elsewhere && doers.some(x => !x.agent) && running.length > 0;
     const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
     if (subLive) view.subLive = true;
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
@@ -615,7 +617,8 @@ function movedOf(work: string, events: Event[], sessions: Record<string, Session
   const last = new Map<string, number>();
   events.forEach((e, i) => {
     if (!e.session) return;
-    if (e.type === 'plan') return void last.set(e.session, i);
+    // 서브에이전트가 적은 계획은 세션이 직접 한 일이 아니다 (세션은 그 작업에 붙지 않았다)
+    if (e.type === 'plan') return void (e.sub ? undefined : last.set(e.session, i));
     if (e.type !== 'node') return;
     const attempt = `${e.node}#${e.attempt ?? 1}`;
     if (e.status === 'doing') byAgent.set(attempt, Boolean(e.agent));
