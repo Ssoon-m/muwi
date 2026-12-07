@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
-import { attach, clearAgents, markAgent, readSession, recordSkill, touchSession, whereNow, type Session } from './session.ts';
+import { agentName, attach, clearAgents, markAgent, readSession, recordSkill, runningAgents, touchSession, whereNow, type Session } from './session.ts';
 import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
 import { markNode } from './node.ts';
@@ -189,6 +189,8 @@ export type Happened = { tool: Session['tool']; session: string | null; agent?: 
   | { kind: 'before-command'; command?: unknown }
   /** skill을 읽었다. via: 도구로 불렀나(tool), SKILL.md 파일을 읽었나(file) */
   | { kind: 'skill-read'; skill: string; via: 'tool' | 'file' }
+  /** 서브에이전트가 무언가를 했다 (돌고 있다는 것만 안다) */
+  | { kind: 'agent-seen' }
   | { kind: 'subagent-start'; agentKind?: string }
   | { kind: 'subagent-end'; agentKind?: string }
 );
@@ -207,6 +209,13 @@ export type Reply = {
 export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = process.env, root: string = ROOT): Reply {
   const key = h.session;
   const agent = h.agent;
+
+  // 서브에이전트가 뜬 것을 알리지 않는 세션이 있다 (Orca의 채팅 세션: SubagentStart가 오지 않는다).
+  // 그 서브에이전트의 훅(셸 명령, 파일 읽기)을 처음 보면 뜬 것으로 적는다. 끝(SubagentStop)은 온다
+  if (agent && key && h.kind !== 'subagent-start' && h.kind !== 'subagent-end' && !runningAgents(dir, key).includes(agentName(agent))) {
+    agentStarted(dir, key, agent, undefined, { tool: h.tool, hooked: nowIso() }, env);
+  }
+  if (h.kind === 'agent-seen') return {};
 
   if (h.kind === 'before-command') {
     // 서브에이전트가 노드를 시작하면 그 노드를 그 서브에이전트가 한 것으로 적는다.
@@ -266,32 +275,38 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     return {};
   }
 
-  if (h.kind === 'subagent-start' || h.kind === 'subagent-end') {
+  if (h.kind === 'subagent-start') {
+    if (agent) agentStarted(dir, key, agent, h.agentKind, patch, env);
+    return {};
+  }
+
+  if (h.kind === 'subagent-end') {
     if (!agent) return {};
-    // 도는 서브에이전트의 표시는 작업과 상관없이 적는다 (그 서브에이전트가 어느 작업의 노드를 맡을지 모른다)
-    markAgent(dir, key, agent, h.kind === 'subagent-start');
+    markAgent(dir, key, agent, false);
     // 끝난 서브에이전트가 "곧 시작한다"고 남긴 것(실행되지 않은 muwi node … start)은 버린다.
     // 남겨 두면 부모가 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다
-    const session = touchSession(
-      dir,
-      key,
-      old => (h.kind === 'subagent-end' && old?.starting ? { ...patch, starting: Object.fromEntries(Object.entries(old.starting).filter(([, v]) => v.agent !== agent)) } : patch),
-      env,
-    );
+    const session = touchSession(dir, key, old => (old?.starting ? { ...patch, starting: Object.fromEntries(Object.entries(old.starting).filter(([, v]) => v.agent !== agent)) } : patch), env);
     const plan = session.work ? readPlan(dir, session.work) : null;
-    if (session.work && plan) {
-      const kind = h.agentKind;
-      if (h.kind === 'subagent-start') {
-        // 뜨는 순간에 이 세션이 하고 있던 노드를 같이 적는다. 그 노드를 도운 서브에이전트로 본다
-        const where = whereNow(plan, session);
-        appendEvent(dir, session.work, { type: 'agent', agent, what: 'start', ...(kind ? { kind } : {}), ...where }, key);
-        const work = session.work;
-        if (where.node) touchSession(dir, key, old => (old?.agents?.[agent]?.own ? {} : { agents: { ...(old?.agents ?? {}), [agent]: { work, ...where, own: false } } }), env);
-      } else appendEvent(dir, session.work, { type: 'agent', agent, what: 'stop', ...(kind ? { kind } : {}) }, key);
-    }
+    if (session.work && plan) appendEvent(dir, session.work, { type: 'agent', agent, what: 'stop', ...(h.agentKind ? { kind: h.agentKind } : {}) }, key);
     return {};
   }
 
   recordSkill(dir, key, h.skill, h.via, patch, env, agent);
   return {};
+}
+
+/**
+ * 서브에이전트가 떴다 (SubagentStart, 또는 그것이 오지 않는 세션에서 그 서브에이전트의 훅을 처음 봤다).
+ * 도는 서브에이전트의 표시는 작업과 상관없이 적는다 (그 서브에이전트가 어느 작업의 노드를 맡을지 모른다).
+ * 뜨는 순간에 이 세션이 하고 있던 노드를 같이 적는다. 그 노드를 도운 서브에이전트로 본다
+ */
+function agentStarted(dir: string, key: string, agent: string, kind: string | undefined, patch: Partial<Session>, env: NodeJS.ProcessEnv) {
+  markAgent(dir, key, agent, true);
+  const session = touchSession(dir, key, patch, env);
+  const plan = session.work ? readPlan(dir, session.work) : null;
+  if (!session.work || !plan) return;
+  const where = whereNow(plan, session);
+  appendEvent(dir, session.work, { type: 'agent', agent, what: 'start', ...(kind ? { kind } : {}), ...where }, key);
+  const work = session.work;
+  if (where.node) touchSession(dir, key, old => (old?.agents?.[agent]?.own ? {} : { agents: { ...(old?.agents ?? {}), [agent]: { work, ...where, own: false } } }), env);
 }

@@ -60,7 +60,9 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
   }
   if (tool === 'Read') {
     const skill = skillFromPath(payload.tool_input?.file_path);
-    return skill ? { ...who, kind: 'skill-read', skill, via: 'file' } : null;
+    if (skill) return { ...who, kind: 'skill-read', skill, via: 'file' };
+    // 서브에이전트가 파일을 읽었다: 그 서브에이전트가 돌고 있다는 표시만 본다 (뜬 것을 알리지 않는 세션. tool.sh가 처음 볼 때만 넘긴다)
+    return agent ? { ...who, kind: 'agent-seen' } : null;
   }
   return null;
 }

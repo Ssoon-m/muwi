@@ -98,15 +98,8 @@ export function markAgent(dir: string, key: string, agent: string, up: boolean) 
     if (up) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, nowIso() + '\n');
-    } else {
-      fs.rmSync(file, { force: true });
-      // 마지막 서브에이전트가 끝났으면 빈 폴더도 치운다 (남은 것이 있으면 지우지 못하고 그대로 둔다)
-      try {
-        fs.rmdirSync(path.dirname(file));
-      } catch {
-        // 아직 도는 서브에이전트가 있다
-      }
-    }
+    } else fs.rmSync(file, { force: true });
+    // 빈 세션 폴더는 여기서 지우지 않는다: 다른 서브에이전트가 막 폴더를 만들고 파일을 쓰려는 참일 수 있다. 세션이 끝날 때와 board가 치운다
   } catch {
     // 다음 사건에서 다시 적는다
   }
@@ -178,7 +171,8 @@ export function whereNow(plan: Plan, session: Pick<Session, 'key' | 'agents'>, a
  * 지금 값에 더해 고칠 것(starting, agents)은 patch를 함수로 준다: 잠근 뒤 읽은 값을 받는다
  */
 export function touchSession(dir: string, key: string, patch: Partial<Session> | ((old: Session | null) => Partial<Session>) = {}, env: NodeJS.ProcessEnv = process.env): Session {
-  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env));
+  // 세션마다 따로 잠근다 (.sessions/.<세션>.lock). 잡지 못하면(잠근 프로세스가 죽었다) 잠그지 않고 쓴다: 훅이 실패하는 것보다 낫다
+  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env), { name: `.${fileName(key)}.lock`, orRun: true });
 }
 
 function writeSession(dir: string, key: string, given: Partial<Session> | ((old: Session | null) => Partial<Session>), env: NodeJS.ProcessEnv): Session {

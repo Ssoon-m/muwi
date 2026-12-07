@@ -136,14 +136,19 @@ export const workDir = (dir: string, work: string) => path.join(dir, work);
 const planFile = (dir: string, work: string) => path.join(workDir(dir, work), 'plan.json');
 const eventsFile = (dir: string, work: string) => path.join(workDir(dir, work), 'events.jsonl');
 
-/** 같은 작업을 여러 세션이 동시에 고쳐도 계획 파일이 깨지지 않게 잠근다 */
-export function withLock<T>(folder: string, fn: () => T): T {
+/**
+ * 같은 작업을 여러 세션이 동시에 고쳐도 계획 파일이 깨지지 않게 잠근다.
+ * name: 잠금 폴더의 이름 (한 폴더 안의 파일마다 따로 잠글 때). orRun: 기다려도 잡지 못하면 잠그지 않고 실행한다 (훅이 실패하는 것보다 낫다)
+ */
+export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orRun?: boolean } = {}): T {
   fs.mkdirSync(folder, { recursive: true });
-  const lock = path.join(folder, '.lock');
+  const lock = path.join(folder, o.name ?? '.lock');
   const deadline = Date.now() + 5000;
+  let held = false;
   for (;;) {
     try {
       fs.mkdirSync(lock);
+      held = true;
       break;
     } catch (e: any) {
       // 기다리는 사이에 작업 폴더가 없어졌다 (지웠거나, 계획 없는 빈 폴더를 다른 명령이 치웠다): 다시 만들고 잡는다
@@ -161,7 +166,10 @@ export function withLock<T>(folder: string, fn: () => T): T {
       } catch {
         continue;
       }
-      if (Date.now() > deadline) throw new Error('다른 muwi 명령이 같은 작업을 쓰고 있어요. 잠시 뒤 다시 실행하세요.');
+      if (Date.now() > deadline) {
+        if (o.orRun) break;
+        throw new Error('다른 muwi 명령이 같은 작업을 쓰고 있어요. 잠시 뒤 다시 실행하세요.');
+      }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
@@ -169,7 +177,7 @@ export function withLock<T>(folder: string, fn: () => T): T {
     return fn();
   } finally {
     try {
-      fs.rmdirSync(lock);
+      if (held) fs.rmdirSync(lock);
     } catch {
       // 이미 지워졌으면 그대로 둔다 (작업을 지우면 잠금도 같이 휴지통으로 간다)
     }
