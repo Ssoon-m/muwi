@@ -1,6 +1,7 @@
 // 웹 보기 서버: 이 컴퓨터의 이름으로 부른 것만 받고, 토큰이 맞아야 페이지·기록·muwi 실행을 준다. muwi 말고는 실행하지 않는다.
 // 그래프 칸의 모듈은 Herdr 앱의 모듈 이름을 흉내로 바꿔 내놓고, 기록 폴더가 바뀌면 페이지에 알린다. muwi web은 서버를 뒤에서 띄우고 끈다.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,7 +11,7 @@ import { test } from 'node:test';
 import net from 'node:net';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
+import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, inlineHashes, localHost, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, stopServer } from '../src/web.ts';
 import { alive, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
@@ -101,6 +102,65 @@ test('Node의 환경 프록시를 켜도(NODE_USE_ENV_PROXY와 HTTP_PROXY, NO_PR
   } finally {
     b.server.closeAll();
   }
+});
+
+test('이 컴퓨터의 이름만 받는다: 80번 포트면 브라우저와 Node가 Host에서 :80을 빼고 보낸다', () => {
+  assert.equal(localHost('127.0.0.1:7387', 7387), true);
+  assert.equal(localHost('LOCALHOST:7387', 7387), true);
+  assert.equal(localHost('[::1]:7387', 7387), true);
+  assert.equal(localHost('127.0.0.1', 7387), false);
+  assert.equal(localHost('127.0.0.1:7388', 7387), false);
+  assert.equal(localHost('127.0.0.1', 80), true);
+  assert.equal(localHost('localhost', 80), true);
+  assert.equal(localHost('127.0.0.1:80', 80), true);
+  assert.equal(localHost('evil.com', 80), false);
+  assert.equal(localHost('evil.com:80', 80), false);
+  assert.equal(localHost(undefined, 80), false);
+});
+
+test('페이지 입구는 인라인 스크립트 하나이고, CSP는 그 해시만 허락한다 (boot.js를 받지 못해도 다시 불러온다)', async () => {
+  const b = await bench();
+  try {
+    const { csp, body } = await new Promise<{ csp: string; body: string }>((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port: b.port, path: `/?t=${TOKEN}`, headers: { host: `127.0.0.1:${b.port}` }, agent: false }, res => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', c => (text += c));
+        res.on('end', () => resolve({ csp: String(res.headers['content-security-policy']), body: text }));
+      }).on('error', reject);
+    });
+    const scripts = [...body.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)];
+    assert.equal(scripts.length, 1);
+    assert.match(scripts[0][1], /import\("\.\/boot\.js"\)/);
+    const hash = `'sha256-${crypto.createHash('sha256').update(scripts[0][1], 'utf8').digest('base64')}'`;
+    assert.deepEqual(inlineHashes(body), [hash]);
+    assert.ok(csp.includes(`script-src 'self' ${hash};`), csp);
+    assert.doesNotMatch(csp, /script-src[^;]*unsafe-inline/);
+  } finally {
+    b.server.closeAll();
+  }
+});
+
+test('muwi web stop: 적힌 서버가 살아 있는데 답하지 않으면 알리고, 끝나라고 적어 둔다 (기록에서 지우지 않는다)', async () => {
+  const dir = tmp('silent');
+  const stuck = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+  try {
+    const port = await new Promise<number>(resolve => {
+      const probe = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = (probe.address() as AddressInfo).port;
+        probe.close(() => resolve(p));
+      });
+    });
+    writeState(dir, { port, token: TOKEN, pid: stuck.pid, version: VERSION, startedAt: new Date().toISOString() });
+    await assert.rejects(stopServer(dir), /답하지 않아요/);
+    assert.deepEqual([readState(dir)?.pid, readState(dir)?.left?.pid, readState(dir)?.port], [undefined, stuck.pid, port]);
+  } finally {
+    stuck.kill();
+  }
+  // 끝난 뒤에는 남은 것을 치운다
+  await until(() => stuck.exitCode !== null || stuck.signalCode !== null);
+  assert.equal(await stopServer(dir), false);
+  assert.equal(readState(dir)?.left, undefined);
 });
 
 test('board를 읽을 때는 --terminals를 붙인다 (웹 보기는 자기 터미널이 없다). --here를 주면 그대로', () => {
@@ -637,7 +697,7 @@ test('muwi web --status도 새 판으로 옮기는 형편(다시 해 볼 때, �
   };
   assert.match(await status({ retryAt: Date.now() + 3.5 * 60_000 }), /새 판의 서버가 뜨지 않아서 5분 안에 다시 옮겨 봐요/);
   assert.match(await status({ gaveUp: '9.9.9' }), /9\.9\.9 판의 서버가 몇 번 뜨지 않아서 그 판으로 옮기기를 그만뒀어요/);
-  assert.match(await status({}), new RegExp(`1분 안에 스스로 ${VERSION.replace(/\./g, '\\.')} 판으로 옮겨요`));
+  assert.match(await status({}), new RegExp(`2분 안에 스스로 ${VERSION.replace(/\./g, '\\.')} 판으로 옮겨요`));
 });
 
 test('muwi web --status는 다른 쪽이 서버를 띄우거나 옮기는 중이면 끝날 때까지 기다린다 (그 틈에 떠 있지 않다고 하지 않는다)', async () => {
@@ -1288,6 +1348,8 @@ test('패키지의 판이 바뀌면 떠 있는 서버가 스스로 그 판으로
     await until(() => s.child.exitCode !== null);
     assert.equal(s.child.exitCode, 0);
     assert.match(s.log(), /0\.0\.1 판에서 0\.0\.2 판으로 옮겼어요/);
+    // npm이 푸는 중일 수 있어서 새 판을 처음 본 확인에서는 옮기지 않는다
+    assert.ok(s.log().indexOf('디스크의 판이 0.0.2예요') >= 0 && s.log().indexOf('디스크의 판이 0.0.2예요') < s.log().indexOf('판으로 옮겼어요'), s.log());
   } finally {
     s.child.kill();
     await stopServer(s.dir);

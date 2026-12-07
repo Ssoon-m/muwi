@@ -161,9 +161,18 @@ const BASE_HEADERS = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
 };
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
+/** 페이지의 CSP. 인라인 스크립트는 해시를 준 것(페이지 입구)만 돈다 */
+export const cspOf = (hashes: string[] = []) =>
+  `default-src 'self'; script-src 'self'${hashes.map(h => ` ${h}`).join('')}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'`;
+const CSP = cspOf();
 
-type PageFile = { type: string; body: string | Buffer };
+/** 페이지(index.html)에 쓴 인라인 스크립트의 CSP 해시 ('sha256-…') */
+export const inlineHashes = (html: string) =>
+  [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)]
+    .filter(m => m[1].trim())
+    .map(m => `'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`);
+
+type PageFile = { type: string; body: string | Buffer; csp?: string };
 
 let pages: Map<string, PageFile> | undefined;
 /** 내놓지 못한 페이지 파일 (읽지 못했거나 그래프 칸의 모듈을 바꾸지 못했다) */
@@ -181,6 +190,15 @@ export function pagesMissing(): string[] {
  * 옮기기를 그만둔 뒤) 이 서버는 자기 판의 페이지를 내놓는다 (서버 코드와 페이지의 판이 늘 맞는다). 이름 → 내용.
  * 앞 폴더의 것이 먼저다 (페이지 입구, GPUI 흉내는 gpui.js만, 그래프 칸). 그래프 칸의 모듈은 Herdr 앱의 모듈 이름을 부른다. 같은 폴더의 흉내로 바꿔 둔다
  */
+/**
+ * Host(또는 Origin의 주소 부분)가 이 컴퓨터의 그 포트인가. 80번 포트면 브라우저와 Node가 Host에서 :80을 빼고 보낸다
+ */
+export function localHost(host: string | undefined, port: number | undefined): boolean {
+  if (!host || !port) return false;
+  const h = host.toLowerCase();
+  return ['127.0.0.1', 'localhost', '[::1]'].some(n => h === `${n}:${port}` || (port === 80 && h === n));
+}
+
 /** 페이지에 이 서버의 판을 넣는다 (<meta name="muwi-version">) */
 export const withVersion = (html: string) =>
   html.replace('<head>', `<head>\n    <meta name="muwi-version" content="${VERSION.replace(/[^A-Za-z0-9.+-]/g, '')}" />`);
@@ -206,7 +224,7 @@ function pageFiles(): Map<string, PageFile> {
         const body = dir === UI && name.endsWith('.js') ? forDom(fs.readFileSync(file, 'utf8'))
           : dir === APP && name === 'index.html' ? withVersion(fs.readFileSync(file, 'utf8'))
           : fs.readFileSync(file);
-        files.set(name, { type, body });
+        files.set(name, { type, body, ...(typeof body === 'string' && name === 'index.html' ? { csp: cspOf(inlineHashes(body)) } : {}) });
       } catch (e) {
         // 읽지 못한 파일은 내놓지 않는다. 페이지는 그 파일을 부르지 못했다고만 알리므로 까닭은 서버 기록에 남긴다
         say(`muwi web: ${path.join(dir, name)}을 내놓지 못해요 (${(e as Error)?.message ?? e})`);
@@ -444,10 +462,7 @@ export function createServer(o: ServeOptions): http.Server & { closeAll(): void 
   const json = (res: http.ServerResponse, status: number, body: unknown) => send(res, status, 'application/json; charset=utf-8', JSON.stringify(body));
 
   /** 이 서버를 부른 이름이 이 컴퓨터인가. DNS를 바꿔 다른 이름으로 127.0.0.1을 부르는 웹사이트(DNS rebinding)를 막는다 */
-  const local = (host: string | undefined) => {
-    const port = (server.address() as AddressInfo | null)?.port;
-    return Boolean(host && port) && [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`].includes(host!.toLowerCase());
-  };
+  const local = (host: string | undefined) => localHost(host, (server.address() as AddressInfo | null)?.port);
 
   async function body(req: http.IncomingMessage): Promise<any> {
     let size = 0;
@@ -470,7 +485,7 @@ export function createServer(o: ServeOptions): http.Server & { closeAll(): void 
       if (!tokenOk(url.searchParams.get('t'))) return send(res, 403, 'text/html; charset=utf-8', FORBIDDEN_PAGE);
       const page = files.get('index.html');
       if (!page) return send(res, 500, 'text/plain; charset=utf-8', 'the muwi web package is missing its page (index.html). Reinstall it.');
-      return send(res, 200, page.type, page.body, { 'content-security-policy': CSP });
+      return send(res, 200, page.type, page.body, { 'content-security-policy': page.csp ?? CSP });
     }
 
     if (url.pathname.startsWith('/api/')) {
@@ -1040,6 +1055,8 @@ async function main(dir: string, probe = false) {
   let missing = 0;
   /** 이어서 읽지 못한 횟수 (처음 한 번만 기록에 남긴다) */
   let unread = 0;
+  /** 앞 확인에서 디스크에서 본 새 판 (두 번 이어서 보면 옮긴다) */
+  let seenVersion: string | undefined;
   const check = async () => {
     const began = Date.now();
     if (busy) return;
@@ -1081,8 +1098,16 @@ async function main(dir: string, probe = false) {
     }
     if (there && latest && latest !== VERSION && fs.existsSync(SELF)) {
       missing = 0;
+      // npm이 패키지들(웹 보기, 그래프 칸)을 푸는 중일 수 있다: 새 서버가 반쯤 쓰인 파일을 읽어 두지 않게, 처음 본 확인에서는 기억만 하고
+      // 다음 확인에서도 같은 판이면 옮긴다
+      if (seenVersion !== latest) {
+        seenVersion = latest;
+        say(`muwi web: 디스크의 판이 ${latest}예요. 패키지를 다 풀었는지 다음 확인에서 보고 옮겨요`);
+        return;
+      }
       return move(latest, began);
     }
+    seenVersion = undefined;
     const gone = !filesOk() ? `${ROOT}의 파일이 없어져서 끝나요 (패키지를 지웠거나 옮겼어요). muwi web으로 다시 띄워요`
       : !there ? `페이지가 부르는 ${muwi}가 없어져서 끝나요 (setup --remove를 했어요). 다시 쓰려면 setup 뒤에 muwi web으로 띄워요`
       : null;

@@ -92,9 +92,15 @@ async function readable(dir: string, then = '잠시 뒤에 다시 해요.') {
 export async function stopServer(dir: string): Promise<boolean> {
   return locked(dir, async () => {
     await readable(dir);
+    const before = readState(dir);
     const f = await find(dir);
     forget(dir);
     const stopped = f ? await kill(f) : false;
+    // 적힌 서버가 살아 있는데 답하지 않는다 (멈춰 있다, 디버거, 심한 스왑): 끝나라고 적어 둔 채로(left) 알린다.
+    // 다시 돌면 자기가 적혀 있지 않은 것을 보고 스스로 끝나고, 그 전에 muwi web을 치면 그 서버가 토큰으로 답할 때만 끈다
+    if (!f && before?.pid && serverAlive(before)) {
+      throw new Fail(`웹 보기 서버(pid ${before.pid})가 답하지 않아요. 끝나라고 적어 뒀어요: 다시 돌면 스스로 끝나요. 그 전에 muwi web을 치면 그 서버가 포트를 쥐고 있어서 다른 포트로 뜰 수 있어요.`);
+    }
     if (!f || stopped) {
       const s = readState(dir);
       if (s?.left) {
@@ -287,7 +293,7 @@ const minutesUntil = (at: number) => Math.max(1, Math.ceil((at - Date.now()) / 6
 function movingText(s: Found, dir: string): string | null {
   if (s.gaveUp) return `${s.gaveUp} 판의 서버가 몇 번 뜨지 않아서 그 판으로 옮기기를 그만뒀어요. ${s.version} 판이 계속 들어요 (까닭은 ${logFile(dir)}에 있어요). muwi web을 치면 그 판이 뜨는지 보고 바꿔 띄워요.`;
   if (s.retryAt) return `새 판의 서버가 뜨지 않아서 ${minutesUntil(s.retryAt)}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`;
-  if (samePackage(s.root) && s.version !== VERSION) return `1분 안에 스스로 ${VERSION} 판으로 옮겨요 (주소는 그대로).`;
+  if (samePackage(s.root) && s.version !== VERSION) return `2분 안에 스스로 ${VERSION} 판으로 옮겨요 (주소는 그대로).`;
   return null;
 }
 
@@ -354,7 +360,7 @@ export async function cmdWeb(argv: string[], given: string) {
     out(
       s.retryAt
         ? `떠 있는 서버는 ${s.version} 판이에요. ${s.moving} 판의 서버가 뜨지 않아서 ${minutesUntil(s.retryAt)}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`
-        : `떠 있는 서버는 ${s.version} 판이에요. 1분 안에 스스로 ${s.moving} 판으로 옮겨요 (주소는 그대로, 열어 둔 페이지는 다시 불러와요). 옮기지 못하면 옛 판이 계속 듣고 까닭을 ${logFile(dir)}에 적어요.`,
+        : `떠 있는 서버는 ${s.version} 판이에요. 2분 안에 스스로 ${s.moving} 판으로 옮겨요 (주소는 그대로, 열어 둔 페이지는 다시 불러와요). 옮기지 못하면 옛 판이 계속 듣고 까닭을 ${logFile(dir)}에 적어요.`,
     );
   }
   if (s.stuck) out(`떠 있는 서버는 ${s.version} 판이에요. ${VERSION} 판의 서버가 뜨지 않아서 그 서버를 그대로 둬요 (${s.stuck}). 까닭을 고친 뒤 muwi web을 다시 쳐요.`);
