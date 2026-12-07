@@ -14,6 +14,7 @@ import { modelIn } from '../src/connectors/tools.ts';
 import { SCHEMA, appendEvent, clock, nowIso, readEvents, readPlan, withLock, writePlan, type NodeStatus, type Plan, type RunBy } from '../src/store.ts';
 import { PAST_DAYS, loadBoard, loadView } from '../src/view.ts';
 import { setProcessTable, type ProcRow } from '../src/proc.ts';
+import { setTerminals, type Terminals } from '../src/plugins.ts';
 
 /** sh 스크립트(tool.sh, find-node.sh, bin/muwi)를 직접 시험하는 테스트. Windows에서는 CI가 Git Bash로 따로 확인한다 */
 const SH = process.platform === 'win32' ? { skip: 'sh 스크립트를 시험한다 (Windows는 CI의 Git Bash 단계에서 본다)' } : {};
@@ -2055,6 +2056,34 @@ test('늦게 처리된 끊김(Interrupt)은 그 훅 프로세스가 뜬 뒤에 �
   assert.deepEqual(starting(s.dir, 'lead'), []);
 });
 
+test('끊김(Interrupt)이 세션을 읽은 뒤 쓰기 전에 새 말의 훅이 차례를 적으면, 그 차례를 덮지 않는다 (새 차례인지는 잠근 채 본다)', () => {
+  const s = setup([{ id: 'a' }]);
+  at(1);
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  // 끊김의 훅이 세션 파일을 쓰려는 사이(잠그기 전에 터미널 연결에 묻는 동안)에 새 말의 훅이 새 차례를 적는다
+  let once = true;
+  const fake: Terminals = {
+    name: 'fake',
+    place: () => {
+      if (once) {
+        once = false;
+        touchSession(s.dir, 'lead', { turn: 'working', turnAt: new Date(Date.now() + 60_000).toISOString() }, ENV);
+        addStarting(s.dir, 'lead', [{ work: 'w1', node: 'a' }]);
+      }
+      return null;
+    },
+  };
+  setTerminals(fake);
+  try {
+    s.hook({ hook_event_name: 'Interrupt', source: 'user', reason: 'stop' }, 'after');
+  } finally {
+    setTerminals(null);
+  }
+  assert.equal(once, false);
+  assert.equal(readSession(s.dir, 'lead')!.turn, 'working');
+  assert.deepEqual(starting(s.dir, 'lead'), ['w1/a:self']);
+});
+
 test('세션의 차례가 끊기면(Interrupt) 함께 끊긴 서브에이전트를 대화 기록으로 알아보고 끝난 것으로 적는다', () => {
   const s = setup([{ id: 'main' }]);
   const talks = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-transcript-'));
@@ -2111,6 +2140,68 @@ test('here-string의 낱말은 인자가 아니고, 셸이 펼치는 중괄호�
   assert.deepEqual(nodeStartsIn('muwi node check start --work t-{a,b}'), [{ node: 'check', anyWork: true }]);
   // here-string 뒤의 명령은 그대로 읽는다
   assert.deepEqual(nodeStartsIn('cat <<< "x" && muwi node check start --work w'), [{ node: 'check', work: 'w' }]);
+});
+
+test('닫히지 않은 중괄호 뒤에 쉼표가 많은 긴 값도 빨리 읽는다 (중괄호 펼침을 보는 데 길이의 제곱이 걸리지 않는다)', () => {
+  const long = `R='if ok { ${'a, '.repeat(60_000)}' && muwi node a start --work w`;
+  const started = performance.now();
+  assert.deepEqual(nodeStartsIn(long), [{ node: 'a', work: 'w' }]);
+  assert.ok(performance.now() - started < 500, `${Math.round(performance.now() - started)}ms`);
+  // 짝이 맞는 중괄호 안의 쉼표·..만 펼침이다
+  assert.deepEqual(nodeStartsIn('for w in a{b,c}; do muwi node a start --work $w; done'), [{ node: 'a', anyWork: true }]);
+});
+
+test('경로로 쓴 거쳐 실행하는 명령(/usr/bin/env)도 읽고, 셸의 낱말은 경로로 쓰면 그 낱말이 아니다', () => {
+  assert.deepEqual(nodeStartsIn('/usr/bin/env muwi node a start --work W'), [{ node: 'a', work: 'W' }]);
+  assert.deepEqual(nodeStartsIn('/usr/bin/env MUWI_WORK=W /usr/bin/nohup muwi node a start'), [{ node: 'a', work: 'W' }]);
+  assert.deepEqual(nodeStartsIn('ls | /usr/bin/xargs -I % muwi node a start --work %'), [{ node: 'a', anyWork: true }]);
+  assert.deepEqual(nodeStartsIn('/x/do muwi node a start --work W'), []);
+  assert.deepEqual(nodeStartsIn('/x/printenv muwi node a start --work W'), []);
+});
+
+test('서브에이전트 둘이 각자 다른 작업에 같은 id를 계획하고 작업 없이 시작하면, 먼저 남긴 쪽의 작업에 적고 다른 쪽을 후보로 함께 적는다', () => {
+  const s = setup([{ id: 'x' }]);
+  clock.now = () => new Date();
+  for (const w of ['v1', 'v2']) writePlan(s.dir, { work: w, createdAt: nowIso(), updatedAt: nowIso(), nodes: [{ id: 'impl', title: 'impl', after: [], status: 'todo' }] });
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.sub.start('X');
+  s.sub.start('Y');
+  addStarting(s.dir, 'lead', [{ agent: 'X', work: 'v1', node: 'impl', planned: true }]);
+  addStarting(s.dir, 'lead', [{ agent: 'Y', work: 'v2', node: 'impl', planned: true }]);
+  // Y의 시작만 실행됐다 (X의 시작은 아직 권한 확인을 기다린다): 누구의 것인지 모른다
+  const r = spawnSync(process.execPath, [CLI, 'node', 'impl', 'start'], { env: { PATH: process.env.PATH ?? '', HOME: s.dir, MUWI_DIR: s.dir, MUWI_SESSION: 'lead' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const start = readEvents(s.dir, 'v1').findLast(e => e.type === 'node' && e.status === 'doing') as { agent?: string; maybe?: string[] };
+  assert.deepEqual([start.agent, start.maybe], ['X', ['Y']]);
+  // X가 끝나도 Y가 도는 동안은 멈춤이 아니다
+  s.sub.stop('X');
+  s.hook({ hook_event_name: 'Stop', background_tasks: [{ id: 'Y', type: 'subagent', status: 'running', description: 'r' }] });
+  const impl = () => loadView(s.dir, 'v1', ENV)!.nodes.find(n => n.id === 'impl')!;
+  assert.deepEqual([impl().quiet, impl().subLive], [undefined, true]);
+  s.sub.stop('Y');
+  assert.equal(impl().quiet, 'stopped');
+});
+
+test('남은 지 오래된 서브에이전트의 항목을 가져간 시작은 그 세션에서 도는 다른 서브에이전트를 후보로 함께 적는다 (훅이 읽지 못한 다른 쪽의 시작일 수 있다)', () => {
+  const s = setup([{ id: 'rev' }, { id: 'fresh' }]);
+  at(1);
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.sub.start('X');
+  s.sub.start('Y');
+  // X가 시작을 남기고 권한 확인을 기다리는 사이, Y가 훅이 읽지 못하는 꼴로 같은 노드를 시작한다
+  s.sub.runs('X', 'muwi node rev start --sub --work w1');
+  at(2);
+  assert.ok(markNode(s.dir, 'w1', 'rev', 'doing', undefined, 'lead', ENV, { sub: true }));
+  const rev = readEvents(s.dir, 'w1').findLast(e => e.type === 'node' && e.node === 'rev' && e.status === 'doing') as { agent?: string; maybe?: string[] };
+  assert.deepEqual([rev.agent, rev.maybe], ['X', ['Y']]);
+  s.sub.stop('X');
+  s.hook({ hook_event_name: 'Stop', background_tasks: [{ id: 'Y', type: 'subagent', status: 'running', description: 'r' }] });
+  assert.deepEqual([s.of('rev').quiet, s.of('rev').subLive], [undefined, true]);
+  // 방금 남긴 항목을 가져간 시작(그 항목을 남긴 명령이다)은 후보를 적지 않는다
+  s.sub.runs('Y', 'muwi node fresh start --sub --work w1');
+  assert.ok(markNode(s.dir, 'w1', 'fresh', 'doing', undefined, 'lead', ENV, { sub: true }));
+  const fresh = readEvents(s.dir, 'w1').findLast(e => e.type === 'node' && e.node === 'fresh' && e.status === 'doing') as { agent?: string; maybe?: string[] };
+  assert.deepEqual([fresh.agent, fresh.maybe], ['Y', undefined]);
 });
 
 test('meta.json에 taskKind가 적힌 에이전트(teammate 말고 모르는 종류도)는 끝났다고 적히지 않았으면 차례 끝의 목록에 없어도 끝내지 않는다', () => {

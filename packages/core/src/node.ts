@@ -2,7 +2,7 @@
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
 import { ANY_WORK, PLAN_NODE, pendingStarts, readSession, runningAgents, takeStarting, touchSession, type PendingStart } from './session.ts';
-import { appendEvent, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
+import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
 /**
@@ -51,7 +51,8 @@ export function planFromSubagent(dir: string, work: string, key: string | null, 
  * 세션 자신도 그 노드를 작업 없이 시작하겠다고 남겼으면(이 명령이 계획 없이 갈 작업 fallback, 곧 세션이 붙은 작업이나 *에) 이 명령이 누구의 것인지 모른다:
  * 작업을 주지 않고 fallback으로 가고(세션 자신의 시작은 세션이 붙은 작업이다), 그 서브에이전트들을 그 시작의 후보(maybe)로 준다.
  * 세션 자신의 항목이라도 작업을 준 것(named)과 다른 작업의 것은 세지 않는다: 그 명령의 muwi는 이 명령이 아니다. 서브에이전트라고 밝혔으면(--sub) 세션의 항목을 보지 않는다.
- * 계획한 항목이 여러 작업에 있으면(서브에이전트 여럿이 각자 계획을 적고 같은 id를 시작한다) 이 명령이 누구의 것인지 모른다: 먼저 남긴 것을 쓴다
+ * 계획한 항목이 여러 작업에 있으면(서브에이전트 여럿이 각자 계획을 적고 같은 id를 시작한다) 이 명령이 누구의 것인지 모른다: 먼저 남긴 것을 쓰고,
+ * 다른 서브에이전트들을 그 시작의 후보로 준다 (그중 하나라도 돌면 그 노드를 멈춤으로 보지 않는다)
  */
 export function plannedWork(dir: string, id: string, key: string | null, o: { sub?: boolean; fallback?: string } = {}): { work?: string; maybe: string[] } {
   if (!key) return { maybe: [] };
@@ -59,8 +60,13 @@ export function plannedWork(dir: string, id: string, key: string | null, o: { su
   const planned = list.filter(s => s.planned && s.agent && s.work !== ANY_WORK);
   if (!planned.length) return { maybe: [] };
   const own = !o.sub && list.some(s => !s.agent && !s.named && (s.work === ANY_WORK || s.work === o.fallback));
-  return own ? { maybe: [...new Set(planned.map(s => s.agent!))] } : { work: planned[0].work, maybe: [] };
+  if (own) return { maybe: [...new Set(planned.map(s => s.agent!))] };
+  const first = planned[0];
+  return { work: first.work, maybe: [...new Set(planned.flatMap(s => (s.agent !== first.agent ? [s.agent!] : [])))] };
 }
+
+/** 서브에이전트가 남긴 "곧 시작한다"를 가져간 시작이 그 항목을 남긴 명령의 것이라고 믿는 동안 (훅이 명령 바로 앞에 남긴다) */
+const LATE_START_MS = 5_000;
 
 /**
  * 지금 회차를 시작한 이 세션의 서브에이전트. 하는 중이면 계획에 적혀 있고(by), 기다리거나 멈춘 뒤에는 지워졌으므로
@@ -105,8 +111,13 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   // 훅이 서브에이전트를 알려 주는 도구인데 이 시작의 항목이 없다 (훅이 읽지 못하는 꼴의 명령, 12시간 넘게 기다린 시작): 이름을 지어 적고,
   // 그 세션에서 도는 서브에이전트를 후보로 함께 적는다 (그중 하나라도 돌면 멈춤이 아니다). 그 서브에이전트들을 이 노드의 것으로 옮기지는 않는다
   const guessed = declared && key && session?.hooked ? runningAgents(dir, key) : [];
+  // 가져간 서브에이전트의 항목이 남은 지 오래됐다: 그 서브에이전트의 명령은 아직 권한 확인을 기다리고, 이 명령은 다른 쪽이 훅이 읽지 못하는 꼴로
+  // 같은 노드를 시작한 것일 수 있다. 그 서브에이전트의 것으로 적고, 그 세션에서 도는 다른 서브에이전트를 후보로 함께 적는다
+  const late = status === 'doing' && key && session?.hooked && hooked && !unsure && pending && clock.now().getTime() - Date.parse(pending.at) > LATE_START_MS
+    ? runningAgents(dir, key).filter(a => a !== hooked)
+    : [];
   // 부른 쪽이 준 후보(o.maybe): 다른 작업에 같은 id를 계획하고 작업 없이 시작하겠다고 남긴 서브에이전트 (plannedWork). 이 노드의 것으로 옮기지는 않는다
-  const maybes = [...new Set([...maybe, ...guessed, ...(status === 'doing' ? (o.maybe ?? []) : [])])];
+  const maybes = [...new Set([...maybe, ...guessed, ...late, ...(status === 'doing' ? (o.maybe ?? []) : [])])];
 
   const plan = withLock(workDir(dir, work), () => {
     const plan = readPlan(dir, work);

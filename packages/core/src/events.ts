@@ -246,12 +246,16 @@ function simpleCommands(command: string): string[][] {
 const LEADS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'env', 'command', 'exec', 'time', 'nohup', 'setsid', 'nice', 'stdbuf', 'caffeinate', 'sudo', 'npx', 'timeout', 'pnpm', 'dlx', 'yarn', 'bunx', 'xargs']);
 /** 반복문·조건문의 낱말: 그 뒤가 단순 명령의 처음이다 (do for …) */
 const KEYWORDS = new Set(['do', 'then', 'else', 'elif', '{', '!']);
+/** 셸의 낱말이라 경로로 쓰지 않는 것 (/x/do는 do가 아니다) */
+const SHELL_WORDS = new Set([...KEYWORDS, 'if', 'while', 'until']);
+/** 위 낱말인가. 감싸 실행하는 명령은 경로로 써도 같다 (/usr/bin/env, /usr/bin/nohup) */
+const leads = (w: string) => LEADS.has(w) || (w.includes('/') && !SHELL_WORDS.has(w.slice(w.lastIndexOf('/') + 1)) && LEADS.has(w.slice(w.lastIndexOf('/') + 1)));
 /** muwi 앞의 낱말들이 그 명령을 muwi로 실행하나: 위 낱말, 그 옵션(-y, -I{})과 짧은 옵션의 값(env -u X, nice -n 10), 변수 주기(MUWI_WORK=…), 시간(timeout 10s) */
 const leadsTo = (words: string[]) =>
-  words.every((w, i) => LEADS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w.startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(w) || (i > 0 && /^-[A-Za-z]$/.test(words[i - 1]) && LEADS.has(words[0])));
+  words.every((w, i) => leads(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w.startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(w) || (i > 0 && /^-[A-Za-z]$/.test(words[i - 1]) && leads(words[0])));
 /** muwi 앞의 xargs가 인자를 채우는 자리 표시 (-I %, -I%, -J %, --replace=%, --replace·-i는 {}). 없으면 undefined */
 function xargsFills(words: string[]): string | undefined {
-  const at = words.indexOf('xargs');
+  const at = words.findIndex(w => w === 'xargs' || w.endsWith('/xargs'));
   if (at < 0) return undefined;
   for (let i = at + 1; i < words.length; i++) {
     const w = words[i];
@@ -276,7 +280,8 @@ export const detachedIn = (command: unknown) =>
  * 명령을 보고 알 수 없는 값 (변수, 명령 치환, xargs가 채우는 {}, 셸이 펼치는 중괄호 {a,b}·{1..3}).
  * 따옴표 친 중괄호도 그렇게 본다 (낱말에서 따옴표를 뗀 뒤라 가를 수 없다. 작업 이름과 노드 id에는 중괄호를 쓰지 않는다)
  */
-const unknown = (v: string) => v.includes('$') || v.includes('`') || v.includes('{}') || /\{[^{}]*(,|\.\.)[^{}]*\}/.test(v);
+const unknown = (v: string) =>
+  v.includes('$') || v.includes('`') || v.includes('{}') || [...v.matchAll(/\{[^{}]*\}/g)].some(m => m[0].includes(',') || m[0].includes('..'));
 /** 낱말들 중 마지막 MUWI_WORK= 값. 비어 있으면 주지 않은 것이다 (muwi는 빈 MUWI_WORK를 보지 않는다) */
 const workSet = (words: string[]) => words.filter(w => w.startsWith('MUWI_WORK=')).at(-1)?.slice('MUWI_WORK='.length) || undefined;
 
@@ -586,15 +591,17 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 세션의 차례가 끊겼다 (차례 끝의 훅이 오지 않는다): 세션 자신이 남긴 것 중 뒤로 간 명령의 것이 아닌 것을 버리고,
     // 차례를 마친 것으로 적는다 (다음 말을 기다린다. 터미널이 없는 세션은 이것으로만 안다).
     // 도구는 이 훅을 기다리지 않고 부른다: 끊고 바로 새 말을 보내면 새 말의 훅이 먼저 처리될 수 있다. 이 훅 프로세스가 뜬 뒤에 새 차례가 적혔으면
-    // 그 차례를 덮지 않고 그 차례가 남긴 것도 버리지 않는다 (그 차례가 끝날 때 버린다)
+    // 그 차례를 덮지 않고 그 차례가 남긴 것도 버리지 않는다 (그 차례가 끝날 때 버린다).
+    // 새 차례인지는 세션을 잠그고 읽어 본다: 읽고 쓰는 사이에 새 말의 훅이 적은 차례를 덮지 않게
     if (key && !agent) {
-      const now = readSession(dir, key);
-      const newer = now?.turn === 'working' && Boolean(now.turnAt) && Date.parse(now.turnAt!) > performance.timeOrigin;
-      if (!newer) {
-        dropStarting(dir, key, { self: true });
-        const at = nowIso();
-        touchSession(dir, key, { tool: h.tool, turn: 'done', turnAt: at, hooked: at }, env);
-      }
+      const at = nowIso();
+      let ended = false;
+      touchSession(dir, key, now => {
+        if (now?.turn === 'working' && Boolean(now.turnAt) && Date.parse(now.turnAt!) > performance.timeOrigin) return {};
+        ended = true;
+        return { tool: h.tool, turn: 'done', turnAt: at, hooked: at };
+      }, env);
+      if (ended) dropStarting(dir, key, { self: true });
       // 함께 끊긴 서브에이전트(앞에서 돌던 것)를 도구가 알아볼 수 있으면 끝난 것으로 적는다 (다음 말까지 작업 중으로 남지 않게)
       if (h.endedAgent) {
         for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, { tool: h.tool, hooked: nowIso() }, env);
