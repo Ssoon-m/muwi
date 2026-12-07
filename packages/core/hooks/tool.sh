@@ -20,8 +20,10 @@ name() {
     *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-]*) n=$(printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_') ;;
     *) n=$1 ;;
   esac
-  [ ${#n} -le 200 ] || n=$(printf '%s' "$n" | cut -c1-200)
-  case "$n" in .*) n="_$n" ;; esac
+  case "$n" in
+    .*) [ ${#n} -le 199 ] || n=$(printf '%s' "$n" | cut -c1-199); n="_$n" ;;
+    *) [ ${#n} -le 200 ] || n=$(printf '%s' "$n" | cut -c1-200) ;;
+  esac
 }
 # 세션 id(s)와 서브에이전트 id(a)를 입력에서 한 번에 찾는다 (Claude Code만. JSON을 다 읽지 않고 글자로 찾는다. 틀리게 찾으면 node에 한 번 더 넘길 뿐이다).
 # 서브에이전트 id가 없거나 비었으면 a도 비어 있다 (메인 스레드). 세션 id를 찾지 못하면 s가 비어 있다

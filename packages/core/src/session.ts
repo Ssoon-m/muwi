@@ -79,8 +79,9 @@ const NAME_MAX = 200;
  * 쓸 수 없는 글자는 UTF-8 바이트마다 _로, 점으로 시작하는 이름은 앞에 _ (., ..은 위 폴더를 가리키고, 점으로 시작하는 파일은 서브에이전트로 보지 않는다)
  */
 const fileName = (key: string) => {
-  const n = Buffer.from(key, 'utf8').toString('latin1').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, NAME_MAX);
-  return n.startsWith('.') ? `_${n}` : n;
+  const n = Buffer.from(key, 'utf8').toString('latin1').replace(/[^A-Za-z0-9_.-]/g, '_');
+  // 앞에 _를 붙여도 NAME_MAX를 넘지 않게 자른다 (그 이름을 다시 넣어도 같은 이름이 나온다)
+  return n.startsWith('.') ? `_${n.slice(0, NAME_MAX - 1)}` : n.slice(0, NAME_MAX);
 };
 const sessionFile = (dir: string, key: string) => path.join(dir, '.sessions', `${safe(key)}.json`);
 
@@ -421,9 +422,11 @@ export function pruneAgents(dir: string, days = 7, now = Date.now()) {
   for (const name of names) {
     const at = path.join(dir, AGENTS, name);
     try {
-      // 오래된 "곧 시작한다" 폴더(.starting)도 같이 치운다: 폴더의 시각은 항목을 적고 지울 때마다 바뀐다
+      // 오래된 "곧 시작한다" 폴더(.starting)도 같이 치운다: 폴더의 시각은 항목을 적고 지울 때마다 바뀐다.
+      // 폴더가 오래됐는지는 치우기 전에 본다 (치우면 폴더의 시각이 바뀐다)
+      const stale = old(at);
       for (const f of fs.readdirSync(at)) if (old(path.join(at, f))) fs.rmSync(path.join(at, f), { force: true, recursive: true });
-      if (!fs.readdirSync(at).length && old(at)) fs.rmdirSync(at);
+      if (stale && !fs.readdirSync(at).length) fs.rmdirSync(at);
     } catch {
       // 다음에 다시 본다
     }

@@ -322,6 +322,21 @@ test('명령에서 노드 시작을 읽는다', () => {
   assert.deepEqual(nodeStartsIn('env -u X muwi node a start'), [{ node: 'a' }]);
   assert.deepEqual(nodeStartsIn('stdbuf -oL muwi node a start; caffeinate -i muwi node b start --work w; nice -n 10 muwi node c start'), [{ node: 'a' }, { node: 'b', work: 'w' }, { node: 'c', joined: 'w' }]);
   assert.deepEqual(nodeStartsIn('grep -e muwi node a start'), []);
+  // 큰따옴표 안의 명령 치환은 새 명령 문맥이다: Claude Code의 커밋 꼴에서 본문(따옴표가 홀수 개)에 든 언급은 시작이 아니고, 뒤에 이어 붙인 시작은 읽는다
+  const commit = `git commit -m "$(cat <<'EOF'\nfix(core): the "b node\n\nmuwi node b start --work w1 now records the subagent\nEOF\n)"`;
+  assert.deepEqual(nodeStartsIn(commit), []);
+  assert.deepEqual(nodeStartsIn(`${commit} && muwi node test start --work w1`), [{ node: 'test', work: 'w1' }]);
+  assert.deepEqual(nodeStartsIn(`gh pr create --body "$(cat <<'EOF'\nRun "muwi node x start\nEOF\n)" && muwi node pr start`), [{ node: 'pr' }]);
+  for (const c of ['echo "$(muwi node x start --work w1)"', 'out="$(muwi node x start --work w1)"', 'echo "$(echo "$(muwi node x start --work w1)")"', 'echo "a $( (cd /r && muwi node x start --work w1) ) b"']) {
+    assert.deepEqual(nodeStartsIn(c), [{ node: 'x', work: 'w1' }], c);
+  }
+  // 산술 명령 (( )) 안의 <<는 heredoc이 아니다
+  assert.deepEqual(nodeStartsIn('(( n = 1 << 3 ))\nmuwi node y start --work w1'), [{ node: 'y', work: 'w1' }]);
+  // 폴더를 값으로 받는 옵션의 값(…/muwi)은 muwi를 실행하는 것이 아니다
+  for (const c of ['pnpm -C ~/work/muwi start --filter web', 'npx --prefix ~/src/muwi start api', 'cd ~/x && pnpm -C ../muwi start dev']) {
+    assert.deepEqual(nodeStartsIn(c), [], c);
+  }
+  assert.deepEqual(nodeStartsIn('pnpm -C ~/work dlx muwi node z start'), [{ node: 'z' }]);
   // xargs가 채우는 자리 표시는 모르는 값이다
   for (const c of ['ls | xargs -I % muwi node a start --work %', 'ls | xargs -I% muwi node a start --work %', 'ls | xargs --replace=@ muwi node a start --work @', 'ls | xargs -i muwi node a start --work {}']) {
     assert.deepEqual(nodeStartsIn(c), [{ node: 'a', anyWork: true }], c);
@@ -1116,7 +1131,9 @@ test('점으로 시작하거나 ASCII가 아닌 서브에이전트 id도 tool.sh
       input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's.1', tool_name: 'Read', tool_input: { file_path: '/repo/a.ts' }, agent_id: agent }),
       encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: dir, MUWI_DIR: dir, MUWI_SESSION: '', LANG: 'en_US.UTF-8' },
     });
-  for (const agent of ['.hidden', 'ag😀é', '..']) {
+  const long = `.${'c'.repeat(300)}`;
+  assert.deepEqual([agentName(agentName(long)), agentName(long).length], [agentName(long), 200]);
+  for (const agent of ['.hidden', 'ag😀é', '..', long]) {
     markAgent(dir, 's.1', agent, true);
     assert.ok(runningAgents(dir, 's.1').includes(agentName(agent)), agent);
     read(agent);
@@ -1530,9 +1547,7 @@ test('오래된 "곧 시작한다" 폴더도 board가 치운다', () => {
   for (const f of fs.readdirSync(path.join(folder, '.starting'))) fs.utimesSync(path.join(folder, '.starting', f), old, old);
   fs.utimesSync(path.join(folder, '.starting'), old, old);
   fs.utimesSync(folder, old, old);
-  pruneAgents(dir);
-  // 폴더 안을 비우면 폴더의 시각이 바뀐다: 다음에 치운다
-  fs.utimesSync(folder, old, old);
+  // 폴더가 오래됐는지는 안을 치우기 전에 본다 (치우면 폴더의 시각이 바뀐다): 한 번에 치운다
   pruneAgents(dir);
   assert.equal(fs.existsSync(folder), false);
 });
@@ -1762,6 +1777,26 @@ test('세션 자신의 시작 명령이 아직 실행되지 않았는데 서브�
   assert.equal(s.of('review').quiet, 'stopped');
 });
 
+test('서브에이전트가 떼어 낸 명령은 뒤 명령이 실패해도(0이 아닌 값으로 끝나도) 떼어 낸 시작의 항목을 그 서브에이전트가 끝날 때까지 둔다. 뒤에서 돌게 부른 명령이 뜨지 못했으면 지운다', () => {
+  const s = setup([{ id: 'a' }]);
+  writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'x', title: 'x', after: [], status: 'todo' }] });
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.node('a', 'doing', 'lead');
+  s.sub.start('agD');
+  const call = { tool_name: 'Bash', tool_input: { command: "nohup sh -c 'sleep 5; muwi node x start --work w2' >/dev/null 2>&1 & false" }, tool_use_id: 'tuF', agent_id: 'agD' };
+  s.hook({ hook_event_name: 'PreToolUse', ...call }, 'command');
+  s.hook({ hook_event_name: 'PostToolUseFailure', ...call, error: 'exit 1' }, 'after');
+  assert.deepEqual(starting(s.dir, 'lead'), ['w2/x']);
+  assert.ok(markNode(s.dir, 'w2', 'x', 'doing', undefined, 'lead', ENV));
+  assert.equal(readPlan(s.dir, 'w2')!.nodes[0].by?.agent, 'agD');
+  s.sub.stop('agD');
+  // 뒤에서 돌게 부른 명령의 실패는 뜨지 못한 것이다
+  s.sub.start('agE');
+  const bg = { tool_name: 'Bash', tool_input: { command: 'muwi node x start --work w2', run_in_background: true }, tool_use_id: 'tuG', agent_id: 'agE' };
+  s.hook({ hook_event_name: 'PreToolUse', ...bg }, 'command');
+  s.hook({ hook_event_name: 'PostToolUseFailure', ...bg, error: 'failed' }, 'after');
+  assert.deepEqual(starting(s.dir, 'lead'), []);
+});
+
 test('차례 끝의 목록에 넣지 않는 teammate는 끝났다고 적히지 않았으면 차례 끝에 끝내지 않는다. 목록에 있는 서브에이전트는 오래된 표시도 새로 한다', () => {
   const s = setup([{ id: 'x' }]);
   const talks = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-transcript-'));
@@ -1780,8 +1815,13 @@ test('차례 끝의 목록에 넣지 않는 teammate는 끝났다고 적히지 �
   // 셸·읽기 없이 12시간 넘게 돈 서브에이전트: 표시는 믿지 않게 됐지만 Claude Code가 돈다고 알려 준다
   const old = new Date(Date.now() - 13 * 3600_000);
   fs.utimesSync(path.join(s.dir, '.subagents', 'lead', 'long-1'), old, old);
+  // teammate는 끝내지 않지만 시각을 새로 하지 않는다 (조용히 끝난 teammate가 12시간 소식이 없으면 끝난 것으로 보이게)
+  const quiet = new Date(Date.now() - 11 * 3600_000);
+  fs.utimesSync(path.join(s.dir, '.subagents', 'lead', 'mate-1'), quiet, quiet);
   stop('task-of-mate', 'long-1');
   assert.deepEqual(runningAgents(s.dir, 'lead').sort(), ['long-1', 'mate-1']);
+  assert.equal(Math.round(fs.statSync(path.join(s.dir, '.subagents', 'lead', 'mate-1')).mtimeMs / 1000), Math.round(quiet.getTime() / 1000));
+  assert.ok(Date.now() - fs.statSync(path.join(s.dir, '.subagents', 'lead', 'long-1')).mtimeMs < 60_000);
   // 끝났다고 적힌 teammate는 끝낸다
   fs.writeFileSync(path.join(metas, 'agent-mate-1.meta.json'), JSON.stringify({ agentType: 'mate', taskKind: 'in_process_teammate', finished: true }));
   stop('long-1');

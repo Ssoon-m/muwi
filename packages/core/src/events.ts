@@ -105,101 +105,132 @@ export function skillFromPath(file: unknown): string | null {
  */
 function simpleCommands(command: string): string[][] {
   const out: string[][] = [];
-  let words: string[] = [];
-  let word = '';
-  /** 낱말이 시작됐다 (빈 따옴표 ""도 낱말이다) */
-  let has = false;
-  let quote: string | null = null;
-  /** 낱말 첫머리에서 연 명령 치환(`…`) 안이다 */
-  let tick = false;
-  const end = () => {
-    if (has) words.push(word);
-    word = '';
-    has = false;
-  };
-  const cut = () => {
-    end();
-    if (words.length) out.push(words);
-    words = [];
-  };
-  /** 이 줄이 끝나면 건너뛸 heredoc 본문 (끝 낱말, 앞의 탭을 무시하나) */
-  const docs: { end: string; tabs: boolean }[] = [];
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (quote) {
-      if (c === quote) quote = null;
-      // 큰따옴표 안의 역슬래시와 줄바꿈은 줄 이음이다 (아무것도 아니다)
-      else if (c === '\\' && quote === '"' && command[i + 1] === '\n') i++;
-      else if (c === '\\' && quote === '"' && i + 1 < command.length) word += command[++i];
-      else word += c;
-    } else if (c === '\\' && command[i + 1] === '\n') {
-      // 줄 이음 (역슬래시와 줄바꿈): 셸은 둘 다 지운다
-      i++;
-    } else if (c === '$' && command[i + 1] === '(' && command[i + 2] === '(') {
-      // 산술 $((…)): 안의 <<, (, ;는 명령이 아니다. 낱말의 일부로 둔다 ($가 있어서 알 수 없는 값이 된다)
-      let depth = 0;
-      let j = i + 1;
-      for (; j < command.length; j++) {
-        if (command[j] === '(') depth++;
-        else if (command[j] === ')' && --depth === 0) break;
-      }
-      word += command.slice(i, j + 1);
-      has = true;
-      i = j;
-    } else if (c === '#' && !has) {
-      // 주석: 줄 끝까지 버린다
-      while (i + 1 < command.length && command[i + 1] !== '\n') i++;
-    } else if (c === '<' && command[i + 1] === '<' && command[i + 2] === '<') {
-      // here-string (<<< 낱말): 뒤의 낱말은 입력이다. 본문을 건너뛰는 heredoc이 아니다
+  /**
+   * from부터 읽는다. inner면 큰따옴표 안에서 연 명령 치환($( … )) 안이다: 짝이 맞지 않는 )에서 멈추고 그 자리를 돌려준다.
+   * 치환 안은 새 명령 문맥이다: 안의 따옴표와 heredoc은 바깥 따옴표와 상관없다 ("$(cat <<'EOF' … EOF)"의 본문에 든 "는 바깥 따옴표를 닫지 않는다)
+   */
+  const scan = (from: number, inner: boolean): number => {
+    let words: string[] = [];
+    let word = '';
+    /** 낱말이 시작됐다 (빈 따옴표 ""도 낱말이다) */
+    let has = false;
+    let quote: string | null = null;
+    /** 낱말 첫머리에서 연 명령 치환(`…`) 안이다 */
+    let tick = false;
+    /** 치환 안에서 연 괄호의 깊이 (닫는 괄호가 치환을 닫는지 가른다) */
+    let depth = 0;
+    const end = () => {
+      if (has) words.push(word);
+      word = '';
+      has = false;
+    };
+    const cut = () => {
       end();
-      i += 2;
-    } else if (c === '<' && command[i + 1] === '<') {
-      // heredoc (<<END, <<-'END'): 끝 낱말을 읽어 두고, 이 줄이 끝나면 본문을 건너뛴다 (본문은 명령이 아니다)
-      end();
-      i += 2;
-      const tabs = command[i] === '-';
-      if (tabs) i++;
-      while (command[i] === ' ' || command[i] === '\t') i++;
-      let name = '';
-      for (; i < command.length && !/[\s;|&<>()]/.test(command[i]); i++) if (!`'"\\`.includes(command[i])) name += command[i];
-      i--;
-      if (name) docs.push({ end: name, tabs });
-    } else if (c === '<' || c === '>') {
-      // 돌려 보내기(>log, <in)는 낱말을 끊는다
-      end();
-    } else if (c === '\n' && docs.length) {
-      cut();
-      for (const doc of docs.splice(0)) {
-        for (;;) {
-          const next = command.indexOf('\n', i + 1);
-          const line = command.slice(i + 1, next < 0 ? command.length : next);
-          i = next < 0 ? command.length : next;
-          if ((doc.tabs ? line.replace(/^\t+/, '') : line) === doc.end || next < 0) break;
+      if (words.length) out.push(words);
+      words = [];
+    };
+    /** 이 줄이 끝나면 건너뛸 heredoc 본문 (끝 낱말, 앞의 탭을 무시하나) */
+    const docs: { end: string; tabs: boolean }[] = [];
+    for (let i = from; i < command.length; i++) {
+      const c = command[i];
+      if (quote) {
+        if (c === quote) quote = null;
+        // 큰따옴표 안의 명령 치환 ("$(muwi node x start)", git commit -m "$(cat <<'EOF' …)"): 안을 명령으로 읽는다. 이 낱말은 알 수 없는 값이 된다
+        else if (quote === '"' && c === '$' && command[i + 1] === '(' && command[i + 2] !== '(') {
+          i = scan(i + 2, true);
+          word += '$(…)';
         }
+        // 큰따옴표 안의 역슬래시와 줄바꿈은 줄 이음이다 (아무것도 아니다)
+        else if (c === '\\' && quote === '"' && command[i + 1] === '\n') i++;
+        else if (c === '\\' && quote === '"' && i + 1 < command.length) word += command[++i];
+        else word += c;
+      } else if (c === '\\' && command[i + 1] === '\n') {
+        // 줄 이음 (역슬래시와 줄바꿈): 셸은 둘 다 지운다
+        i++;
+      } else if (c === '$' && command[i + 1] === '(' && command[i + 2] === '(') {
+        // 산술 $((…)): 안의 <<, (, ;는 명령이 아니다. 낱말의 일부로 둔다 ($가 있어서 알 수 없는 값이 된다)
+        let depth = 0;
+        let j = i + 1;
+        for (; j < command.length; j++) {
+          if (command[j] === '(') depth++;
+          else if (command[j] === ')' && --depth === 0) break;
+        }
+        word += command.slice(i, j + 1);
+        has = true;
+        i = j;
+      } else if (c === '#' && !has) {
+        // 주석: 줄 끝까지 버린다
+        while (i + 1 < command.length && command[i + 1] !== '\n') i++;
+      } else if (c === '<' && command[i + 1] === '<' && command[i + 2] === '<') {
+        // here-string (<<< 낱말): 뒤의 낱말은 입력이다. 본문을 건너뛰는 heredoc이 아니다
+        end();
+        i += 2;
+      } else if (c === '<' && command[i + 1] === '<') {
+        // heredoc (<<END, <<-'END'): 끝 낱말을 읽어 두고, 이 줄이 끝나면 본문을 건너뛴다 (본문은 명령이 아니다)
+        end();
+        i += 2;
+        const tabs = command[i] === '-';
+        if (tabs) i++;
+        while (command[i] === ' ' || command[i] === '\t') i++;
+        let name = '';
+        for (; i < command.length && !/[\s;|&<>()]/.test(command[i]); i++) if (!`'"\\`.includes(command[i])) name += command[i];
+        i--;
+        if (name) docs.push({ end: name, tabs });
+      } else if (c === '<' || c === '>') {
+        // 돌려 보내기(>log, <in)는 낱말을 끊는다
+        end();
+      } else if (c === '\n' && docs.length) {
+        cut();
+        for (const doc of docs.splice(0)) {
+          for (;;) {
+            const next = command.indexOf('\n', i + 1);
+            const line = command.slice(i + 1, next < 0 ? command.length : next);
+            i = next < 0 ? command.length : next;
+            if ((doc.tabs ? line.replace(/^\t+/, '') : line) === doc.end || next < 0) break;
+          }
+        }
+      } else if (c === '"' || c === "'") {
+        quote = c;
+        has = true;
+      } else if (c === '\\' && i + 1 < command.length) {
+        word += command[++i];
+        has = true;
+      } else if (c === '`' && (tick || !word)) {
+        // 낱말 첫머리의 명령 치환(`muwi node x start`): 안도 명령이다. 낱말 가운데의 것(MUWI_WORK=`cat f`)은 낱말의 일부로 둔다 (알 수 없는 값이 된다)
+        tick = !tick;
+        cut();
+      } else if (c === '(' && command[i + 1] === '(' && !has) {
+        // 산술 명령 ((…)): 안의 <<, ;는 명령이 아니다. 짝이 맞는 ))까지 낱말 하나로 둔다
+        let d = 0;
+        let j = i;
+        for (; j < command.length; j++) {
+          if (command[j] === '(') d++;
+          else if (command[j] === ')' && --d === 0) break;
+        }
+        word += command.slice(i, j + 1);
+        has = true;
+        i = j;
+      } else if (c === ';' || c === '\n' || c === '|' || c === '(' || c === ')') {
+        if (inner && c === '(') depth++;
+        else if (inner && c === ')' && depth-- === 0) {
+          cut();
+          return i;
+        }
+        cut();
+      } else if (c === '&' && command[i - 1] !== '>' && command[i + 1] !== '>') {
+        // 2>&1, &>처럼 출력을 돌려 보내는 것은 끊지 않는다
+        cut();
+      } else if (/\s/.test(c)) {
+        end();
+      } else {
+        word += c;
+        has = true;
       }
-    } else if (c === '"' || c === "'") {
-      quote = c;
-      has = true;
-    } else if (c === '\\' && i + 1 < command.length) {
-      word += command[++i];
-      has = true;
-    } else if (c === '`' && (tick || !word)) {
-      // 낱말 첫머리의 명령 치환(`muwi node x start`): 안도 명령이다. 낱말 가운데의 것(MUWI_WORK=`cat f`)은 낱말의 일부로 둔다 (알 수 없는 값이 된다)
-      tick = !tick;
-      cut();
-    } else if (c === ';' || c === '\n' || c === '|' || c === '(' || c === ')') {
-      cut();
-    } else if (c === '&' && command[i - 1] !== '>' && command[i + 1] !== '>') {
-      // 2>&1, &>처럼 출력을 돌려 보내는 것은 끊지 않는다
-      cut();
-    } else if (/\s/.test(c)) {
-      end();
-    } else {
-      word += c;
-      has = true;
     }
-  }
-  cut();
+    cut();
+    return command.length;
+  };
+  scan(0, false);
   return out;
 }
 
@@ -223,6 +254,8 @@ function xargsFills(words: string[]): string | undefined {
   }
   return undefined;
 }
+/** 폴더를 값으로 받는 옵션 (pnpm -C ~/work/muwi start dev): 그 값이 muwi로 끝나는 경로여도 muwi를 실행하는 것이 아니다 */
+const DIR_OPTIONS = new Set(['-C', '--dir', '--prefix', '--cwd', '--cd']);
 /** 셸을 새로 띄워 명령 글을 실행한다 (sh -c '…', bash -lc "…"). 그 글도 읽는다 */
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
 /**
@@ -301,7 +334,7 @@ function scanStarts(command: string, exported: string | undefined, at: { joins: 
       continue;
     }
     if (words[0] === 'unset' && words.includes('MUWI_WORK')) exported = undefined;
-    const atMuwi = words.findIndex(w => w === 'muwi' || w.endsWith('/muwi'));
+    const atMuwi = words.findIndex((w, i) => (w === 'muwi' || w.endsWith('/muwi')) && !DIR_OPTIONS.has(words[i - 1]));
     if (atMuwi < 0 || !leadsTo(words.slice(0, atMuwi))) continue;
     filled = xargsFills(words.slice(0, atMuwi));
     const pos: string[] = [];
@@ -578,19 +611,22 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     }
     // 차례를 마칠 때 도구가 뒤에서 도는 일을 알려 주면: 거기 없는 서브에이전트는 끝났다 (API 오류, 사람이 작업 창에서 멈췄다 등 끝을 알리지 않았어도).
     // 세션이 앞에서 띄운 서브에이전트는 차례가 끝나기 전에 끝난다. 뒤에서 도는 서브에이전트가 앞에서 띄운 것(중첩)은 목록에 없다: 부모가 돌고 그 자신이 끝나지 않았으면 돈다.
-    // 도는 서브에이전트는 표시 시각을 새로 한다 (셸·읽기 없이 오래 도는 서브에이전트를 12시간 뒤에 끝난 것으로 보지 않게). 끝난 뒤로 간 명령이 남긴 시작도 버린다
+    // 목록에 있는(또는 그 아래에서 도는) 서브에이전트는 표시 시각을 새로 한다 (셸·읽기 없이 오래 도는 서브에이전트를 12시간 뒤에 끝난 것으로 보지 않게).
+    // 목록에 넣지 않는 teammate(와 그 아래)는 끝내지 않지만 시각도 새로 하지 않는다: 끝을 알리지 않고 끝난 teammate는 자신의 소식이 12시간 없으면 끝난 것으로 본다.
+    // 끝난 뒤로 간 명령이 남긴 시작도 버린다
     if (h.kind === 'turn-end' && h.background) {
       const listed = new Set(h.background.map(agentName));
       // 목록에 있는 서브에이전트는 표시가 오래돼 믿지 않게 됐어도(셸·읽기 없이 12시간 넘게 돈다) 시각을 새로 한다
       for (const a of listed) refreshAgent(dir, key, a);
-      const alive = (a: string, depth = 0): boolean => {
-        if (listed.has(a) || h.unlisted?.(a)) return true;
+      /** 그 서브에이전트나 그것을 띄운 서브에이전트(중첩. 부모가 돌고 그 자신이 끝나지 않았다)가 ok인가 */
+      const up = (a: string, ok: (x: string) => boolean, depth = 0): boolean => {
+        if (ok(a)) return true;
         const parent = depth < 8 ? h.parentOf?.(a) : undefined;
-        return parent !== undefined && alive(agentName(parent), depth + 1);
+        return parent !== undefined && up(agentName(parent), ok, depth + 1);
       };
       for (const a of runningAgents(dir, key)) {
-        if (alive(a)) refreshAgent(dir, key, a);
-        else agentEnded(dir, key, a, undefined, patch, env);
+        if (up(a, x => listed.has(x))) refreshAgent(dir, key, a);
+        else if (!up(a, x => h.unlisted?.(x) === true)) agentEnded(dir, key, a, undefined, patch, env);
       }
       settleBackground(dir, key, new Set(h.background));
     }

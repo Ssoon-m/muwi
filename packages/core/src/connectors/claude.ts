@@ -94,7 +94,7 @@ export function runningParent(transcript: string, agent: string): string | undef
 /**
  * 차례 끝의 뒤에서 도는 일 목록에 넣지 않는 종류로 떴고 끝났다고 적히지 않았나. Claude Code의 teammate(taskKind in_process_teammate)는
  * 일의 id가 서브에이전트의 id와 달라서 목록에 없다. teammate의 meta.json에는 끝났다는 표시가 남지 않는다: 그 teammate는 끝을 알리는 훅,
- * 세션의 끝, 12시간 소식 없음으로 끝난다
+ * 세션의 끝, 12시간 소식 없음으로 끝난다 (차례 끝에 시각을 새로 하지 않는다. teammate 자신의 셸 명령·읽기가 새로 한다)
  */
 export function unlistedAgent(transcript: string, agent: string): boolean {
   try {
@@ -137,7 +137,8 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
     // 띄우지 못했으면(실패, 거절) 끝난 것이다
     const task = event === 'PostToolUse' && typeof payload.tool_response?.backgroundTaskId === 'string' && payload.tool_response.backgroundTaskId ? (payload.tool_response.backgroundTaskId as string) : undefined;
     const background = event === 'PostToolUse' && (bg || Boolean(task));
-    return { ...who, kind: 'after-command', ...(use ? { use } : {}), ...(background ? { background: true as const } : {}), ...(task ? { task } : {}), ...(event === 'PostToolUse' ? { ran: true as const } : {}) };
+    // 실행됐다 (ran): 끝났거나, 실패했어도 앞에서 돈 명령은 실행됐다 (떼어 낸 부분이 돌 수 있다). 뒤에서 돌게 부른 명령의 실패는 뜨지 못한 것이다
+    return { ...who, kind: 'after-command', ...(use ? { use } : {}), ...(background ? { background: true as const } : {}), ...(task ? { task } : {}), ...(event === 'PostToolUse' || (event === 'PostToolUseFailure' && !bg) ? { ran: true as const } : {}) };
   }
 
   if (event === 'SessionStart') return { ...who, kind: 'session-start', ...(payload.source === 'compact' ? { resumed: 'compact' as const } : {}) };
