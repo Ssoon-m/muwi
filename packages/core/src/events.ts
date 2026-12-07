@@ -670,7 +670,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
       }
       // 함께 끊긴 서브에이전트(앞에서 돌던 것)를 도구가 알아볼 수 있으면 끝난 것으로 적는다 (다음 말까지 작업 중으로 남지 않게)
       if (h.endedAgent) {
-        for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, { tool: h.tool, hooked: nowIso() }, env);
+        for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, { tool: h.tool, hooked: nowIso() }, env, false, true);
       }
     }
     return {};
@@ -717,7 +717,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     if (h.kind === 'turn-end') dropStarting(dir, key, { self: true });
     // 끝을 알리지 않고 끝난 서브에이전트(사람이 Esc로 끊었다)를 도구가 알아볼 수 있으면 끝난 것으로 적는다
     if (h.endedAgent) {
-      for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, patch, env);
+      for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, patch, env, false, true);
     }
     // 차례를 마칠 때 도구가 뒤에서 도는 일을 알려 주면: 거기 없는 서브에이전트는 끝났다 (API 오류, 사람이 작업 창에서 멈췄다 등 끝을 알리지 않았어도).
     // 세션이 앞에서 띄운 서브에이전트는 차례가 끝나기 전에 끝난다. 뒤에서 도는 서브에이전트가 앞에서 띄운 것(중첩)은 목록에 없다: 부모가 돌고 그 자신이 끝나지 않았으면 돈다.
@@ -761,7 +761,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     if (!agent) return {};
     // 세션이 멈춘 일이 이 세션에 돈다고 적힌 서브에이전트가 아니면(뒤에서 도는 셸, 이미 끝난 서브에이전트) 적지 않는다
     if (h.stopped && !runningAgents(dir, key).includes(agentName(agent))) return {};
-    agentEnded(dir, key, agent, h.agentKind, patch, env, h.idle);
+    agentEnded(dir, key, agent, h.agentKind, patch, env, h.idle, Boolean(h.stopped));
     return {};
   }
 
@@ -771,17 +771,21 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
 
 /**
  * 서브에이전트가 끝났다 (SubagentStop, 세션이 TaskStop으로 멈췄다, 끊긴 것을 대화 기록으로 알아봤다).
- * 끝난 것은 돈다는 표시가 있었을 때만 적는다 (TaskStop 뒤에 SubagentStop도 오면 두 번 적지 않게)
+ * 끝난 것은 돈다는 표시가 있었을 때만 적는다 (TaskStop 뒤에 SubagentStop도 오면 두 번 적지 않게).
+ * agent는 id이거나 표시 파일 이름이다 (차례 끝의 목록, 대화 기록으로 끝낼 때. 쓸 수 없는 글자를 바꾼 이름): 항목과 세션의 기록은 이름으로 찾는다.
+ * stopped: 세션이 멈췄거나(TaskStop) 사람이 끊었다(Esc). 그 뒤에 늦게 처리된 그 서브에이전트의 "곧 시작한다"를 믿지 않는다
  */
-function agentEnded(dir: string, key: string, agent: string, kind: string | undefined, patch: Partial<Session>, env: NodeJS.ProcessEnv, idle = false) {
+function agentEnded(dir: string, key: string, agent: string, kind: string | undefined, patch: Partial<Session>, env: NodeJS.ProcessEnv, idle = false, stopped = false) {
   // 쉬는 teammate는 다시 일할 수 있다: 끝난 것으로 적되, 다음 소식에서 곧바로 다시 뜬 것으로 적게 둔다 (방금 끝난 표시를 남기지 않는다)
-  const had = markAgent(dir, key, agent, false, !idle);
+  const had = markAgent(dir, key, agent, false, !idle, stopped);
   // 끝난 서브에이전트가 "곧 시작한다"고 남긴 것(실행되지 않은 muwi node … start)은 버린다.
   // 남겨 두면 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다
   dropStarting(dir, key, { agent });
   const session = touchSession(dir, key, patch, env);
   // 끝은 그 서브에이전트가 노드에 붙었던 작업에 적는다 (그사이 세션이 다른 작업으로 옮겼어도). 모르면 세션이 붙은 작업
-  const work = (session.agents?.[agent]?.work && readPlan(dir, session.agents[agent].work) ? session.agents[agent].work : undefined) ?? session.work;
+  const id = session.agents?.[agent] ? agent : Object.keys(session.agents ?? {}).find(a => agentName(a) === agentName(agent));
+  const was = id ? session.agents![id].work : undefined;
+  const work = (was && readPlan(dir, was) ? was : undefined) ?? session.work;
   const plan = work ? readPlan(dir, work) : null;
   if (had && work && plan) appendEvent(dir, work, { type: 'agent', agent, what: 'stop', ...(kind ? { kind } : {}) }, key);
 }

@@ -114,16 +114,21 @@ const recent = (file: string, now = Date.now()) => now - fs.statSync(file).mtime
  */
 export const ENDED_MS = 2 * 60_000;
 const ENDED = '.ended';
+/** 끝 표시에 붙는 말: 세션이 멈췄거나(TaskStop) 사람이 끊었다(Esc) */
+const STOPPED = 'stopped';
 const endedFile = (dir: string, key: string, agent: string) => path.join(agentsDir(dir, key), ENDED, fileName(agent));
 
 /**
  * 방금(ENDED_MS 안) 끝난 것으로 적은 그 서브에이전트의 끝 시각. 아니면 undefined.
- * 끝으로 적은 뒤에 그 서브에이전트가 명령을 실행하려 한다(그 뒤에 남긴 "곧 시작한다"가 있다)면 끝나지 않은 것이다 (다른 훅이 SubagentStop을 막았다)
+ * 끝으로 적은 뒤에 그 서브에이전트가 명령을 실행하려 한다(그 뒤에 남긴 "곧 시작한다"가 있다)면 끝나지 않은 것이다 (다른 훅이 SubagentStop을 막았다).
+ * 세션이 멈췄거나(TaskStop) 사람이 끊은(Esc) 서브에이전트는 끝난 것이다 (그 뒤의 것은 멈추기 직전에 부른 명령의 훅이 늦게 처리된 것이다): undefined
  */
 export function endedAt(dir: string, key: string, agent: string): number | undefined {
   if (!endedRecently(dir, key, agent)) return undefined;
   try {
-    const at = Date.parse(fs.readFileSync(endedFile(dir, key, agent), 'utf8').trim());
+    const [stamp, how] = fs.readFileSync(endedFile(dir, key, agent), 'utf8').trim().split(/\s+/);
+    if (how === STOPPED) return undefined;
+    const at = Date.parse(stamp);
     return Number.isNaN(at) ? undefined : at;
   } catch {
     return undefined;
@@ -154,7 +159,7 @@ export function refreshAgent(dir: string, key: string, agent: string) {
  * (같은 서브에이전트의 첫 훅이 동시에 와도 뜬 것을 한 번만 적게). 끝난 것은 표시가 있었으면 true (끝을 두 번 알려도 한 번만 적게).
  * 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다)
  */
-export function markAgent(dir: string, key: string, agent: string, up: boolean, guard = true): boolean {
+export function markAgent(dir: string, key: string, agent: string, up: boolean, guard = true, stopped = false): boolean {
   const file = path.join(agentsDir(dir, key), fileName(agent));
   try {
     if (!up && guard) {
@@ -162,7 +167,15 @@ export function markAgent(dir: string, key: string, agent: string, up: boolean, 
       try {
         const ended = path.join(agentsDir(dir, key), ENDED);
         fs.mkdirSync(ended, { recursive: true });
-        fs.writeFileSync(path.join(ended, fileName(agent)), nowIso() + '\n');
+        // 멈춘 것으로 적은 끝은 뒤이어 온 끝 훅(SubagentStop)이 덮지 않는다
+        const mark = path.join(ended, fileName(agent));
+        let how = stopped ? ` ${STOPPED}` : '';
+        try {
+          if (!how && Date.now() - fs.statSync(mark).mtimeMs < ENDED_MS && fs.readFileSync(mark, 'utf8').trim().endsWith(` ${STOPPED}`)) how = ` ${STOPPED}`;
+        } catch {
+          // 아직 없다
+        }
+        fs.writeFileSync(mark, `${nowIso()}${how}\n`);
         const now = Date.now();
         for (const name of fs.readdirSync(ended)) {
           try {
@@ -388,7 +401,7 @@ export function dropStarting(dir: string, key: string, which: { agent?: string; 
       const s = readJson<Starting>(path.join(folder, name));
       if (!s) continue;
       const drop =
-        which.agent !== undefined ? s.agent === which.agent
+        which.agent !== undefined ? s.agent !== undefined && agentName(s.agent) === agentName(which.agent)
         : which.use !== undefined ? s.use === which.use && !(which.keepBackground && backgrounded(dir, key, s))
         : Boolean(which.self && !s.agent && !backgrounded(dir, key, s));
       if (drop && takeStarting(path.join(folder, name))) dropped.push(s);

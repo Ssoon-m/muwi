@@ -2525,6 +2525,87 @@ test('세션이 다른 작업의 노드를 시작하는 명령이 권한 확인�
   assert.equal(readSession(s.dir, 'lead')!.work, 'w2');
 });
 
+test('서브에이전트가 읽지 못하는 꼴로 --sub 없이 다른 작업의 노드를 시작해도, 세션을 그 작업으로 옮기지 않고 그 서브에이전트를 후보로 적는다', () => {
+  const s = setup([{ id: 'a' }]);
+  clock.now = () => new Date();
+  const stamp = new Date().toISOString();
+  writePlan(s.dir, { work: 'w2', createdAt: stamp, updatedAt: stamp, nodes: [{ id: 'x', title: 'x', after: [], status: 'todo' }] });
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.node('a', 'doing', 'lead');
+  s.sub.start('ag1');
+  s.hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `eval 'muwi node x start --work w2'` }, tool_use_id: 'tuE', agent_id: 'ag1' }, 'command');
+  const muwi = (args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env: { PATH: process.env.PATH ?? '', HOME: s.dir, MUWI_DIR: s.dir, MUWI_SESSION: 'lead' }, encoding: 'utf8' });
+  const r = muwi(['node', 'x', 'start', '--work', 'w2']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readSession(s.dir, 'lead')!.work, 'w1');
+  assert.match(r.stdout, /w2에 붙이지 않았어요/);
+  const e = readEvents(s.dir, 'w2').findLast(x => x.type === 'node' && x.node === 'x' && x.status === 'doing') as { agent?: string; maybe?: string[] };
+  assert.deepEqual([e.agent, e.maybe], [undefined, ['ag1']]);
+  // 세션이 ag1을 기다리며 차례를 끝내도 하던 노드는 멈춤이 아니다
+  s.hook({ hook_event_name: 'Stop', background_tasks: [{ id: 'ag1', type: 'subagent', status: 'running', description: 'r' }] });
+  assert.deepEqual([s.of('a').quiet, s.of('a').subLive], [undefined, true]);
+});
+
+test('파일 이름에 쓸 수 없는 글자가 든 서브에이전트를 차례 끝의 목록으로 끝낼 때도, 그 서브에이전트가 맡은 작업에 끝을 적고 남긴 시작을 버린다', () => {
+  const s = setup([{ id: 'a' }]);
+  writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'y', title: 'y', after: [], status: 'todo' }, { id: 'z', title: 'z', after: ['y'], status: 'todo' }] });
+  at(1);
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.node('a', 'doing', 'lead');
+  const id = 'ag/1:x';
+  s.sub.start(id);
+  s.sub.runs(id, 'muwi node y start --work w2');
+  assert.ok(markNode(s.dir, 'w2', 'y', 'doing', undefined, 'lead', ENV));
+  // 다음 시작을 남긴 채(실행되지 않았다) 끝난다
+  s.sub.runs(id, 'muwi node z start --work w2');
+  at(2);
+  s.hook({ hook_event_name: 'Stop', background_tasks: [] });
+  const stops = (work: string) => readEvents(s.dir, work).filter(e => e.type === 'agent' && (e as { what: string }).what === 'stop').length;
+  assert.deepEqual([stops('w2'), stops('w1')], [1, 0]);
+  const folder = path.join(s.dir, '.subagents', 'lead', '.starting');
+  assert.deepEqual(fs.readdirSync(folder).filter(n => !n.startsWith('.')), []);
+});
+
+test('시작의 후보인 서브에이전트가 자기가 시작한 다른 노드를 하는 중이면, 그 서브에이전트의 기록을 이 노드로 옮기지 않는다 (skill 읽기와 끝은 그 노드에 붙는다)', () => {
+  const s = setup([{ id: 'x' }]);
+  writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'y', title: 'y', after: [], status: 'todo' }] });
+  at(1);
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.sub.start('ag1');
+  s.sub.runs('ag1', 'muwi node y start --work w2');
+  assert.ok(markNode(s.dir, 'w2', 'y', 'doing', undefined, 'lead', ENV));
+  // ag1이 w1의 x도 시작하겠다고 남기고 권한 확인을 기다린다. 그사이 세션이 x를 시작한다
+  s.sub.runs('ag1', 'muwi node x start --work w1');
+  s.hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'muwi node x start' }, tool_use_id: 'tuX' }, 'command');
+  assert.ok(markNode(s.dir, 'w1', 'x', 'doing', undefined, 'lead', ENV));
+  const e = readEvents(s.dir, 'w1').findLast(y => y.type === 'node' && y.node === 'x' && y.status === 'doing') as { agent?: string; maybe?: string[] };
+  assert.deepEqual([e.agent, e.maybe], [undefined, ['ag1']]);
+  assert.deepEqual(readSession(s.dir, 'lead')!.agents?.ag1, { work: 'w2', node: 'y', attempt: 1, own: true });
+  // y를 끝낸 뒤의 후보는 이 노드로 옮긴다
+  assert.ok(markNode(s.dir, 'w2', 'y', 'done', 'ok', 'lead', ENV, { sub: true }));
+  s.sub.runs('ag1', 'muwi node x start --work w1');
+  s.hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'muwi node x start' }, tool_use_id: 'tuX2' }, 'command');
+  assert.ok(markNode(s.dir, 'w1', 'x', 'doing', undefined, 'lead', ENV));
+  assert.deepEqual(readSession(s.dir, 'lead')!.agents?.ag1, { work: 'w1', node: 'x', attempt: 1, own: true });
+});
+
+test('TaskStop으로 멈춘 서브에이전트가 멈춘 뒤에 늦게 남긴 시작은 믿지 않는다 (다른 훅이 SubagentStop을 막아 계속 일하는 것과 다르다)', () => {
+  const s = setup([{ id: 'x' }]);
+  at(1);
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.sub.start('ag1');
+  s.hook({ hook_event_name: 'PostToolUse', tool_name: 'TaskStop', tool_input: { task_id: 'ag1' }, tool_response: {} });
+  // 멈추기 직전에 부른 명령의 훅이 늦게 처리된다
+  at(2);
+  s.sub.runs('ag1', 'muwi node x start --work w1');
+  assert.deepEqual(starting(s.dir, 'lead'), []);
+  // 뒤이어 온 끝 훅(SubagentStop)도 멈춘 것을 지우지 않는다
+  s.sub.stop('ag1');
+  at(3);
+  s.sub.runs('ag1', 'muwi node x start --work w1');
+  assert.deepEqual(starting(s.dir, 'lead'), []);
+});
+
 test('meta.json에 taskKind가 적힌 에이전트(teammate 말고 모르는 종류도)는 끝났다고 적히지 않았으면 차례 끝의 목록에 없어도 끝내지 않는다', () => {
   const s = setup([{ id: 'x' }]);
   const talks = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-transcript-'));

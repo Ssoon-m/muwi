@@ -76,6 +76,13 @@ function attemptAgent(dir: string, work: string, node: PlanNode, key: string | n
   return last?.type === 'node' && last.session === key && (last.attempt ?? 1) === attempt ? last.agent : undefined;
 }
 
+/** 그 서브에이전트가 자기가 시작한 다른 노드(rec)를 아직 하는 중인가 */
+function doingElsewhere(dir: string, agent: string, rec: { work: string; node: string; own: boolean } | undefined, work: string, id: string): boolean {
+  if (!rec?.own || (rec.work === work && rec.node === id)) return false;
+  const other = readPlan(dir, rec.work)?.nodes.find(n => n.id === rec.node);
+  return other?.status === 'doing' && other.by?.agent === agent;
+}
+
 /**
  * 노드의 상태를 바꾸고 사건 기록에 한 줄 남긴다. 작업이나 노드가 없으면 null.
  * 순서는 보지 않는다. 앞 노드가 끝나지 않아도 시작할 수 있고, 그렇게 시작했다고 따로 말하지 않는다
@@ -105,12 +112,17 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   const maybe = hooked
     ? [...new Set(candidates.flatMap(s => (s.agent && s.agent !== hooked ? [s.agent] : [])))]
     : pending ? [...new Set(candidates.flatMap(s => (s.agent && s.work === pending.work ? [s.agent] : [])))] : [];
+  // 쓴 항목이 없는데, 훅이 읽지 못한 꼴로 muwi 시작일 수 있는 명령을 지금 실행하는 서브에이전트가 있다 (세션 자신의 그런 명령은 없다):
+  // 이 시작은 그 서브에이전트의 것일 수 있다 (eval '…'로 시작하며 --sub를 빠뜨렸다). 세션의 것으로 적고 그 서브에이전트들을 후보로 함께 적는다
+  const unreadOnly = status === 'doing' && !pending && !o.sub && !all.some(s => s.node === UNREAD_NODE && !s.agent)
+    ? [...new Set(all.flatMap(s => (s.node === UNREAD_NODE && s.agent ? [s.agent] : [])))]
+    : [];
   // 부른 쪽에 실제로 쓴 항목을 알린다 (muwi node … start가 세션을 그 작업에 붙일지 이것으로 가른다).
-  // unsure: 세션 자신의 항목을 썼는데 같은 자리에 서브에이전트의 항목도 있다 (누구의 시작인지 모른다)
+  // unsure: 세션 자신의 항목을 썼는데 같은 자리에 서브에이전트의 항목도 있거나, 쓴 항목 없이 읽지 못한 서브에이전트의 명령이 돈다 (누구의 시작인지 모른다)
   if (o.took) {
     o.took.entry = Boolean(pending);
     o.took.agent = hooked;
-    o.took.unsure = !hooked && maybe.length > 0;
+    o.took.unsure = (!hooked && maybe.length > 0) || unreadOnly.length > 0;
   }
   // 서브에이전트의 항목을 썼는데 같은 노드에 세션 자신의 항목(그 작업이나 *)도 있으면, 이 명령이 세션 자신의 것이었을 수 있다
   // (서브에이전트의 시작 명령이 권한 확인을 기다리는 사이 세션이 작업을 명령으로 알 수 없는 반복문으로 같은 노드를 시작했다).
@@ -127,7 +139,7 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   const unread = pending ? [...new Set(all.flatMap(s => (s.node === UNREAD_NODE && s.agent && s.agent !== hooked ? [s.agent] : [])))] : [];
 
   // 부른 쪽이 준 후보(o.maybe): 다른 작업에 같은 id를 계획하고 작업 없이 시작하겠다고 남긴 서브에이전트 (plannedWork). 이 노드의 것으로 옮기지는 않는다
-  const maybes = [...new Set([...maybe, ...guessed, ...unread, ...(status === 'doing' ? (o.maybe ?? []) : [])])];
+  const maybes = [...new Set([...maybe, ...guessed, ...unread, ...unreadOnly, ...(status === 'doing' ? (o.maybe ?? []) : [])])];
 
   const plan = withLock(workDir(dir, work), () => {
     const plan = readPlan(dir, work);
@@ -172,12 +184,15 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
 
   // 서브에이전트가 직접 시작했으면 그 서브에이전트의 노드로 적어 둔다. 그 뒤에 읽는 skill이 이 노드에 붙고, 그 서브에이전트가 끝나면 끝을 이 작업에 적는다.
   // 돈다는 표시는 여기서 만들지 않는다: 명령을 실행하기 전에 훅이 이미 적었고, 그사이 끝났으면(멈췄다) 되살리지 않는다
-  // 이 시작의 후보(maybe)인 서브에이전트도 이 노드의 것으로 옮긴다: 같은 노드를 시작하겠다고 남겼으므로 세션이 하던 다른 노드를 도운 것이 아니다
+  // 이 시작의 후보(maybe)인 서브에이전트도 이 노드의 것으로 옮긴다: 같은 노드를 시작하겠다고 남겼으므로 세션이 하던 다른 노드를 도운 것이 아니다.
+  // 다만 그 후보가 자기가 시작한 다른 노드를 아직 하는 중이면 옮기지 않는다 (그 서브에이전트의 skill 읽기와 끝은 그 노드에 붙는다)
   const node = plan?.nodes.find(n => n.id === id);
   if (key && node && (hooked || (status === 'doing' && maybe.length))) {
     touchSession(dir, key, old => {
       const agents = { ...(old?.agents ?? {}) };
-      for (const a of [...(hooked ? [hooked] : []), ...maybe]) agents[a] = { work, node: id, attempt: node.attempt ?? 1, own: true };
+      const mark = { work, node: id, attempt: node.attempt ?? 1, own: true };
+      if (hooked) agents[hooked] = mark;
+      for (const a of maybe) if (a !== hooked && !doingElsewhere(dir, a, old?.agents?.[a], work, id)) agents[a] = mark;
       return { agents };
     }, env);
   }
