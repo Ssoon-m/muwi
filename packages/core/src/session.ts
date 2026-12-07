@@ -49,6 +49,11 @@ export type Session = {
   starting?: Record<string, { agent: string; at: string }>;
   /** 이 세션의 서브에이전트가 하는 노드(own) 또는 뜰 때 세션이 하고 있던 노드(도운 노드) */
   agents?: Record<string, Where & { work: string; own: boolean }>;
+  /**
+   * 아직 끝나지 않은 서브에이전트와, 그 시작을 적은 작업. 끝도 그 작업에 적는다.
+   * 그사이 세션이 다른 작업으로 옮겨 가도 시작한 작업에 끝이 남아야 그 노드가 계속 "서브에이전트가 일하는 중"으로 남지 않는다
+   */
+  subs?: Record<string, string[]>;
   startedAt: string;
   seenAt: string;
 };

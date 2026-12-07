@@ -545,3 +545,27 @@ test('서브에이전트가 하는 노드: 서브에이전트가 끝나기 전�
   at(5); s.sub.start('ag1');
   assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], [undefined, true]);
 });
+
+test('서브에이전트가 끝나기 전에 세션이 다른 작업으로 옮겨 가도, 끝은 서브에이전트가 시작한 작업에 적힌다', () => {
+  const s = setup([{ id: 'ra', run: 'subagent' }]);
+  at(1); s.sub.start('ag1'); s.sub.runs('ag1', 'muwi node ra start'); s.node('ra', 'doing', 'lead');
+  assert.equal(s.of('ra').subLive, true);
+  assert.deepEqual(readSession(s.dir, 'lead')?.subs, { ag1: ['w1'] });
+  // 세션이 다른 작업의 계획을 적고 그 작업으로 옮겨 갔다. 서브에이전트는 w1의 노드를 끝내지 않고 끝났다
+  at(2);
+  writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'x', title: 'x', after: [], status: 'todo' }] });
+  attach(s.dir, 'lead', 'w2', ENV);
+  at(3); s.sub.stop('ag1');
+  // 끝이 w1에 남아서 그 노드는 더는 "서브에이전트가 일하는 중"이 아니다. w2에는 이 서브에이전트의 기록이 없다
+  assert.equal(s.of('ra').subLive, undefined);
+  assert.deepEqual(readEvents(s.dir, 'w2').filter(e => e.type === 'agent'), []);
+  assert.deepEqual(readEvents(s.dir, 'w1').filter(e => e.type === 'agent').map(e => e.type === 'agent' && e.what), ['start', 'stop']);
+  assert.deepEqual(readSession(s.dir, 'lead')?.subs, {});
+});
+
+test('시작을 기억하지 못한 서브에이전트(이 판 전에 뜬 것)의 끝은 전처럼 세션이 붙어 있는 작업에 적는다', () => {
+  const s = setup([{ id: 'ra', run: 'subagent' }]);
+  at(1); appendEvent(s.dir, s.work, { type: 'agent', agent: 'old1', what: 'start' }, 'lead');
+  at(2); s.sub.stop('old1');
+  assert.deepEqual(readEvents(s.dir, 'w1').filter(e => e.type === 'agent').map(e => e.type === 'agent' && e.what), ['start', 'stop']);
+});

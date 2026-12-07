@@ -266,17 +266,28 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
   if (h.kind === 'subagent-start' || h.kind === 'subagent-end') {
     if (!agent) return {};
     const session = touchSession(dir, key, patch, env);
-    const plan = session.work ? readPlan(dir, session.work) : null;
-    if (session.work && plan) {
-      const kind = h.agentKind;
-      if (h.kind === 'subagent-start') {
-        // 뜨는 순간에 이 세션이 하고 있던 노드를 같이 적는다. 그 노드를 도운 서브에이전트로 본다
-        const where = whereNow(plan, session);
-        appendEvent(dir, session.work, { type: 'agent', agent, what: 'start', ...(kind ? { kind } : {}), ...where }, key);
-        if (where.node && !session.agents?.[agent]?.own) {
-          touchSession(dir, key, { agents: { ...(session.agents ?? {}), [agent]: { work: session.work, ...where, own: false } } }, env);
-        }
-      } else appendEvent(dir, session.work, { type: 'agent', agent, what: 'stop', ...(kind ? { kind } : {}) }, key);
+    const kind = h.agentKind;
+    if (h.kind === 'subagent-start') {
+      const plan = session.work ? readPlan(dir, session.work) : null;
+      if (!session.work || !plan) return {};
+      // 뜨는 순간에 이 세션이 하고 있던 노드를 같이 적는다. 그 노드를 도운 서브에이전트로 본다
+      const where = whereNow(plan, session);
+      appendEvent(dir, session.work, { type: 'agent', agent, what: 'start', ...(kind ? { kind } : {}), ...where }, key);
+      const subs = { ...(session.subs ?? {}), [agent]: [...new Set([...(session.subs?.[agent] ?? []), session.work])] };
+      const helped = where.node && !session.agents?.[agent]?.own;
+      touchSession(dir, key, { subs, ...(helped ? { agents: { ...(session.agents ?? {}), [agent]: { work: session.work, ...where, own: false } } } : {}) }, env);
+      return {};
+    }
+    // 끝은 시작을 적은 작업에 적는다. 그사이 세션이 다른 작업으로 옮겨 갔어도 그렇다.
+    // 시작을 기억하지 못한 서브에이전트(이 판 전에 뜬 것)는 전처럼 지금 붙어 있는 작업에 적는다
+    const works = session.subs?.[agent] ?? (session.work ? [session.work] : []);
+    for (const work of works) {
+      if (readPlan(dir, work)) appendEvent(dir, work, { type: 'agent', agent, what: 'stop', ...(kind ? { kind } : {}) }, key);
+    }
+    if (session.subs?.[agent]) {
+      const subs = { ...session.subs };
+      delete subs[agent];
+      touchSession(dir, key, { subs }, env);
     }
     return {};
   }
