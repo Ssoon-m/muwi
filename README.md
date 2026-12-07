@@ -6,7 +6,7 @@ AI에게 일을 맡기면 AI가 그 일의 진행 계획을 스스로 짜고, �
 
 ![muwi 그래프: 서브에이전트가 조사를 끝내고, 새 세션 둘이 화면 구현(In progress)과 API 연결(Needs you)을 맡은 작업. 오른쪽은 고른 노드의 기록](docs/panel.png)
 
-muwi는 AI 도구와 [Herdr 앱](https://herdr.dev)·[Orca](https://orca.dev)에서 동작합니다. AI 도구(Claude Code, Codex, Gemini CLI, Cursor CLI, Copilot CLI, OpenCode 등)에 커넥터를 넣으면 AI가 자기 계획과 진행을 muwi에 적고, Herdr 앱이나 Orca가 그 기록을 그래프로 보여 줍니다. 어느 도구에서나 같은 방법으로 기록합니다. 리뷰는 Codex가, 구현은 Claude Code가 맡는 식으로 도구를 섞어도 작업 하나의 그래프 하나로 보입니다.
+muwi는 AI 도구와 [Herdr 앱](https://herdr.dev)·[Orca](https://orca.dev)·브라우저에서 동작합니다. AI 도구(Claude Code, Codex, Gemini CLI, Cursor CLI, Copilot CLI, OpenCode 등)에 커넥터를 넣으면 AI가 자기 계획과 진행을 muwi에 적고, Herdr 앱이나 Orca, 또는 브라우저(`muwi web`)가 그 기록을 그래프로 보여 줍니다. 어느 도구에서나 같은 방법으로 기록합니다. 리뷰는 Codex가, 구현은 Claude Code가 맡는 식으로 도구를 섞어도 작업 하나의 그래프 하나로 보입니다.
 
 ## muwi를 쓰면 좋은 점
 

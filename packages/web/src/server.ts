@@ -192,10 +192,15 @@ function run(c: Call, o: RunOptions): Promise<Ran> {
       resolve(r);
     };
     // muwi와 그 아래 프로세스를 끝낸다. 띄우지 못한 자식(pid가 없다)에는 보내지 않는다 (pid 없이 보내면 kill(0)이 되어 이 서버의 그룹이 받는다)
+    // POSIX는 그룹의 번호로 보낸다: 그 그룹에 프로세스가 남아 있는 동안 그 번호는 다른 프로세스에 가지 않는다.
+    // Windows는 cmd.exe가 이미 끝났으면 보내지 않는다 (그 번호는 금방 다른 프로세스에 간다. 남은 아래 프로세스는 번호로 안전하게 고를 수 없다)
     const stop = (signal: NodeJS.Signals) => {
       const pid = child.pid;
       if (typeof pid !== 'number') return;
-      if (WIN) return killTree(pid, () => child.kill());
+      if (WIN) {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        return killTree(pid, () => child.kill());
+      }
       try {
         process.kill(-pid, signal);
       } catch {

@@ -118,6 +118,23 @@ export const readLock = (lock: string): string | null => {
  * 잡은 쪽이 끝났거나 멈춰서 남은 잠금(그 pid가 없거나 30초 넘게 그대로)은 치우고 다시 해 본다.
  * 치울 때는 읽은 그대로일 때만 지운다 (그사이 다른 쪽이 새로 잡은 것을 지우지 않게). 잠금을 만들 수 없으면(폴더가 없다, 읽기 전용) 던진다
  */
+/** 그 폴더에 파일을 만들 수 있나 (만들어 보고 지운다). 권한이 없거나 읽기 전용이면 false. 그 밖의 오류는 쓸 수 있는 것으로 본다 */
+export function canWrite(dir: string): boolean {
+  const probe = path.join(dir, `.web.write-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  try {
+    fs.writeFileSync(probe, '', { flag: 'wx' });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return !(code === 'EPERM' || code === 'EACCES' || code === 'EROFS');
+  }
+  try {
+    fs.unlinkSync(probe);
+  } catch {
+    // 남아도 점 파일이라 기록으로 읽히지 않는다
+  }
+  return true;
+}
+
 export function grabLock(lock: string, mine: string): boolean {
   for (let i = 0; i < 10; i++) {
     try {
@@ -125,8 +142,12 @@ export function grabLock(lock: string, mine: string): boolean {
       return true;
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
-      // Windows는 지우는 중인 파일(다른 쪽이 방금 풀었는데 백신이나 다른 쪽이 그 파일을 열고 있다)을 만들 때 EPERM·EACCES·EBUSY를 낸다: 잡혀 있는 것으로 본다
-      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) return false;
+      // Windows는 지우는 중인 파일(다른 쪽이 방금 풀었는데 백신이나 다른 쪽이 그 파일을 열고 있다)을 만들 때 EPERM·EACCES·EBUSY를 낸다: 잡혀 있는 것으로 본다.
+      // 다만 그 폴더에 다른 이름의 파일도 만들지 못하면 쓸 수 없는 폴더다 (읽기 전용, 권한): 던진다 (기다리지 않는다)
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+        if (!canWrite(path.dirname(lock))) throw e;
+        return false;
+      }
       if (code !== 'EEXIST') throw e;
     }
     const held = readLock(lock);

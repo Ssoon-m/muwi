@@ -7,8 +7,23 @@ const token = params.get("t") ?? "";
 const sample = params.has("sample");
 
 const state = { home: "", platform: "macos", version: "" };
-/** 이 페이지 파일을 내놓은 서버의 판 (서버가 index.html에 적는다) */
+/** 이 페이지 파일을 내놓은 서버의 판 (서버가 index.html에 적는다. 적을 때 다듬는다: cleanVersion) */
 const pageVersion = document.querySelector('meta[name="muwi-version"]')?.getAttribute("content") || "";
+/** 서버가 페이지에 판을 적을 때처럼 다듬는다 (server.ts의 withVersion) */
+const cleanVersion = (v) => String(v).replace(/[^A-Za-z0-9.+-]/g, "");
+/** 서버의 판이 달라 다시 불러온 횟수 (이 탭에서). 다시 불러와도 다르면 그만한다 (끝없이 다시 불러오지 않게) */
+const VERSION_RELOADS = "muwi.versionReloads";
+const versionReloads = (value) => {
+  try {
+    if (value === undefined) return Number(sessionStorage.getItem(VERSION_RELOADS) ?? 0);
+    if (value === null) sessionStorage.removeItem(VERSION_RELOADS);
+    else sessionStorage.setItem(VERSION_RELOADS, String(value));
+  } catch {
+    // 저장소를 쓸 수 없으면 센 것으로 본다: 다시 불러오지 않는다
+    return Infinity;
+  }
+  return 0;
+};
 const SHARED = "muwi.shared.";
 const listeners = new Set();
 /** watchFolder로 기다리는 호출들. 서버가 기록이 바뀌었다고 알리면 풀린다 */
@@ -97,11 +112,15 @@ export async function ready() {
     state.platform = /Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux";
   } else {
     Object.assign(state, await hello());
-    // 페이지 파일은 옛 서버에서 받았는데 처음 답한 것이 옮겨 뜬 새 서버다: 새 판의 페이지로 다시 불러온다
-    if (pageVersion && state.version && state.version !== pageVersion) {
-      location.reload();
-      await new Promise(() => {});
-    }
+    // 페이지 파일은 옛 서버에서 받았는데 처음 답한 것이 옮겨 뜬 새 서버다: 새 판의 페이지로 다시 불러온다 (세 번까지)
+    if (pageVersion && state.version && cleanVersion(state.version) !== pageVersion) {
+      const n = versionReloads();
+      if (n < 3) {
+        versionReloads(n + 1);
+        location.reload();
+        await new Promise(() => {});
+      }
+    } else versionReloads(null);
     const wake = () => {
       const now = waiting;
       waiting = [];

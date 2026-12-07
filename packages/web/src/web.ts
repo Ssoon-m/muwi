@@ -270,6 +270,10 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     if (now?.current && now.ok && fits && !gaveUp) {
       // 같은 패키지면 서버가 스스로 이 판으로 옮긴다 (알린다. 낮은 판으로 되돌렸어도)
       if (samePackage(now.root) && now.version !== VERSION) return { ...now, started: false, moving: VERSION };
+      // 다른 패키지의 서버인데 그 패키지가 이 판보다 낮지 않은 판으로 올라가 있으면, 그 서버가 곧 스스로 그 판으로 옮긴다 (옮기기를 그만두지 않았으면):
+      // 바꿔 띄우지 않고 알린다. 이 판으로 바꿔 띄우면 그 서버가 더 높은 판으로 옮겨 가지 못한다
+      const disk = now.root && !samePackage(now.root) ? versionAt(now.root) : undefined;
+      if (disk && disk !== now.version && now.gaveUp !== disk && !olderThan(disk, VERSION)) return { ...now, started: false, moving: disk };
       // 다른 패키지의 서버는 더 낮은 판일 때만 바꿔 띄운다 (아래)
       if (!olderThan(now.version, VERSION)) return { ...now, started: false };
     }
@@ -332,8 +336,11 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const why = failed ?? (lastLog(dir, from) || `${ms / 1000}초 안에 뜨지 않았어요`);
     let backFailed = false;
     if (back && fs.existsSync(back)) {
-      const again = await waitUp(dir, spawnServer(dir, env, chosen, keep, back));
+      const revived = spawnServer(dir, env, chosen, keep, back);
+      const again = await waitUp(dir, revived);
       if (again) return { ...again, started: true, fellBack: why };
+      // 되살린 서버도 기다린 동안 뜨지 않았으면 끈다 (둘 다 띄우지 못했다고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)
+      stopChild(revived);
       backFailed = true;
     }
     throw new Fail(`웹 보기 서버를 띄우지 못했어요 (${why}).${backFailed ? ` 떠 있던 ${now!.version} 판의 서버도 다시 띄우지 못했어요.` : ''} ${logFile(dir)}를 보세요.`);

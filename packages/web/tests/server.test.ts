@@ -13,7 +13,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, inlineHashes, localHost, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnFailure, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, serverIn, stopServer, waitLock } from '../src/web.ts';
-import { alive, grabLock, lockFile, stateFile, stateText } from '../src/state.ts';
+import { alive, canWrite, grabLock, lockFile, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
 
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `muwi-web-${name}-`));
@@ -1238,8 +1238,8 @@ test('다른 패키지의 서버를 바꿔 띄우다 이 판이 뜨지 않으면
     fake.kill();
     await stopServer(dir);
   }
-  // muwi update가 그 패키지도 올렸다 (그 사본의 파일도 뜨지 않는 새 판이다): 떠 있는 서버를 끄지 않는다
-  const updated = packageCopy('updated-package', VERSION, true);
+  // muwi update가 그 패키지도 이 판보다 낮은 판으로 올렸다 (그 사본의 파일도 뜨지 않는 새 판이다): 떠 있는 서버를 끄지 않는다
+  const updated = packageCopy('updated-package', '0.0.2', true);
   const dir2 = tmp('no-fallback');
   const other = await fakeServer({ root: updated });
   writeState(dir2, { port: other.port, token: TOKEN, pid: other.fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
@@ -1251,6 +1251,48 @@ test('다른 패키지의 서버를 바꿔 띄우다 이 판이 뜨지 않으면
     assert.equal(other.fake.exitCode, null);
   } finally {
     other.fake.kill();
+  }
+  // 그 패키지가 이 판보다 낮지 않은 판으로 올라가 있으면 그 서버가 곧 스스로 그 판으로 옮긴다: 이 판으로 바꿔 띄우지 않고(뜨는지 보지도 않는다) 알린다
+  const higher = packageCopy('higher-package', '99.0.0');
+  const dir3 = tmp('moving-other');
+  const third = await fakeServer({ root: higher });
+  writeState(dir3, { port: third.port, token: TOKEN, pid: third.fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+  try {
+    const s = await ensureServer(dir3, process.env, { script: brokenServer() });
+    assert.deepEqual([s.started, s.pid, s.moving, s.stuck], [false, third.fake.pid, '99.0.0', undefined]);
+    await sleep(200);
+    assert.equal(third.fake.exitCode, null);
+  } finally {
+    third.fake.kill();
+  }
+});
+
+test('되살린 옛 서버도 기다린 동안 뜨지 않으면 끈다 (둘 다 띄우지 못했다고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)', { skip: process.platform === 'win32' }, async () => {
+  const slow = packageCopy('slow-back', '0.0.1');
+  const marker = path.join(slow, 'pid');
+  // 되살린 서버가 뜨지 않고 오래 돈다 (백신이 첫 실행을 훑는다)
+  fs.writeFileSync(path.join(slow, 'src', 'server.ts'), `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));\nsetTimeout(() => {}, 60_000);\n`);
+  const dir = tmp('slow-back-dir');
+  const { fake, port } = await fakeServer({ root: slow });
+  writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+  try {
+    await assert.rejects(ensureServer(dir, process.env, { script: brokenServer() }), /떠 있던 0\.0\.1 판의 서버도 다시 띄우지 못했어요/);
+    const pid = Number(fs.readFileSync(marker, 'utf8'));
+    await until(() => !alive(pid), 3000);
+  } finally {
+    fake.kill();
+  }
+});
+
+test('폴더에 파일을 만들 수 있는지 본다 (Windows에서 잠금을 만들지 못한 까닭이 잡힌 잠금인지 쓸 수 없는 폴더인지 가른다)', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const dir = tmp('can-write');
+  assert.equal(canWrite(dir), true);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  fs.chmodSync(dir, 0o555);
+  try {
+    assert.equal(canWrite(dir), false);
+  } finally {
+    fs.chmodSync(dir, 0o755);
   }
 });
 
