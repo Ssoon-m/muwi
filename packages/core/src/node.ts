@@ -1,7 +1,7 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { ANY_WORK, pendingStarts, readSession, takeStarting, touchSession, type PendingStart } from './session.ts';
+import { ANY_WORK, PLAN_NODE, pendingStarts, readSession, takeStarting, touchSession, type PendingStart } from './session.ts';
 import { appendEvent, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
@@ -33,6 +33,28 @@ export function fromSubagent(dir: string, work: string, id: string, key: string 
   if (pending) return Boolean(pending.agent);
   const by = readPlan(dir, work)?.nodes.find(n => n.id === id)?.by;
   return Boolean(by?.agent && by.session === key);
+}
+
+/**
+ * 이 계획(muwi plan --work <작업>)을 서브에이전트가 적는가: 스스로 밝혔거나(--sub), 훅이 방금 그 서브에이전트의 명령으로 적어 뒀다.
+ * 서브에이전트가 적는 계획은 세션을 그 작업에 붙이지 않는다. 같은 자리에서는 세션 자신의 항목을 먼저 본다. 쓴 항목은 가져간다
+ */
+export function planFromSubagent(dir: string, work: string, key: string | null, sub = false): boolean {
+  if (sub) return true;
+  if (!key) return false;
+  const first = startingFor(pendingStarts(dir, key), work, PLAN_NODE, false)[0];
+  if (first && first.work !== ANY_WORK) takeStarting(first.file);
+  return Boolean(first?.agent);
+}
+
+/**
+ * 작업을 주지 않은 시작이 쓸 작업: 서브에이전트가 같은 명령의 앞 muwi plan --work X로 정한 작업 (그 계획은 세션을 X에 붙이지 않는다).
+ * 그런 항목이 그 노드에 한 작업뿐일 때만이다
+ */
+export function plannedWork(dir: string, id: string, key: string | null): string | undefined {
+  if (!key) return undefined;
+  const works = new Set(pendingStarts(dir, key).filter(s => s.planned && s.node === id && s.work !== ANY_WORK).map(s => s.work));
+  return works.size === 1 ? [...works][0] : undefined;
 }
 
 /**
@@ -119,9 +141,14 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
 
   // 서브에이전트가 직접 시작했으면 그 서브에이전트의 노드로 적어 둔다. 그 뒤에 읽는 skill이 이 노드에 붙고, 그 서브에이전트가 끝나면 끝을 이 작업에 적는다.
   // 돈다는 표시는 여기서 만들지 않는다: 명령을 실행하기 전에 훅이 이미 적었고, 그사이 끝났으면(멈췄다) 되살리지 않는다
+  // 이 시작의 후보(maybe)인 서브에이전트도 이 노드의 것으로 옮긴다: 같은 노드를 시작하겠다고 남겼으므로 세션이 하던 다른 노드를 도운 것이 아니다
   const node = plan?.nodes.find(n => n.id === id);
-  if (key && hooked && node) {
-    touchSession(dir, key, old => ({ agents: { ...(old?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } }), env);
+  if (key && node && (hooked || (status === 'doing' && maybe.length))) {
+    touchSession(dir, key, old => {
+      const agents = { ...(old?.agents ?? {}) };
+      for (const a of [...(hooked ? [hooked] : []), ...maybe]) agents[a] = { work, node: id, attempt: node.attempt ?? 1, own: true };
+      return { agents };
+    }, env);
   }
   return plan;
 }

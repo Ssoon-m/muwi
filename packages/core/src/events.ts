@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
-import { ANY_WORK, addStarting, agentName, attach, clearAgents, dropStarting, endedRecently, markAgent, markBackground, readSession, recordSkill, refreshAgent, runningAgents, settleBackground, touchSession, whereNow, type Session } from './session.ts';
+import { ANY_WORK, PLAN_NODE, addStarting, agentName, attach, clearAgents, dropStarting, endedRecently, markAgent, markBackground, readSession, recordSkill, refreshAgent, runningAgents, settleBackground, touchSession, whereNow, type Session } from './session.ts';
 import { VALUED } from './kit.ts';
 import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
@@ -119,13 +119,19 @@ function simpleCommands(command: string): string[][] {
     let tick = false;
     /** 치환 안에서 연 괄호의 깊이 (닫는 괄호가 치환을 닫는지 가른다) */
     let depth = 0;
+    /** 돌려 보내기(<, >) 뒤다: 다음 낱말은 파일 이름이라 명령의 인자가 아니다 */
+    let target = false;
     const end = () => {
-      if (has) words.push(word);
+      if (has) {
+        if (target) target = false;
+        else words.push(word);
+      }
       word = '';
       has = false;
     };
     const cut = () => {
       end();
+      target = false;
       if (words.length) out.push(words);
       words = [];
     };
@@ -177,8 +183,9 @@ function simpleCommands(command: string): string[][] {
         i--;
         if (name) docs.push({ end: name, tabs });
       } else if (c === '<' || c === '>') {
-        // 돌려 보내기(>log, <in)는 낱말을 끊는다
+        // 돌려 보내기(>log, <in)는 낱말을 끊고, 뒤의 파일 이름은 인자가 아니다 (xargs muwi node a start --work < works)
         end();
+        target = true;
       } else if (c === '\n' && docs.length) {
         cut();
         for (const doc of docs.splice(0)) {
@@ -273,7 +280,7 @@ const workSet = (words: string[]) => words.filter(w => w.startsWith('MUWI_WORK='
  * 명령에서 찾은 노드 시작. work: 그 시작이 쓸 작업, anyWork: 작업을 명령으로 알 수 없다 (변수로 준 반복문 등).
  * joined: 둘 다 없을 때, 같은 명령의 앞 muwi 명령이 세션이 붙은 작업을 바꿨으면 그 작업 (null: 바꿨는데 어느 작업인지 모른다)
  */
-export type NodeStart = { node: string; work?: string; anyWork?: true; joined?: string | null };
+export type NodeStart = { node: string; work?: string; anyWork?: true; joined?: string | null; plan?: true };
 
 /**
  * 명령에 든 `muwi node <id> start`(와 옛 꼴 `muwi start <id>`)마다 그 노드와 그 시작이 쓸 작업. 한 명령으로 여러 작업의 노드를 시작할 수 있다
@@ -281,16 +288,17 @@ export type NodeStart = { node: string; work?: string; anyWork?: true; joined?: 
  * 그 단순 명령의 --work(여럿이면 마지막) → 같은 단순 명령 앞의 MUWI_WORK=, 앞에서 export한 MUWI_WORK(sh -c 앞의 MUWI_WORK=).
  * 작업을 변수로 줘서(반복문 등) 명령으로 알 수 없으면 anyWork. 작업을 주지 않았으면 work가 없다 (세션이 붙은 작업에 적힌다).
  * 같은 명령의 앞 muwi 명령이 세션을 다른 작업에 붙이면(muwi plan --work X, 세션 자신의 muwi node … start --work X) 그 뒤의 작업 없는 시작은 그 작업이다 (joined).
- * joins: 이 명령을 세션 자신이 실행한다 (서브에이전트의 node … start는 세션이 붙은 작업을 바꾸지 않는다. muwi plan은 서브에이전트가 적어도 바꾼다).
+ * joins: 이 명령을 세션 자신이 실행한다 (서브에이전트의 node … start와 muwi plan은 세션이 붙은 작업을 바꾸지 않는다. 같은 명령의 뒤 시작이 쓸 작업은 정한다).
+ * plans: 작업을 준 muwi plan도 돌려준다 (node는 PLAN_NODE, plan). 훅이 그 계획을 누가 적는지 적어 둔다
  * muwi가 명령 낱말이 아니면(echo, grep의 인자) 시작이 아니다
  */
-export function nodeStartsIn(command: unknown, o: { joins?: boolean } = {}): NodeStart[] {
+export function nodeStartsIn(command: unknown, o: { joins?: boolean; plans?: boolean } = {}): NodeStart[] {
   if (typeof command !== 'string') return [];
-  return scanStarts(command, undefined, { joins: o.joins !== false });
+  return scanStarts(command, undefined, { joins: o.joins !== false, plans: Boolean(o.plans) });
 }
 
 /** nodeStartsIn의 본체. exported: 바깥에서 export한 MUWI_WORK (sh -c의 안쪽), at: 같은 명령 안에서 세션이 붙은 작업 (sh -c 안팎이 함께 본다) */
-function scanStarts(command: string, exported: string | undefined, at: { joins: boolean; joined?: string | null }): NodeStart[] {
+function scanStarts(command: string, exported: string | undefined, at: { joins: boolean; plans?: boolean; joined?: string | null }): NodeStart[] {
   const found: NodeStart[] = [];
   /** 목록을 글자로 적은 반복문의 변수 (for w in a b). 목록을 알 수 없으면 null */
   const loops = new Map<string, string[] | null>();
@@ -304,9 +312,11 @@ function scanStarts(command: string, exported: string | undefined, at: { joins: 
   };
   for (const all of simpleCommands(command)) {
     // 반복문·조건문의 낱말 뒤가 명령이다 (do for n in …, then export …)
-    const k = all.findIndex(w => !KEYWORDS.has(w));
+    // function f { …: 함수의 몸이 명령이다 (f() { …는 괄호에서 끊긴다)
+    const body = all[0] === 'function' && all.length > 2 ? all.slice(2) : all;
+    const k = body.findIndex(w => !KEYWORDS.has(w));
     if (k < 0) continue;
-    const words = all.slice(k);
+    const words = body.slice(k);
     // 변수에 값을 준다 (w=a): 그 뒤에 쓰는 $w는 그 값이다 (값을 알 수 없으면 모른다)
     if (words.every(w => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))) {
       for (const w of words) {
@@ -356,9 +366,13 @@ function scanStarts(command: string, exported: string | undefined, at: { joins: 
       if (key === 'sub') sub = true;
     }
     const work = flag ?? workSet(words.slice(0, atMuwi)) ?? exported;
-    // muwi plan은 세션을 그 작업에 붙인다 (작업을 주지 않았으면 하던 작업 그대로)
+    // muwi plan은 같은 명령의 뒤 시작이 쓸 작업을 정한다 (작업을 주지 않았으면 하던 작업 그대로). 세션 자신의 계획이면 세션을 그 작업에 붙인다
     if (pos[0] === 'plan') {
-      if (work !== undefined) at.joined = values(work)?.length === 1 ? values(work)![0] : null;
+      if (work !== undefined) {
+        const ws = values(work);
+        at.joined = ws?.length === 1 ? ws[0] : null;
+        if (at.plans) for (const w of ws ?? [undefined]) found.push(w === undefined ? { node: PLAN_NODE, anyWork: true, plan: true } : { node: PLAN_NODE, work: w, plan: true });
+      }
       continue;
     }
     const node = pos[0] === 'node' && pos[2] === 'start' ? pos[1] : pos[0] === 'start' ? pos[1] : undefined;
@@ -494,7 +508,7 @@ export type Happened = {
   | { kind: 'agent-seen' }
   | { kind: 'subagent-start'; agentKind?: string }
   /** 서브에이전트가 끝났다. stopped: 세션이 그 일을 멈췄다 (그 id가 이 세션의 서브에이전트인지는 모른다. 뒤에서 도는 셸일 수 있다) */
-  | { kind: 'subagent-end'; agentKind?: string; stopped?: true }
+  | { kind: 'subagent-end'; agentKind?: string; stopped?: true; idle?: true }
 );
 
 /** 코어가 도구에 돌려주는 말. 커넥터가 그 도구가 알아듣는 형식으로 바꾼다 */
@@ -529,7 +543,8 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 명령이 실행되기 전에 불린다. 여기 적어 두면 곧 실행될 muwi node … start가 읽는다 (node.ts의 markNode).
     // 세션 자신의 명령도 적는다: 같은 노드를 시작하겠다고 남긴 서브에이전트의 항목이 있어도 세션 자신의 시작은 세션의 것으로 적게
     // 서브에이전트의 muwi node … start는 세션이 붙은 작업을 바꾸지 않는다 (같은 명령의 다음 시작이 쓸 작업)
-    const started = key ? nodeStartsIn(h.command, { joins: !agent }) : [];
+    // 작업을 준 muwi plan도 적는다: 서브에이전트가 적는 계획은 세션을 그 작업에 붙이지 않는다 (cmdPlan이 이 항목을 본다)
+    const started = key ? nodeStartsIn(h.command, { joins: !agent, plans: true }) : [];
     if (started.length && key) {
       const attached = readSession(dir, key)?.work;
       const list = started.flatMap(s => {
@@ -538,7 +553,8 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
         // 작업을 변수로 줬으면 작업을 모르는 것으로 적는다 (반복문이면 그 노드를 여러 작업에서 시작한다)
         const joined = s.joined === null ? ANY_WORK : s.joined;
         const w = s.anyWork ? ANY_WORK : (s.work ?? (env.MUWI_WORK || undefined) ?? joined ?? attached);
-        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node, ...(h.use ? { use: h.use } : {}), ...(h.background || (agent && detachedIn(h.command)) ? { bg: true as const } : {}) }] : [];
+        const planned = Boolean(agent && !s.plan && !s.anyWork && s.work === undefined && typeof s.joined === 'string');
+        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node, ...(h.use ? { use: h.use } : {}), ...(h.background || (agent && detachedIn(h.command)) ? { bg: true as const } : {}), ...(planned ? { planned: true as const } : {}) }] : [];
       });
       if (list.length) addStarting(dir, key, list);
     }
@@ -651,7 +667,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     if (!agent) return {};
     // 세션이 멈춘 일이 이 세션에 돈다고 적힌 서브에이전트가 아니면(뒤에서 도는 셸, 이미 끝난 서브에이전트) 적지 않는다
     if (h.stopped && !runningAgents(dir, key).includes(agentName(agent))) return {};
-    agentEnded(dir, key, agent, h.agentKind, patch, env);
+    agentEnded(dir, key, agent, h.agentKind, patch, env, h.idle);
     return {};
   }
 
@@ -663,8 +679,9 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
  * 서브에이전트가 끝났다 (SubagentStop, 세션이 TaskStop으로 멈췄다, 끊긴 것을 대화 기록으로 알아봤다).
  * 끝난 것은 돈다는 표시가 있었을 때만 적는다 (TaskStop 뒤에 SubagentStop도 오면 두 번 적지 않게)
  */
-function agentEnded(dir: string, key: string, agent: string, kind: string | undefined, patch: Partial<Session>, env: NodeJS.ProcessEnv) {
-  const had = markAgent(dir, key, agent, false);
+function agentEnded(dir: string, key: string, agent: string, kind: string | undefined, patch: Partial<Session>, env: NodeJS.ProcessEnv, idle = false) {
+  // 쉬는 teammate는 다시 일할 수 있다: 끝난 것으로 적되, 다음 소식에서 곧바로 다시 뜬 것으로 적게 둔다 (방금 끝난 표시를 남기지 않는다)
+  const had = markAgent(dir, key, agent, false, !idle);
   // 끝난 서브에이전트가 "곧 시작한다"고 남긴 것(실행되지 않은 muwi node … start)은 버린다.
   // 남겨 두면 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다
   dropStarting(dir, key, { agent });

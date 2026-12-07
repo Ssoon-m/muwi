@@ -299,6 +299,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
         if (e.agent) {
           owners.add(e.agent);
           seenAgents.add(e.agent);
+          // 같은 노드를 시작하겠다고 남긴 다른 서브에이전트(후보)도 이 노드를 하는 쪽이다
+          for (const m of e.maybe ?? []) owners.add(m);
         }
         d.seen = Boolean(e.seen);
       } else {

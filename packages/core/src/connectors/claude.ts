@@ -18,6 +18,8 @@ function entries(hookCommand: string): HookEntry[] {
   const on = (event: string, matcher?: string, mode = ''): HookEntry => ({ event, ...(matcher ? { matcher } : {}), command: `${hookCommand}${mode}`, extra: { onFailure: 'continue' } });
   return [
     on('SessionStart'), on('SessionEnd'), on('UserPromptSubmit'), on('Stop'), on('SubagentStart'), on('SubagentStop'),
+    // teammate가 일을 마치고 다음 말을 기다린다 (끝을 알리는 훅이 오지 않는다)
+    on('TeammateIdle'),
     // TaskStop: 세션이 뒤에서 돌던 서브에이전트를 멈췄다. 그렇게 끝난 서브에이전트는 SubagentStop이 오지 않는다
     on('PostToolUse', 'Skill|Read|TaskStop'),
     on('PreToolUse', 'Bash', ' command'),
@@ -94,7 +96,7 @@ export function runningParent(transcript: string, agent: string): string | undef
 /**
  * 차례 끝의 뒤에서 도는 일 목록에 넣지 않는 종류로 떴고 끝났다고 적히지 않았나. Claude Code의 teammate(taskKind in_process_teammate)는
  * 일의 id가 서브에이전트의 id와 달라서 목록에 없다. teammate의 meta.json에는 끝났다는 표시가 남지 않는다: 그 teammate는 끝을 알리는 훅,
- * 세션의 끝, 12시간 소식 없음으로 끝난다 (차례 끝에 시각을 새로 하지 않는다. teammate 자신의 셸 명령·읽기가 새로 한다)
+ * 쉴 때(TeammateIdle), 세션의 끝, 12시간 소식 없음으로 끝난다 (차례 끝에 시각을 새로 하지 않는다. teammate 자신의 셸 명령·읽기가 새로 한다)
  */
 export function unlistedAgent(transcript: string, agent: string): boolean {
   try {
@@ -158,6 +160,8 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
     const agentKind = typeof payload.agent_type === 'string' && payload.agent_type ? payload.agent_type : undefined;
     return { ...who, kind: event === 'SubagentStart' ? 'subagent-start' : 'subagent-end', ...(agentKind ? { agentKind } : {}) };
   }
+  // teammate가 쉰다: 도는 것으로 보지 않는다 (사람이나 세션이 다시 말을 걸면 그 teammate의 다음 소식에서 다시 뜬 것으로 적는다)
+  if (event === 'TeammateIdle') return agent ? { ...who, kind: 'subagent-end', idle: true } : null;
   if (event !== 'PostToolUse') return null;
   if (tool === 'TaskStop') {
     // 세션(또는 서브에이전트)이 뒤에서 도는 일을 멈췄다. 서브에이전트면(task_id가 그 id) SubagentStop 없이 끝난다. 그 끝으로 적는다.

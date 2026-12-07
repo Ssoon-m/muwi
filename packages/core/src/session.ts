@@ -138,10 +138,10 @@ export function refreshAgent(dir: string, key: string, agent: string) {
  * (같은 서브에이전트의 첫 훅이 동시에 와도 뜬 것을 한 번만 적게). 끝난 것은 표시가 있었으면 true (끝을 두 번 알려도 한 번만 적게).
  * 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다)
  */
-export function markAgent(dir: string, key: string, agent: string, up: boolean): boolean {
+export function markAgent(dir: string, key: string, agent: string, up: boolean, guard = true): boolean {
   const file = path.join(agentsDir(dir, key), fileName(agent));
   try {
-    if (!up) {
+    if (!up && guard) {
       // 끝난 것을 잠시 적어 둔다 (늦게 처리된 그 서브에이전트의 훅이 다시 뜬 것으로 적지 않게). 오래된 것은 치운다
       try {
         const ended = path.join(agentsDir(dir, key), ENDED);
@@ -158,6 +158,8 @@ export function markAgent(dir: string, key: string, agent: string, up: boolean):
       } catch {
         // 적지 못하면 늦은 훅이 다시 뜬 것으로 적을 수 있을 뿐이다
       }
+    }
+    if (!up) {
       // 지운 쪽만 true다 (끝을 알리는 훅 둘이 동시에 와도 끝은 한 번만 적힌다).
       // 빈 세션 폴더는 여기서 지우지 않는다: 다른 서브에이전트가 막 폴더를 만들고 파일을 쓰려는 참일 수 있다. 세션이 끝날 때와 board가 치운다
       try {
@@ -226,11 +228,17 @@ export function runningAgents(dir: string, key: string): string[] {
  *   - bg: 뒤에서 돌게 띄운 명령의 것. 띄우자마자 끝났다고 알려 오므로 그때 버리지 않고, 세션이 차례를 마쳐도 두고 쓴다.
  *     도는 중에 뒤로 옮겨진 명령(시간이 넘었다, 사람이 뒤로 보냈다)은 그때 표시를 따로 둔다 (markBackground)
  */
-export type Starting = { agent?: string; work: string; node: string; at: string; use?: string; bg?: true };
+/**
+ * planned: 작업을 주지 않은 서브에이전트의 시작인데 같은 명령의 앞 muwi plan --work X가 그 작업을 정했다
+ * (서브에이전트의 계획은 세션을 그 작업에 붙이지 않으므로 그 시작이 쓸 작업을 여기서 안다)
+ */
+export type Starting = { agent?: string; work: string; node: string; at: string; use?: string; bg?: true; planned?: true };
 export type PendingStart = Starting & { file: string };
 
 /** 작업을 알 수 없는 "곧 시작한다"의 작업 자리 (작업 이름에는 쓸 수 없는 글자다) */
 export const ANY_WORK = '*';
+/** "곧 시작한다"에 적는 계획의 자리 (muwi plan --work X. 노드 id로는 쓸 수 없는 이름이다): 그 계획을 누가 적는지 cmdPlan이 안다 */
+export const PLAN_NODE = '.plan';
 /**
  * 세션 자신의 "곧 시작한다"를 얼마 동안 믿는가. 실행되지 않은 명령(권한 확인에서 거절, 앞 명령이 실패)이 남긴 것은 이만큼 지나면 버린다.
  * 명령의 끝을 알려 주는 도구의 것(use가 있다)은 끝에 치우므로 서브에이전트의 것처럼 오래 믿는다.
@@ -252,7 +260,7 @@ export function addStarting(dir: string, key: string, list: Omit<Starting, 'at'>
     for (let tries = 0; tries < 2; tries++) {
       try {
         fs.mkdirSync(folder, { recursive: true });
-        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at, ...(s.use ? { use: s.use } : {}), ...(s.bg ? { bg: true } : {}) }) + '\n');
+        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at, ...(s.use ? { use: s.use } : {}), ...(s.bg ? { bg: true } : {}), ...(s.planned ? { planned: true } : {}) }) + '\n');
         fs.renameSync(tmp, path.join(folder, name));
         break;
       } catch {

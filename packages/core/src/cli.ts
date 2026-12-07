@@ -10,7 +10,7 @@ import { cmdBoard } from './board.ts';
 import { cmdPeek, cmdResume, cmdRun, cmdTell, cmdTidy, cmdWait } from './delegate.ts';
 import { Fail, dur, join, needPlan, out, parseArgs, resolveWork, str, type Args } from './kit.ts';
 import { hasTerminals, loadPlugins, pluginFailures, pluginPackages, terminals, views } from './plugins.ts';
-import { fromSubagent, markBg, markNode } from './node.ts';
+import { fromSubagent, markBg, markNode, planFromSubagent, plannedWork } from './node.ts';
 import { addNode, carryStatus, diffPlan, editsOf, isEmptyDiff, moveNode, parsePlan, removeNode, shape, type NodeInput, type PlanInput } from './plan.ts';
 import { readSession, sessionKey, sessionLabel } from './session.ts';
 import { installedTools, newerElsewhere, olderThan, readInstall, refreshSetup, removeSetup, runSetup } from './setup.ts';
@@ -322,7 +322,8 @@ function cmdPlan(a: Args, dir: string) {
   }
   const saved = savePlan(dir, work, () => input, a, true);
   const { created, changed, paused, keptTitle } = saved;
-  join(dir, work);
+  // 서브에이전트가 적는 계획은 맡긴 세션을 그 작업에 붙이지 않는다 (세션이 하던 노드가 다른 작업으로 간 것으로 보이지 않게)
+  if (!planFromSubagent(dir, work, sessionKey(), Boolean(a.flags.sub))) join(dir, work);
   pausePlanned(dir, work, paused, a.flags.json ? () => {} : out);
   const plan = paused.length ? (readPlan(dir, work) ?? saved.plan) : saved.plan;
   if (a.flags.json) return out(JSON.stringify({ work, created, changed, nodes: plan.nodes, ...(paused.length ? { paused } : {}) }, null, 2));
@@ -454,8 +455,10 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   const note = (text ?? str(a, 'result'))?.trim() || undefined;
   if (status === 'waiting' && !note) throw new Fail('무엇을 기다리는지 적어요: muwi node <id> wait "<사람에게 물어볼 것>"');
   if (status === 'blocked' && !note) throw new Fail('왜 막혔는지 적어요: muwi node <id> block "<이유>"');
-  const work = resolveWork(a, dir);
   const key = sessionKey();
+  // 작업을 주지 않은 서브에이전트의 시작이 같은 명령의 앞 muwi plan --work X 뒤에 있으면 그 작업이다 (서브에이전트의 계획은 세션을 X에 붙이지 않는다)
+  const planned = status === 'doing' && !str(a, 'work') && !process.env.MUWI_WORK ? plannedWork(dir, id, key) : undefined;
+  const work = planned && readPlan(dir, planned) ? planned : resolveWork(a, dir);
   // 서브에이전트가 실행한 명령이면 부모 세션이 붙은 작업을 바꾸지 않는다 (--work를 붙여 적어도). 부모에게 갈 말도 받지 않는다
   const sub = fromSubagent(dir, work, id, key, Boolean(a.flags.sub), status === 'doing');
   const why = str(a, 'why')?.trim() || undefined;
@@ -1007,7 +1010,7 @@ const CORE = new Set([
 
 /** 명령마다 받는 옵션. 여기 없는 옵션은 오류다 (오타가 조용히 무시되지 않게). 옵션을 더하면 여기에도 적는다 */
 const FLAGS: Record<string, string[]> = {
-  plan: ['work', 'request', 'title', 'why', 'human', 'by', 'file', 'json'],
+  plan: ['work', 'request', 'title', 'why', 'human', 'by', 'file', 'json', 'sub'],
   add: ['work', 'after', 'before', 'alone', 'run', 'show', 'why', 'human', 'by'],
   remove: ['work', 'why', 'human', 'by'],
   move: ['work', 'after', 'why', 'human', 'by'],

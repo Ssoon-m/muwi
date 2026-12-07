@@ -71,7 +71,7 @@ unseen() {
 command_text() {
   c=
   case "$payload" in *muwi*) ;; *) return ;; esac
-  case "$payload" in *start*) ;; *) return ;; esac
+  case "$payload" in *start* | *plan*) ;; *) return ;; esac
   c=$(printf '%s\n' "$payload" | LC_ALL=C awk '
     { s = (NR > 1) ? s "\n" $0 : $0 }
     END {
@@ -90,10 +90,14 @@ command_text() {
 # sh의 패턴(*…*…*)은 긴 명령(체크리스트를 적는 heredoc, 이어 붙인 muwi 명령)에서 되짚느라 길이의 세제곱으로 느려진다:
 # muwi와 start가 함께 든 명령만 grep -E(되짚지 않는다)로 한 번 본다. 바이트로 본다 (로캘이 바이트를 글자로 읽지 못해도 실패하지 않게)
 START_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+([^;&|]*node.*([^A-Za-z0-9_]|\\[nt])start([^A-Za-z0-9_]|$)|start([ 	]|\\t))'
+# 작업을 준 muwi plan (muwi plan --work X, MUWI_WORK=X muwi plan): 그 계획을 서브에이전트가 적는지 적어 둔다 (서브에이전트의 계획은 세션을 그 작업에 붙이지 않는다)
+PLAN_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+plan([ 	]|\\t|\\\\\\n|$)'
 starts() {
   case "$1" in *muwi*) ;; *) return 1 ;; esac
-  case "$1" in *start*) ;; *) return 1 ;; esac
-  printf '%s\n' "$1" | LC_ALL=C grep -Eq "$START_RE"
+  case "$1" in *start*) printf '%s\n' "$1" | LC_ALL=C grep -Eq "$START_RE" && return 0 ;; esac
+  case "$1" in *plan*) ;; *) return 1 ;; esac
+  case "$1" in *[Ww][Oo][Rr][Kk]*) ;; *) return 1 ;; esac
+  printf '%s\n' "$1" | LC_ALL=C grep -Eq "$PLAN_RE"
 }
 # 그 세션에 "곧 시작한다"가 남아 있는가 (Claude Code만). 없으면 명령이 끝난 뒤에 버리거나 뒤로 간 것으로 적을 것이 없다.
 # 세션 id는 Claude Code가 빈칸 없이 주는 "session_id":"…"에서 찾는다 (못 찾으면 sed로 찾는다)
