@@ -123,8 +123,11 @@ const QUIET_NAME = { asking: "Session needs input", stopped: "Session stopped" }
  * 세션이 말을 멈춰도 멈춘 것이 아니다 (끝나면 세션이 알아서 이어 간다). 오래된 표시가 눈에 띄게 시간을 붙인다
  */
 const bgText = (bg, now) => `Background wait · ${bg.note} · for ${dur(Math.max(0, now - Date.parse(bg.at)))}`;
-/** 백그라운드 기다림인 노드는 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다. 입력을 기다리는 것(asking)은 사람이 필요한 일이라 그대로 */
-const bgQuiet = (n, q) => (n.bg && q === "stopped" ? null : q);
+/**
+ * 백그라운드 기다림인 노드와, 아직 끝나지 않은 서브에이전트가 하는 노드(subLive)는 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다.
+ * 서브에이전트를 뒤에서 돌리는 세션은 차례를 끝내고 기다리므로 앱이 멈춤으로 알려 줄 수 있다. 입력을 기다리는 것(asking)은 사람이 필요한 일이라 그대로
+ */
+const bgQuiet = (n, q) => ((n.bg || n.subLive) && q === "stopped" ? null : q);
 /** 세션(터미널)이 일을 멈춘 것을 처음 본 때. 멈춘 노드의 작업 시간을 거기서 세운다. 칸을 다시 그려도 남도록 칸 밖에 둔다 */
 const QUIET_SINCE = new Map();
 const RUN_NAME = { me: "Self", subagent: "Subagent", session: "New session" };

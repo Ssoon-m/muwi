@@ -520,3 +520,28 @@ test('작업 목록은 그 작업을 한 대화들을 알려 준다: 계획을 �
   const w = loadBoard(s.dir).works.find(x => x.work === s.work)!;
   assert.deepEqual(w.talks, ['lead', 'new', 'old']);
 });
+
+test('서브에이전트가 하는 노드: 서브에이전트가 끝나기 전에는 세션이 차례를 끝내도 멈춤이 아니고, 끝났는데 노드를 끝내지 않았으면 멈춤이다', () => {
+  const s = setup([{ id: 'main' }, { id: 'ra', after: ['main'], run: 'subagent' }, { id: 'rb', after: ['main'], run: 'subagent' }]);
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.node('main', 'doing', 'lead');
+  at(2); s.sub.start('ag1'); s.sub.runs('ag1', 'muwi node ra start'); s.node('ra', 'doing', 'lead');
+  // 훅이 서브에이전트를 보지 못한 도구: 스스로 밝힌 서브에이전트(--sub)는 끝났는지 알 수 없다
+  at(2); assert.ok(markNode(s.dir, s.work, 'rb', 'doing', undefined, 'lead', ENV, { sub: true }));
+  // 세션이 서브에이전트를 뒤에서 돌려 두고 차례를 끝냈다. 터미널이 없는 세션(Orca의 채팅 세션 등)은 훅이 적은 차례만 안다
+  at(3); s.hook({ hook_event_name: 'Stop' });
+  assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], [undefined, true]);
+  assert.deepEqual([s.of('rb').quiet, s.of('rb').subLive], ['stopped', undefined]);
+  // 세션이 직접 하던 노드는 멈춘 것이다. 서브에이전트가 일하는 노드가 있으니 작업은 응답 대기로 가지 않는다
+  assert.equal(s.of('main').quiet, 'stopped');
+  assert.deepEqual([s.view().state, s.view().quiet], ['doing', undefined]);
+  // 목록(그래프 칸이 앱의 세션 상태로 다시 보는 것)에도 붙는다
+  const board = loadBoard(s.dir, ENV).works.find(w => w.work === s.work)!;
+  assert.deepEqual(board.active.map(n => [n.id, n.quiet, n.subLive]), [['main', 'stopped', undefined], ['ra', undefined, true], ['rb', 'stopped', undefined]]);
+  // 서브에이전트가 끝났는데 노드를 끝내지 않았다: 그때는 멈춘 것이다
+  at(4); s.sub.stop('ag1');
+  assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], ['stopped', undefined]);
+  assert.deepEqual([s.view().state, s.view().quiet], ['waiting', 'stopped']);
+  // 세션이 같은 서브에이전트에게 이어 시키면 같은 id로 다시 뜬다: 마지막 사건을 따른다
+  at(5); s.sub.start('ag1');
+  assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], [undefined, true]);
+});

@@ -94,6 +94,11 @@ export type NodeView = PlanNode & {
   /** 하는 중이라고 적혀 있는데 이 노드를 하던 세션이 일을 멈췄다. 그래프는 돌지 않는 것으로 그린다 */
   quiet?: Quiet;
   /**
+   * 이 노드를 하는 서브에이전트가 아직 끝나지 않았다 (훅이 뜬 것을 봤고 끝난 것은 보지 못했다).
+   * 서브에이전트를 뒤에서 돌리는 세션은 차례를 끝내고 기다리므로, 세션이 말을 멈췄어도 이 노드는 멈춘 것이 아니다
+   */
+  subLive?: boolean;
+  /**
    * 하는 중이라고 적혀 있는데 이 노드를 직접 하던 세션이 살아서 다른 작업에 붙어 있다: 그 작업.
    * 같은 대화에서 새 일을 시켜 세션이 넘어가면 남긴 노드를 적어 줄 쪽이 없다. 하는 중으로 세지 않는다
    */
@@ -240,6 +245,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
   /** 서브에이전트의 종류 (Explore 등) */
   const kinds = new Map<string, string>();
   const seenAgents = new Set<string>();
+  /** 서브에이전트가 지금 도는가: 훅이 본 마지막 사건이 뜬 것(true)인가 끝난 것(false)인가. 이어 시킨 서브에이전트는 같은 id로 다시 뜬다 */
+  const agentUp = new Map<string, boolean>();
   /** 노드를 직접 시작한 서브에이전트 */
   const owners = new Set<string>();
   /** muwi run으로 떠서 맡은 노드에 붙은 세션 */
@@ -314,6 +321,7 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
       seenAgents.add(e.agent);
       if (e.kind) kinds.set(e.agent, e.kind);
       if (e.what === 'start') find(e.node, e.attempt)?.helpers.add(e.agent);
+      agentUp.set(e.agent, e.what === 'start');
     } else if (e.type === 'join') {
       if (e.session) joined.add(e.session);
     } else if (e.type === 'spawn') {
@@ -436,12 +444,16 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     if (doer?.agent) view.agent = doer.agent;
     const away = n.status === 'doing' && !view.closed && doer?.session && !doer.agent ? sessions[doer.session]?.work : undefined;
     if (away && away !== plan.work) view.moved = away;
-    // 서브에이전트가 하는 노드도 그 세션의 상태로 본다. 뒤에서 도는 서브에이전트를 기다리는 세션은 터미널 연결이 일하는 중으로 알려 준다.
-    // 다른 작업으로 간 세션의 상태는 그 작업의 것이다
-    // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)는 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다.
+    // 서브에이전트가 하는 노드도 그 세션의 상태로 본다. 다른 작업으로 간 세션의 상태는 그 작업의 것이다.
+    // 다만 그 노드를 하는 서브에이전트가 아직 끝나지 않았으면(훅이 뜬 것만 봤다) 세션이 말을 멈췄어도 멈춘 것이 아니다:
+    // 서브에이전트를 뒤에서 돌리는 세션은 차례를 끝내고 기다린다. 터미널이 없는 세션(Orca의 채팅 세션 등)은 훅이 적은 차례(done)만 알고,
+    // 터미널이 있어도 그 앱이 기다리는 세션을 멈춤으로 알려 줄 수 있다. 훅이 서브에이전트를 보지 못한 도구(--sub로 밝힌 것)는 알 수 없으니 그대로다.
+    // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)도 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다.
     // 입력을 기다리는 것(권한 확인 등)은 사람이 필요한 일이라 그대로 보여 준다
+    const subLive = n.status === 'doing' && !view.closed && Boolean(doer?.agent && agentUp.get(doer.agent));
+    if (subLive) view.subLive = true;
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
-    const quiet = n.bg && said === 'stopped' ? undefined : said;
+    const quiet = (n.bg || subLive) && said === 'stopped' ? undefined : said;
     if (quiet) view.quiet = quiet;
     if (n.status === 'todo' && (n.attempt ?? 0) > 0) view.paused = true;
     if ((n.status === 'doing' || n.status === 'waiting') && (n.after ?? []).some(p => plan.nodes.find(x => x.id === p)?.status !== 'done')) view.early = true;
@@ -644,7 +656,7 @@ export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' 
    * quiet: 그 노드를 하던 세션이 일을 멈췄다. moved: 그 노드를 하던 세션이 간 다른 작업.
    * terminal: 그 세션의 터미널 (보기가 지금 상태를 다시 볼 때 쓴다)
    */
-  active: { id: string; title: string; status: NodeStatus; note?: string; bg?: { note: string; at: string }; closed?: boolean; quiet?: Quiet; moved?: string; terminal?: string }[];
+  active: { id: string; title: string; status: NodeStatus; note?: string; bg?: { note: string; at: string }; closed?: boolean; quiet?: Quiet; subLive?: boolean; moved?: string; terminal?: string }[];
   /** 지난 작업: 끝났거나 멈춘 채로 오래됐다. 목록에서 접어 둔다 */
   past: boolean;
   /** 이 작업으로 갈 때 열 터미널 (터미널 연결이 알려 준 주소). 모르면 없다 */
@@ -709,7 +721,7 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
             const at = n.session ? v.sessions[n.session]?.terminal : undefined;
             return {
               id: n.id, title: n.title, status: n.status, ...(n.note ? { note: n.note } : {}), ...(n.bg ? { bg: n.bg } : {}), ...(n.closed ? { closed: true } : {}),
-              ...(n.quiet ? { quiet: n.quiet } : {}), ...(n.moved ? { moved: n.moved } : {}),
+              ...(n.quiet ? { quiet: n.quiet } : {}), ...(n.subLive ? { subLive: true } : {}), ...(n.moved ? { moved: n.moved } : {}),
               ...(n.status === 'doing' && !n.closed && !n.moved && at && (!owners[at] || owners[at] === n.session) ? { terminal: at } : {}),
             };
           }),
