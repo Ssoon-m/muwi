@@ -124,7 +124,8 @@ const QUIET_NAME = { asking: "Session needs input", stopped: "Session stopped" }
  */
 const bgText = (bg, now) => `Background wait · ${bg.note} · for ${dur(Math.max(0, now - Date.parse(bg.at)))}`;
 /**
- * 백그라운드 기다림인 노드와, 아직 끝나지 않은 서브에이전트가 하는 노드(subLive)는 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다.
+ * 백그라운드 기다림인 노드와, 서브에이전트를 기다리는 노드(subLive: 그 노드를 하는 서브에이전트나, 세션이 직접 하는 노드면 그 세션이 띄운 서브에이전트가 아직 돈다)는
+ * 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다.
  * 서브에이전트를 뒤에서 돌리는 세션은 차례를 끝내고 기다리므로 앱이 멈춤으로 알려 줄 수 있다. 입력을 기다리는 것(asking)은 사람이 필요한 일이라 그대로
  */
 const bgQuiet = (n, q) => ((n.bg || n.subLive) && q === "stopped" ? null : q);

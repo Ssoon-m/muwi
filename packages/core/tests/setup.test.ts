@@ -25,7 +25,7 @@ test('훅 넣기: 남의 훅은 그대로 두고 우리 것만 한 벌 넣는다
   assert.deepEqual(mergeHooks(once, HOOK), once);
   assert.equal(once.model, 'opus');
   assert.deepEqual(once.hooks!.SessionStart, [{ hooks: [ours()] }]);
-  assert.deepEqual(once.hooks!.PostToolUse, [{ matcher: 'Skill|Read', hooks: [ours()] }]);
+  assert.deepEqual(once.hooks!.PostToolUse, [{ matcher: 'Skill|Read|TaskStop', hooks: [ours()] }]);
   assert.deepEqual(once.hooks!.PreToolUse, [
     theirs,
     { matcher: 'Bash', hooks: [ours(' command')] },

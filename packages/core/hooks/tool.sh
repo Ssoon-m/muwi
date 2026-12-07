@@ -13,13 +13,13 @@ skip() {
   case "$tool" in antigravity-cli) printf '{}' ;; esac
   exit 0
 }
-# 파일·폴더 이름으로 쓸 때 (n에 둔다): muwi(session.ts의 fileName)와 같게 쓸 수 없는 글자는 _로, 점만으로 된 이름은 앞에 _
+# 파일·폴더 이름으로 쓸 때 (n에 둔다): muwi(session.ts의 fileName)와 같게 쓸 수 없는 글자는 바이트마다 _로, 점으로 시작하는 이름은 앞에 _
 name() {
   case "$1" in
-    *[!A-Za-z0-9_.-]*) n=$(printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_') ;;
+    *[!A-Za-z0-9_.-]*) n=$(printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_') ;;
     *) n=$1 ;;
   esac
-  case "$n" in *[!.]*) ;; *) n="_$n" ;; esac
+  case "$n" in .*) n="_$n" ;; esac
 }
 # 서브에이전트를 처음 보는가: 그 세션에 이 서브에이전트가 돈다는 표시가 아직 없다 (Claude Code만. 다른 도구는 처음 본 것을 적지 않는다).
 # 뜬 것을 놓친 서브에이전트(muwi를 업데이트하기 전에 떴다 등)는 이렇게 처음 볼 때 muwi가 뜬 것으로 적는다. 이미 본 서브에이전트는 node를 띄우지 않는다.
@@ -57,11 +57,11 @@ case "${1:-}" in
     skip
     ;;
   *)
-    # 도구를 쓴 뒤의 훅은 skill을 읽었을 때만 본다
+    # 도구를 쓴 뒤의 훅은 skill을 읽었을 때와 세션이 뒤에서 도는 일을 멈췄을 때(TaskStop)만 본다
     case "$payload" in
       *'"tool_name"'*)
         case "$payload" in
-          *SKILL.md* | *'"skill"'* | *'"Skill"'*) ;;
+          *SKILL.md* | *'"skill"'* | *'"Skill"'* | *'"TaskStop"'*) ;;
           *'"agent_id"'*) unseen || skip ;;
           *) skip ;;
         esac

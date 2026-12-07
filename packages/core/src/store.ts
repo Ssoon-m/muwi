@@ -136,6 +136,16 @@ export const workDir = (dir: string, work: string) => path.join(dir, work);
 const planFile = (dir: string, work: string) => path.join(workDir(dir, work), 'plan.json');
 const eventsFile = (dir: string, work: string) => path.join(workDir(dir, work), 'events.jsonl');
 
+const statOf = (p: string): fs.Stats | null => {
+  try {
+    return fs.statSync(p);
+  } catch {
+    return null;
+  }
+};
+/** 같은 폴더인가 (지우고 같은 이름으로 새로 만든 폴더는 다르다) */
+const sameDir = (a: fs.Stats | null, b: fs.Stats) => Boolean(a && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs);
+
 /**
  * 같은 작업을 여러 세션이 동시에 고쳐도 계획 파일이 깨지지 않게 잠근다.
  * name: 잠금 폴더의 이름 (한 폴더 안의 파일마다 따로 잠글 때). orRun: 기다려도 잡지 못하면 잠그지 않고 실행한다 (훅이 실패하는 것보다 낫다).
@@ -145,11 +155,14 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
   fs.mkdirSync(folder, { recursive: true });
   const lock = path.join(folder, o.name ?? '.lock');
   const deadline = Date.now() + (o.wait ?? 5000);
+  /** 잡은 잠금 폴더 (풀 때 그대로 내 것인지 본다) */
+  let mine: fs.Stats | null = null;
   let held = false;
   for (;;) {
     try {
       fs.mkdirSync(lock);
       held = true;
+      mine = statOf(lock);
       break;
     } catch (e: any) {
       // 기다리는 사이에 작업 폴더가 없어졌다 (지웠거나, 계획 없는 빈 폴더를 다른 명령이 치웠다): 다시 만들고 잡는다
@@ -158,7 +171,8 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
         continue;
       }
       if (e.code !== 'EEXIST') throw e;
-      // 오래된 잠금(기본 10초)은 죽은 프로세스가 남긴 것으로 보고 넘겨받는다
+      // 오래된 잠금(기본 10초)은 죽은 프로세스가 남긴 것으로 보고 넘겨받는다.
+      // 둘이 같은 순간에 넘겨받으면 겹칠 수 있다 (폴더 잠금으로는 다 막지 못한다). 그래서 stale은 잠그고 하는 일보다 넉넉히 준다
       try {
         if (Date.now() - fs.statSync(lock).mtimeMs > (o.stale ?? 10_000)) {
           fs.rmdirSync(lock);
@@ -177,8 +191,9 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
   try {
     return fn();
   } finally {
+    // 내 잠금일 때만 푼다. 오래 쥐고 있는 사이에 다른 쪽이 넘겨받아 새로 잡았으면 그 잠금은 그대로 둔다
     try {
-      if (held) fs.rmdirSync(lock);
+      if (held && (!mine || sameDir(statOf(lock), mine))) fs.rmdirSync(lock);
     } catch {
       // 이미 지워졌으면 그대로 둔다 (작업을 지우면 잠금도 같이 휴지통으로 간다)
     }

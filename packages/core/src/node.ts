@@ -1,18 +1,30 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { markAgent, readSession, startingKey, touchSession } from './session.ts';
+import { markAgent, readSession, startingKey, touchSession, type Session } from './session.ts';
 import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
 /** 서브에이전트가 "곧 시작한다"고 훅이 적어 둔 것을 얼마 동안 믿을지 */
 const STARTING_MS = 120_000;
 
-/** 훅이 방금 적어 둔, 이 노드를 시작하려는 서브에이전트 (도구의 훅이 서브에이전트를 알려 줄 때만 있다) */
-function startingAgent(dir: string, key: string | null, work: string, id: string): string | undefined {
-  const pending = key ? readSession(dir, key)?.starting?.[startingKey(work, id)] : undefined;
-  return pending && clock.now().getTime() - Date.parse(pending.at) < STARTING_MS ? pending.agent : undefined;
+/**
+ * 훅이 적어 둔, 이 노드를 "곧 시작한다"는 항목의 이름과 그 서브에이전트 (도구의 훅이 서브에이전트를 알려 줄 때만 있다).
+ * 오래된 항목은 서브에이전트를 믿지 않는다 (이름은 돌려준다: 시작하면서 치운다).
+ * 훅은 명령을 보고 작업을 짐작한다 (--work를 변수로 줬다 등은 알 수 없다). 이 작업의 것이 없으면 같은 노드 id로 적힌 새 항목이 하나뿐일 때 그것으로 본다
+ */
+function startingFor(session: Session | null | undefined, work: string, id: string): { name: string; agent?: string } | undefined {
+  const all = session?.starting ?? {};
+  const fresh = (name: string) => clock.now().getTime() - Date.parse(all[name].at) < STARTING_MS;
+  let name: string | undefined = startingKey(work, id);
+  if (!all[name]) {
+    const same = Object.keys(all).filter(k => k.endsWith(`/${id}`) && fresh(k));
+    name = same.length === 1 ? same[0] : undefined;
+  }
+  return name ? { name, ...(fresh(name) ? { agent: all[name].agent } : {}) } : undefined;
 }
+
+const startingAgent = (dir: string, key: string | null, work: string, id: string) => (key ? startingFor(readSession(dir, key), work, id)?.agent : undefined);
 
 /**
  * 이 명령을 서브에이전트가 실행했는가. 서브에이전트는 세션 id가 부모와 같아서 명령만으로는 구분할 수 없다.
@@ -50,8 +62,8 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   // 서브에이전트가 시작하는 것이면 훅이 방금 그 서브에이전트를 적어 뒀다 (명령에서는 세션 id가 같아 구분할 수 없다).
   // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다
   const session = key ? readSession(dir, key) : null;
-  const pending = status === 'doing' ? session?.starting?.[startingKey(work, id)] : undefined;
-  const hooked = status === 'doing' ? startingAgent(dir, key, work, id) : undefined;
+  const pending = status === 'doing' ? startingFor(session, work, id) : undefined;
+  const hooked = pending?.agent;
   const declared = status === 'doing' && o.sub && !hooked;
 
   const plan = withLock(workDir(dir, work), () => {
@@ -101,7 +113,7 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     // 지금 값에서 이 노드의 것만 지운다 (그사이 다른 서브에이전트가 적은 것을 덮지 않게)
     touchSession(dir, key, old => {
       const starting = { ...(old?.starting ?? {}) };
-      delete starting[startingKey(work, id)];
+      delete starting[pending.name];
       const agents = hooked && node ? { ...(old?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } : undefined;
       return { starting, ...(agents ? { agents } : {}) };
     }, env);

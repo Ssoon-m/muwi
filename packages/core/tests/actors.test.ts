@@ -6,11 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { handleHook, nodeStartsIn } from '../src/hook.ts';
-import { markNode } from '../src/node.ts';
+import { fromSubagent, markNode } from '../src/node.ts';
 import { parsePlan, diffPlan, carryStatus, addNode } from '../src/plan.ts';
 import { agentName, attach, clearAgents, markAgent, pruneAgents, readSession, runningAgents, touchSession } from '../src/session.ts';
 import { modelIn } from '../src/connectors/tools.ts';
-import { SCHEMA, appendEvent, clock, readEvents, readPlan, writePlan, type NodeStatus, type Plan, type RunBy } from '../src/store.ts';
+import { SCHEMA, appendEvent, clock, readEvents, readPlan, withLock, writePlan, type NodeStatus, type Plan, type RunBy } from '../src/store.ts';
 import { PAST_DAYS, loadBoard, loadView } from '../src/view.ts';
 import { setProcessTable, type ProcRow } from '../src/proc.ts';
 
@@ -305,6 +305,19 @@ test('명령에서 노드 시작을 읽는다', () => {
     { node: 'check', work: 'b' },
     { node: 'impl' },
   ]);
+  // --work는 그 시작이 든 단순 명령에서만 본다. 여럿이면 마지막 것 (muwi가 그렇게 고른다)
+  assert.deepEqual(nodeStartsIn('muwi node y start && muwi show --work wc'), [{ node: 'y' }]);
+  assert.deepEqual(nodeStartsIn('muwi node y start | tee log; muwi status --work wc'), [{ node: 'y' }]);
+  assert.deepEqual(nodeStartsIn('muwi node y start --work a --work b'), [{ node: 'y', work: 'b' }]);
+  // MUWI_WORK: 같은 단순 명령 앞에 주었거나 앞에서 export했다. --work가 먼저다
+  assert.deepEqual(nodeStartsIn('MUWI_WORK=wc muwi node z start'), [{ node: 'z', work: 'wc' }]);
+  assert.deepEqual(nodeStartsIn('cd /r && MUWI_WORK="wc" /p/bin/muwi node z start'), [{ node: 'z', work: 'wc' }]);
+  assert.deepEqual(nodeStartsIn('export MUWI_WORK=wc; muwi node z start'), [{ node: 'z', work: 'wc' }]);
+  assert.deepEqual(nodeStartsIn('MUWI_WORK=wc ls; muwi node z start'), [{ node: 'z' }]);
+  assert.deepEqual(nodeStartsIn('MUWI_WORK=wc muwi node z start --work a'), [{ node: 'z', work: 'a' }]);
+  // 변수로 준 작업은 명령만 보고 알 수 없다
+  assert.deepEqual(nodeStartsIn('muwi node z start --work "$W"'), [{ node: 'z' }]);
+  assert.deepEqual(nodeStartsIn('muwi node z start --work "$W" && muwi show --work wc'), [{ node: 'z' }]);
   assert.deepEqual(nodeStartsIn('muwi node review done "ok"'), []);
   assert.deepEqual(nodeStartsIn('echo "muwi node x started"'), []);
   assert.deepEqual(nodeStartsIn('mymuwi node x start'), []);
@@ -794,11 +807,11 @@ test('시작 훅 없이 새 프로세스에서 이어진 세션은 옛 프로세
   }
 });
 
-test('세션 잠금이 남아 있어도 훅이 오래 기다리지 않는다 (2초 넘은 잠금은 넘겨받고, 막 잡힌 잠금은 1초만 기다린다)', () => {
+test('세션 잠금이 남아 있어도 훅이 오래 기다리지 않는다 (5초 넘은 잠금은 넘겨받고, 막 잡힌 잠금은 1초만 기다린다)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-lock-'));
   const lock = path.join(dir, '.sessions', '.s1.lock');
   fs.mkdirSync(lock, { recursive: true });
-  const old = new Date(Date.now() - 3000);
+  const old = new Date(Date.now() - 6000);
   fs.utimesSync(lock, old, old);
   let t = Date.now();
   touchSession(dir, 's1', { cwd: '/a' }, ENV);
@@ -819,4 +832,116 @@ test('tool.sh: 처음 본 서브에이전트를 적는 것은 Claude Code만 한
   run('qwen', { hook_event_name: 'PostToolUse', session_id: 'q1', tool_name: 'read_file', tool_input: { file_path: '/repo/a.ts' }, agent_id: 'agQ' });
   run('qwen', { hook_event_name: 'PreToolUse', session_id: 'q1', tool_name: 'run_shell_command', tool_input: { command: 'ls' }, agent_id: 'agQ' }, ['command']);
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('세션이 TaskStop으로 멈춘 서브에이전트는 끝난 것으로 본다. 뒤에서 도는 셸이나 이 세션에 돈다고 적히지 않은 id를 멈춘 것은 적지 않는다', () => {
+  const s = setup([{ id: 'main' }]);
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.node('main', 'doing', 'lead');
+  at(2); s.sub.start('a7db'); s.hook({ hook_event_name: 'Stop' });
+  assert.deepEqual([s.of('main').quiet, s.of('main').subLive], [undefined, true]);
+  const stop = (task_id: string, extra: Record<string, unknown> = {}) =>
+    s.hook({ hook_event_name: 'PostToolUse', tool_name: 'TaskStop', tool_input: { task_id }, tool_response: { message: 'Successfully stopped task' }, ...extra });
+  const agentEvents = () => readEvents(s.dir, s.work).filter(e => e.type === 'agent').map(e => `${(e as { what: string }).what}:${(e as { agent: string }).agent}`);
+  at(3); stop('b8091odc2');
+  // 서브에이전트 안에서 부른 TaskStop은 세션이 그 서브에이전트를 멈춘 것이 아니다
+  stop('a7db', { agent_id: 'agOther' });
+  assert.deepEqual(runningAgents(s.dir, 'lead'), ['a7db']);
+  assert.deepEqual(agentEvents(), ['start:a7db']);
+  stop('a7db');
+  assert.deepEqual(runningAgents(s.dir, 'lead'), []);
+  assert.deepEqual([s.of('main').quiet, s.of('main').subLive, s.view().state], ['stopped', undefined, 'waiting']);
+  assert.deepEqual(agentEvents(), ['start:a7db', 'stop:a7db']);
+  // 이미 끝난 것을 다시 멈춰도 적지 않는다
+  stop('a7db');
+  assert.deepEqual(agentEvents(), ['start:a7db', 'stop:a7db']);
+});
+
+test('tool.sh claude: 세션의 TaskStop은 넘기고, 그 밖의 도구 사용은 그대로 거른다', SH, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-hooksh-'));
+  const sh = path.resolve(import.meta.dirname, '../hooks/tool.sh');
+  const run = (payload: object) =>
+    spawnSync('sh', [sh, 'claude'], { input: JSON.stringify(payload), encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: dir, MUWI_DIR: dir, MUWI_SESSION: '' } });
+  writePlan(dir, { work: 'w1', createdAt: '', updatedAt: '', nodes: [{ id: 'main', title: '구현', after: [], status: 'todo' }] });
+  clock.now = () => new Date();
+  attach(dir, 's1', 'w1', ENV);
+  markNode(dir, 'w1', 'main', 'doing', undefined, 's1', ENV);
+  run({ hook_event_name: 'SubagentStart', session_id: 's1', agent_id: 'a7db', agent_type: 'general-purpose' });
+  assert.deepEqual(runningAgents(dir, 's1'), ['a7db']);
+  run({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'TaskStop', tool_input: { task_id: 'a7db' }, tool_response: { message: 'ok' } });
+  assert.deepEqual(runningAgents(dir, 's1'), []);
+});
+
+test('훅이 짐작한 작업이 틀려도(--work를 변수로 줬다) 같은 노드 id로 적힌 "곧 시작한다"가 하나뿐이면 그 서브에이전트의 시작이다', () => {
+  const s = setup([{ id: 'main' }]);
+  writePlan(s.dir, { work: 'w2', createdAt: '', updatedAt: '', nodes: [{ id: 'z', title: 'z', after: [], status: 'todo' }, { id: 'q', title: 'q', after: [], status: 'todo' }] });
+  at(1); s.node('main', 'doing', 'lead'); s.sub.start('ag1');
+  // 훅은 작업을 모른다: 세션이 붙은 작업(w1)의 것으로 적는다. 명령은 w2의 z를 시작한다
+  s.sub.runs('ag1', 'muwi node z start --work "$W"');
+  assert.deepEqual(Object.keys(readSession(s.dir, 'lead')!.starting!), ['w1/z']);
+  assert.equal(fromSubagent(s.dir, 'w2', 'z', 'lead'), true);
+  assert.ok(markNode(s.dir, 'w2', 'z', 'doing', undefined, 'lead', ENV));
+  assert.equal(readPlan(s.dir, 'w2')!.nodes.find(n => n.id === 'z')!.by?.agent, 'ag1');
+  assert.deepEqual(readSession(s.dir, 'lead')!.starting, {});
+  // 같은 노드 id로 적힌 것이 둘이면 어느 것인지 모르므로 잇지 않는다
+  s.sub.runs('ag1', 'muwi node q start --work a; muwi node q start --work b');
+  assert.equal(fromSubagent(s.dir, 'w2', 'q', 'lead'), false);
+});
+
+test('잠금은 내 것일 때만 푼다: 오래 쥐고 있는 사이에 다른 쪽이 넘겨받아 새로 잡았으면 그 잠금을 지우지 않는다', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-lock-'));
+  const lock = path.join(dir, '.lock');
+  withLock(dir, () => {
+    // 다른 쪽이 낡은 잠금으로 보고 지운 뒤 새로 잡았다
+    fs.rmdirSync(lock);
+    fs.mkdirSync(path.join(dir, 'other'));
+    fs.mkdirSync(lock);
+  });
+  assert.equal(fs.existsSync(lock), true);
+  fs.rmdirSync(lock);
+  withLock(dir, () => {});
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('표시가 이미 있는 서브에이전트가 다시 뜨면(늦게 본 것이 먼저 적혔다, 끝을 알리지 않은 서브에이전트를 이어 시켰다) 뜬 것을 종류와 함께 적는다', () => {
+  const s = setup([{ id: 'x' }]);
+  at(1); s.node('x', 'doing', 'lead');
+  s.sub.runs('ag1', 'ls');
+  at(2); s.sub.start('ag1');
+  const starts = readEvents(s.dir, s.work).filter(e => e.type === 'agent').map(e => {
+    const a = e as { what: string; agent: string; node?: string; guess?: boolean; kind?: string };
+    return `${a.what}:${a.agent}:${a.node ?? ''}:${a.guess ? 'guess' : ''}:${a.kind ?? ''}`;
+  });
+  assert.deepEqual(starts, ['start:ag1:x:guess:', 'start:ag1:x::general-purpose']);
+});
+
+test('뜬 것을 늦게 본 서브에이전트는 언제 떴는지 모르므로 그때 세션이 하던 노드를 도운 것이 확실하지 않다고 적는다', () => {
+  const s = setup([{ id: 'p' }, { id: 'q', after: ['p'] }]);
+  at(1); s.node('p', 'done', 'lead', 'ok');
+  at(2); s.node('q', 'doing', 'lead');
+  s.sub.reads('agL', 'team-rules');
+  assert.deepEqual(s.skillsOf('q'), ['team-rules:read:sub:guess']);
+});
+
+test('점으로 시작하거나 ASCII가 아닌 서브에이전트 id도 tool.sh와 muwi가 같은 표시를 본다 (이미 본 서브에이전트는 node를 띄우지 않는다)', SH, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-hooksh-'));
+  // tool.sh를 가짜 muwi 옆에 두고, node까지 넘어왔는지를 파일로 본다
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-root-'));
+  fs.mkdirSync(path.join(root, 'hooks'));
+  fs.mkdirSync(path.join(root, 'bin'));
+  fs.copyFileSync(path.resolve(import.meta.dirname, '../hooks/tool.sh'), path.join(root, 'hooks', 'tool.sh'));
+  const called = path.join(root, 'called');
+  fs.writeFileSync(path.join(root, 'bin', 'muwi'), `#!/bin/sh\ncat >/dev/null\necho x >> "${called}"\n`, { mode: 0o755 });
+  const read = (agent: string) =>
+    spawnSync('sh', [path.join(root, 'hooks', 'tool.sh'), 'claude'], {
+      input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's.1', tool_name: 'Read', tool_input: { file_path: '/repo/a.ts' }, agent_id: agent }),
+      encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: dir, MUWI_DIR: dir, MUWI_SESSION: '', LANG: 'en_US.UTF-8' },
+    });
+  for (const agent of ['.hidden', 'ag😀é', '..']) {
+    markAgent(dir, 's.1', agent, true);
+    assert.ok(runningAgents(dir, 's.1').includes(agentName(agent)), agent);
+    read(agent);
+    assert.equal(fs.existsSync(called), false, agent);
+  }
+  read('agNew');
+  assert.equal(fs.existsSync(called), true);
 });

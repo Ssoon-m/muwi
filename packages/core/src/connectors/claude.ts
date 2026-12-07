@@ -1,7 +1,7 @@
 // Claude Code 커넥터: Claude Code의 훅 입력을 코어의 공통 사건으로 바꾸고, 코어의 답을 Claude Code가 알아듣는 형식으로 바꾼다.
 // 코어(events.ts)는 Claude Code의 훅 이름·도구 이름을 모른다.
 //   훅은 ~/.claude/settings.json에 다른 도구와 같은 입구(hooks/tool.sh claude)로 두 갈래로 건다:
-//     record: SessionStart·SessionEnd, UserPromptSubmit·Stop(세션이 일하는지 기다리는지), SubagentStart/Stop, PostToolUse(Skill|Read)
+//     record: SessionStart·SessionEnd, UserPromptSubmit·Stop(세션이 일하는지 기다리는지), SubagentStart/Stop, PostToolUse(Skill|Read|TaskStop)
 //     command: PreToolUse(Bash)
 import path from 'node:path';
 import { skillFromPath, type Happened, type Reply } from '../events.ts';
@@ -15,7 +15,8 @@ function entries(hookCommand: string): HookEntry[] {
   const on = (event: string, matcher?: string, mode = ''): HookEntry => ({ event, ...(matcher ? { matcher } : {}), command: `${hookCommand}${mode}`, extra: { onFailure: 'continue' } });
   return [
     on('SessionStart'), on('SessionEnd'), on('UserPromptSubmit'), on('Stop'), on('SubagentStart'), on('SubagentStop'),
-    on('PostToolUse', 'Skill|Read'),
+    // TaskStop: 세션이 뒤에서 돌던 서브에이전트를 멈췄다. 그렇게 끝난 서브에이전트는 SubagentStop이 오지 않는다
+    on('PostToolUse', 'Skill|Read|TaskStop'),
     on('PreToolUse', 'Bash', ' command'),
   ];
 }
@@ -52,6 +53,12 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
     return { ...who, kind: event === 'SubagentStart' ? 'subagent-start' : 'subagent-end', ...(agentKind ? { agentKind } : {}) };
   }
   if (event !== 'PostToolUse') return null;
+  if (tool === 'TaskStop') {
+    // 세션이 뒤에서 도는 일을 멈췄다. 서브에이전트면(task_id가 그 id) SubagentStop 없이 끝난다. 그 끝으로 적는다.
+    // 뒤에서 도는 셸도 TaskStop으로 멈춘다. 코어는 이 세션에 돈다고 적힌 서브에이전트일 때만 끝으로 본다 (stopped)
+    const id = payload.tool_input?.task_id ?? payload.tool_input?.shell_id;
+    return !agent && typeof id === 'string' && id ? { ...who, agent: id, kind: 'subagent-end', stopped: true } : null;
+  }
   if (tool === 'Skill') {
     const skill = payload.tool_input?.skill;
     if (typeof skill !== 'string' || !skill) return null;

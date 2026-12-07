@@ -98,18 +98,33 @@ export function skillFromPath(file: unknown): string | null {
   return parts[parts.length - 2] || null;
 }
 
+/** 셸 명령을 단순 명령으로 나누는 것 (;, &&, ||, |, 줄바꿈) */
+const SEPARATOR = /;|&&|\|\||\||\n/g;
+/** --work나 MUWI_WORK=에 준 작업 이름. 변수($W)처럼 명령을 보고 알 수 없는 것은 모른다고 본다 */
+const named = (v: string | undefined) => (v && !v.includes('$') && !v.includes('`') ? v : undefined);
+
 /**
- * 명령에 든 `muwi node <id> start`마다 그 노드와 --work로 준 작업 (한 명령으로 여러 작업의 노드를 시작할 수 있다:
- * `muwi node check start --work a; muwi node check start --work b`). --work는 그 시작부터 다음 시작 앞까지에서 찾는다
+ * 명령에 든 `muwi node <id> start`마다 그 노드와 그 시작이 쓸 작업 (한 명령으로 여러 작업의 노드를 시작할 수 있다:
+ * `muwi node check start --work a; muwi node check start --work b`). muwi가 작업을 고르는 순서대로 본다:
+ * 그 시작이 든 단순 명령의 --work(여럿이면 마지막) → 같은 단순 명령 앞의 MUWI_WORK=, 앞에서 export한 MUWI_WORK.
+ * 명령으로 알 수 없으면 work가 없다 (세션이 붙은 작업으로 본다. 틀렸으면 markNode가 같은 노드 id의 하나뿐인 항목을 쓴다)
  */
 export function nodeStartsIn(command: unknown): { node: string; work?: string }[] {
   if (typeof command !== 'string') return [];
   const found = [...command.matchAll(/(?:^|[\s;&|(/])muwi\s+(?:node\s+(\S+)\s+start|start\s+(\S+))(?=$|[\s;&|)])/g)];
-  return found.map((m, i) => {
+  return found.map(m => {
     const node = (m[1] ?? m[2]).replace(/^['"]|['"]$/g, '');
-    const part = command.slice(m.index, found[i + 1]?.index ?? command.length);
-    const w = part.match(/--work(?:=|\s+)['"]?([^\s'";&|)]+)/);
-    return { node, ...(w ? { work: w[1] } : {}) };
+    const end = m.index + m[0].length;
+    const before = command.slice(0, m.index);
+    const cut = [...before.matchAll(SEPARATOR)].at(-1);
+    const from = cut ? cut.index + cut[0].length : 0;
+    const rest = command.slice(end);
+    const stop = rest.search(SEPARATOR);
+    const flags = [...command.slice(end, stop < 0 ? command.length : end + stop).matchAll(/--work(?:=|\s+)['"]?([^\s'";&|)]+)/g)];
+    const prefix = [...command.slice(from, m.index + 1).matchAll(/(?:^|\s)MUWI_WORK=['"]?([^\s'";&|)]*)/g)].at(-1);
+    const exported = [...before.slice(0, from).matchAll(/(?:^|[\s;&|(])export\s+MUWI_WORK=['"]?([^\s'";&|)]*)/g)].at(-1);
+    const work = flags.length ? named(flags.at(-1)![1]) : prefix ? named(prefix[1]) : exported ? named(exported[1]) : undefined;
+    return { node, ...(work ? { work } : {}) };
   });
 }
 
@@ -197,7 +212,8 @@ export type Happened = { tool: Session['tool']; session: string | null; agent?: 
   /** 서브에이전트가 무언가를 했다 (돌고 있다는 것만 안다) */
   | { kind: 'agent-seen' }
   | { kind: 'subagent-start'; agentKind?: string }
-  | { kind: 'subagent-end'; agentKind?: string }
+  /** 서브에이전트가 끝났다. stopped: 세션이 그 일을 멈췄다 (그 id가 이 세션의 서브에이전트인지는 모른다. 뒤에서 도는 셸일 수 있다) */
+  | { kind: 'subagent-end'; agentKind?: string; stopped?: true }
 );
 
 /** 코어가 도구에 돌려주는 말. 커넥터가 그 도구가 알아듣는 형식으로 바꾼다 */
@@ -218,7 +234,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
   // 뜬 것을 놓친 서브에이전트가 있다 (muwi를 업데이트하기 전에 떴다, 다시 연 세션에서 표시가 지워진 뒤에도 돈다).
   // 그 서브에이전트의 훅(셸 명령, 파일 읽기, muwi 명령)을 처음 보면 뜬 것으로 적는다. 이미 적혀 있으면 표시의 시각만 새로 한다 (오래 소식이 없는 표시는 믿지 않는다)
   if (agent && key && h.kind !== 'subagent-start' && h.kind !== 'subagent-end') {
-    if (!runningAgents(dir, key).includes(agentName(agent))) agentStarted(dir, key, agent, undefined, { tool: h.tool, hooked: nowIso() }, env);
+    if (!runningAgents(dir, key).includes(agentName(agent))) agentStarted(dir, key, agent, undefined, { tool: h.tool, hooked: nowIso() }, env, true);
     else markAgent(dir, key, agent, true);
   }
   if (h.kind === 'agent-seen') return {};
@@ -296,6 +312,8 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
 
   if (h.kind === 'subagent-end') {
     if (!agent) return {};
+    // 세션이 멈춘 일이 이 세션에 돈다고 적힌 서브에이전트가 아니면(뒤에서 도는 셸, 이미 끝난 서브에이전트) 적지 않는다
+    if (h.stopped && !runningAgents(dir, key).includes(agentName(agent))) return {};
     markAgent(dir, key, agent, false);
     // 끝난 서브에이전트가 "곧 시작한다"고 남긴 것(실행되지 않은 muwi node … start)은 버린다.
     // 남겨 두면 부모가 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다
@@ -310,18 +328,21 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
 }
 
 /**
- * 서브에이전트가 떴다 (SubagentStart, 또는 뜬 것을 놓친 서브에이전트의 훅을 처음 봤다).
+ * 서브에이전트가 떴다 (SubagentStart, 또는 뜬 것을 놓친 서브에이전트의 훅을 처음 봤다: late).
  * 도는 서브에이전트의 표시는 작업과 상관없이 적는다 (그 서브에이전트가 어느 작업의 노드를 맡을지 모른다).
- * 뜨는 순간에 이 세션이 하고 있던 노드를 같이 적는다. 그 노드를 도운 서브에이전트로 본다
+ * 뜨는 순간에 이 세션이 하고 있던 노드를 같이 적는다. 그 노드를 도운 서브에이전트로 본다.
+ * 늦게 본 것은 언제 떴는지 모르므로(그사이 세션이 다른 노드로 넘어갔을 수 있다) 확실하지 않다고 적는다
  */
-function agentStarted(dir: string, key: string, agent: string, kind: string | undefined, patch: Partial<Session>, env: NodeJS.ProcessEnv) {
+function agentStarted(dir: string, key: string, agent: string, kind: string | undefined, patch: Partial<Session>, env: NodeJS.ProcessEnv, late = false) {
   // 세션 파일을 먼저 고친다: 새 프로세스로 이어진 세션이면 옛 표시를 거기서 치운다 (session.ts의 writeSession)
   const session = touchSession(dir, key, patch, env);
-  // 같은 서브에이전트의 첫 훅이 동시에 왔으면 먼저 표시를 만든 쪽만 뜬 것을 적는다
-  if (!markAgent(dir, key, agent, true)) return;
+  // 같은 서브에이전트의 첫 훅이 동시에 왔으면 먼저 표시를 만든 쪽만 뜬 것을 적는다.
+  // 뜨는 훅(SubagentStart)은 표시가 이미 있어도 적는다: 늦게 본 것이 먼저 적혔거나(그때는 종류를 몰랐다), 끝을 알리지 않은 서브에이전트를 이어 시켰다
+  if (!markAgent(dir, key, agent, true) && late) return;
   const plan = session.work ? readPlan(dir, session.work) : null;
   if (!session.work || !plan) return;
-  const where = whereNow(plan, session);
+  const now = whereNow(plan, session);
+  const where = late && now.node ? { ...now, guess: true } : now;
   appendEvent(dir, session.work, { type: 'agent', agent, what: 'start', ...(kind ? { kind } : {}), ...where }, key);
   const work = session.work;
   if (where.node) touchSession(dir, key, old => (old?.agents?.[agent]?.own ? {} : { agents: { ...(old?.agents ?? {}), [agent]: { work, ...where, own: false } } }), env);

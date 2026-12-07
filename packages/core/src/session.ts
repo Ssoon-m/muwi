@@ -75,10 +75,13 @@ export function terminalKey(env: NodeJS.ProcessEnv = process.env): string | null
 export const toolOf = (env: NodeJS.ProcessEnv = process.env): Session['tool'] => detectTool(env);
 
 const safe = (key: string) => key.replace(/[^A-Za-z0-9_.-]/g, '_');
-/** 폴더나 파일 이름으로 쓸 때: 점만으로 된 이름(., ..)은 위 폴더를 가리키므로 앞에 _를 붙인다 */
+/**
+ * 폴더나 파일 이름으로 쓸 때 (서브에이전트 표시, 세션 잠금). hooks/tool.sh의 name과 같은 이름이 나와야 한다 (tool.sh가 표시를 찾는다):
+ * 쓸 수 없는 글자는 UTF-8 바이트마다 _로, 점으로 시작하는 이름은 앞에 _ (., ..은 위 폴더를 가리키고, 점으로 시작하는 파일은 서브에이전트로 보지 않는다)
+ */
 const fileName = (key: string) => {
-  const n = safe(key);
-  return /^\.*$/.test(n) ? `_${n}` : n;
+  const n = Buffer.from(key, 'utf8').toString('latin1').replace(/[^A-Za-z0-9_.-]/g, '_');
+  return n.startsWith('.') ? `_${n}` : n;
 };
 const sessionFile = (dir: string, key: string) => path.join(dir, '.sessions', `${safe(key)}.json`);
 
@@ -216,9 +219,10 @@ export function whereNow(plan: Plan, session: Pick<Session, 'key' | 'agents'>, a
  * 지금 값에 더해 고칠 것(starting, agents)은 patch를 함수로 준다: 잠근 뒤 읽은 값을 받는다
  */
 export function touchSession(dir: string, key: string, patch: Partial<Session> | ((old: Session | null) => Partial<Session>) = {}, env: NodeJS.ProcessEnv = process.env): Session {
-  // 세션마다 따로 잠근다 (.sessions/.<세션>.lock). 쓰는 데 몇 ms면 되므로 오래 기다리지 않는다: 2초 넘은 잠금은 죽은 프로세스의 것으로 보고 넘겨받고,
-  // 1초 안에 잡지 못하면 잠그지 않고 쓴다 (훅이 늦거나 실패하는 것보다 낫다. 훅에 10초 제한을 거는 도구가 있다)
-  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env), { name: `.${fileName(key)}.lock`, orRun: true, wait: 1000, stale: 2000 });
+  // 세션마다 따로 잠근다 (.sessions/.<세션>.lock). 쓰는 데 몇 ms면 되므로 오래 기다리지 않는다: 1초 안에 잡지 못하면 잠그지 않고 쓴다
+  // (훅이 늦거나 실패하는 것보다 낫다. 훅에 10초 제한을 거는 도구가 있다). 5초 넘은 잠금은 죽은 프로세스의 것으로 보고 넘겨받는다
+  // (쥔 쪽이 느릴 때(ps가 늦다) 넘겨받지 않게 넉넉히 둔다. 넘겨받히더라도 쥔 쪽은 풀 때 자기 잠금만 지운다)
+  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env), { name: `.${fileName(key)}.lock`, orRun: true, wait: 1000, stale: 5000 });
 }
 
 function writeSession(dir: string, key: string, given: Partial<Session> | ((old: Session | null) => Partial<Session>), env: NodeJS.ProcessEnv): Session {
