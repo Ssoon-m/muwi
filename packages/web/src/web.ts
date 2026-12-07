@@ -47,8 +47,21 @@ async function silent(s: Pick<WebState, 'port' | 'pid' | 'startedAt'> | null | u
   return answered(s.port);
 }
 
+/**
+ * 적힌 서버 중 살아 있는데 답하지 않는 것: 지금 서버, 없으면 끝나라고 한 서버(left. 답하지 않는 서버에 muwi web stop이나 setup --remove를 했다).
+ * 그 서버가 포트를 쥐고 있는 동안 새로 띄우면 다른 포트로 떠 주소가 바뀐다
+ */
+async function silentServer(s: WebState | null | undefined): Promise<{ pid: number; left: boolean } | undefined> {
+  if (!s) return undefined;
+  if (s.pid && (await silent(s))) return { pid: s.pid, left: false };
+  if (s.left && (await silent({ port: s.port, ...s.left }))) return { pid: s.left.pid, left: true };
+  return undefined;
+}
+
 /** 답하지 않는 서버를 알리는 말. 새로 띄우지 않는다: 그 서버가 포트를 쥐고 있어서 다른 포트로 떠 주소가 바뀐다 */
 const silentText = (pid: number, then: string) => `웹 보기 서버(pid ${pid})가 답하지 않아요 (멈춰 있거나 컴퓨터가 몹시 바빠요). ${then}`;
+/** 직접 끝내라고 할 때: 그 번호를 다른 프로세스가 받았을 수 있으므로 muwi web 서버인지 먼저 보게 한다 */
+const endItText = (pid: number) => `pid ${pid}가 muwi web 서버(명령줄에 @muwi/web이나 packages/web의 server가 든 node)인지 확인한 뒤 직접 끝내요`;
 
 /**
  * 서버를 끄고, 포트를 놓을 때까지 기다린다. .web.json에 적힌 서버(지금 서버, 끝나라고 한 서버)만 끈다
@@ -112,8 +125,9 @@ export async function stopServer(dir: string): Promise<boolean> {
     const stopped = f ? await kill(f) : false;
     // 적힌 서버가 살아 있는데 답하지 않는다 (멈춰 있다, 디버거, 심한 스왑): 끝나라고 적어 둔 채로(left) 알린다.
     // 다시 돌면 자기가 적혀 있지 않은 것을 보고 스스로 끝나고, 그 전에 muwi web을 치면 그 서버가 답하지 않는 동안은 새로 띄우지 않는다
-    const stuck = stopped === 'silent' ? f!.pid : !f && before?.pid && (await silent(before)) ? before.pid : undefined;
-    if (stuck) throw new Fail(silentText(stuck, '끝나라고 적어 뒀어요: 다시 돌면 스스로 끝나요. 그래도 그대로면 그 프로세스를 직접 끝내요.'));
+    // 앞에서 끝나라고 적어 둔 서버(left)가 아직 답하지 않아도 그렇다 (두 번째 stop): 그 기록을 지우지 않는다 (지우면 그 뒤의 muwi web이 그 서버를 모르고 새로 띄운다)
+    const stuck = stopped === 'silent' ? f!.pid : !f ? (await silentServer(before))?.pid : undefined;
+    if (stuck) throw new Fail(silentText(stuck, `끝나라고 적어 뒀어요: 다시 돌면 스스로 끝나요. 그래도 그대로면 ${endItText(stuck)}.`));
     if (!f || stopped) {
       const s = readState(dir);
       if (s?.left) {
@@ -189,10 +203,12 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
   return locked(dir, async () => {
     await readable(dir);
     const now = await find(dir);
-    // 적힌 서버가 살아 있는데 답하지 않는다: 새로 띄우지 않는다 (그 서버가 쥔 포트를 피해 다른 주소로 뜬다)
-    const quiet = now ? undefined : readState(dir);
-    if (quiet?.pid && (await silent(quiet))) {
-      throw new Fail(silentText(quiet.pid, '지금 새로 띄우면 그 서버가 쥔 포트를 피해 다른 주소로 떠요. 잠시 뒤에 다시 해요. 그래도 그대로면 muwi web stop으로 끝나라고 적어 두고, 그 프로세스가 끝난 뒤에 muwi web을 쳐요.'));
+    // 적힌 서버(지금 서버나 끝나라고 한 서버)가 살아 있는데 답하지 않는다: 새로 띄우지 않는다 (그 서버가 쥔 포트를 피해 다른 주소로 뜬다)
+    const quiet = now ? undefined : await silentServer(readState(dir));
+    if (quiet) {
+      throw new Fail(silentText(quiet.pid, quiet.left
+        ? `끝나라고 적어 둔 서버라 다시 돌면 스스로 끝나요. 지금 새로 띄우면 그 서버가 쥔 포트를 피해 다른 주소로 떠요. 그 서버가 끝난 뒤에 muwi web을 쳐요 (끝나지 않으면 ${endItText(quiet.pid)}).`
+        : `지금 새로 띄우면 그 서버가 쥔 포트를 피해 다른 주소로 떠요. 잠시 뒤에 다시 해요. 그래도 그대로면 muwi web stop으로 끝나라고 적어 두고, 그 서버가 끝난 뒤에 muwi web을 쳐요 (끝나지 않으면 ${endItText(quiet.pid)}).`));
     }
     const fits = chosen === undefined || chosen === 0 || chosen === now?.port;
     // 비켜 간 포트를 MUWI_WEB_PORT로 골랐다: 원하던 포트를 지운다 (다시 띄울 때 그 포트로 돌아가지 않고, 다르다고 알리지 않게)
@@ -342,7 +358,12 @@ export async function cmdWeb(argv: string[], given: string) {
     const show = async () => {
       await readable(dir);
       const s = await find(dir);
-      if (!s) out('웹 보기 서버가 떠 있지 않아요. muwi web으로 띄워요.');
+      const quiet = s ? undefined : await silentServer(readState(dir));
+      if (quiet) {
+        out(silentText(quiet.pid, quiet.left
+          ? '끝나라고 적어 뒀어요: 다시 돌면 스스로 끝나요. 끝난 뒤에 muwi web으로 다시 띄워요.'
+          : '다시 돌면 이어서 답해요. 그래도 그대로면 muwi web stop으로 끝나라고 적어 둬요.'));
+      } else if (!s) out('웹 보기 서버가 떠 있지 않아요. muwi web으로 띄워요.');
       else if (!s.current) out(`웹 보기 서버가 꺼지는 중이에요 (판 ${s.version}, pid ${s.pid}). 1분 안에 꺼져요. muwi web으로 다시 띄워요.`);
       else if (!s.ok) out(`웹 보기 서버가 떠 있지만 그 서버의 파일이 없어졌어요 (판 ${s.version}, pid ${s.pid}. 패키지를 지웠거나 옮겼어요). muwi web으로 다시 띄워요.`);
       else {

@@ -168,6 +168,21 @@ test('muwi web stop: 적힌 서버가 살아 있는데 답하지 않으면 알�
     assert.equal(readState(dir)?.pid, stuck.pid);
     await assert.rejects(stopServer(dir), /답하지 않아요/);
     assert.deepEqual([readState(dir)?.pid, readState(dir)?.left?.pid, readState(dir)?.port], [undefined, stuck.pid, port]);
+    // stop 뒤에도: muwi web은 끝나라고 적어 둔 그 서버가 답하지 않는 동안 새로 띄우지 않고, 두 번째 stop은 그 기록을 지우지 않는다
+    await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: '' }), /끝나라고 적어 둔 서버라/);
+    await assert.rejects(stopServer(dir), /답하지 않아요/);
+    assert.deepEqual([readState(dir)?.pid, readState(dir)?.left?.pid], [undefined, stuck.pid]);
+    // --status도 떠 있지 않다고 하지 않는다
+    const write = process.stdout.write;
+    let printed = '';
+    process.stdout.write = ((chunk: string) => ((printed += chunk), true)) as typeof process.stdout.write;
+    try {
+      await cmdWeb(['--status'], dir);
+    } finally {
+      process.stdout.write = write;
+    }
+    assert.match(printed, /답하지 않아요/);
+    assert.doesNotMatch(printed, /떠 있지 않아요/);
   } finally {
     stuck.kill();
   }
@@ -175,6 +190,92 @@ test('muwi web stop: 적힌 서버가 살아 있는데 답하지 않으면 알�
   await until(() => stuck.exitCode !== null || stuck.signalCode !== null);
   assert.equal(await stopServer(dir), false);
   assert.equal(readState(dir)?.left, undefined);
+});
+
+test('setup --remove가 답하지 않는 서버를 놓은 뒤에도 muwi web은 그 서버가 답하지 않는 동안 새로 띄우지 않는다', async () => {
+  const dir = tmp('silent-release');
+  const { child: stuck, port } = await helloServer(null);
+  try {
+    writeState(dir, { port, token: TOKEN, pid: stuck.pid, version: VERSION, startedAt: new Date().toISOString() });
+    releaseServer(dir, 1000);
+    assert.equal(readState(dir)?.left?.pid, stuck.pid);
+    await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: '' }), /끝나라고 적어 둔 서버라/);
+    assert.equal(readState(dir)?.pid, undefined);
+  } finally {
+    stuck.kill();
+  }
+});
+
+/** 페이지의 herdr.js를 브라우저 없이 불러온다: 서버 답(respond)과 알림 연결(EventSource)을 흉내 낸다 */
+async function pageModule(respond: (path: string) => Response) {
+  type Source = { url: string; readyState: number; fire(type: string): void; close(): void };
+  const sources: Source[] = [];
+  class FakeSource {
+    static CLOSED = 2;
+    readyState = 0;
+    handlers = new Map<string, ((e: unknown) => void)[]>();
+    url: string;
+    constructor(url: string) {
+      this.url = url;
+      sources.push(this);
+    }
+    addEventListener(type: string, f: (e: unknown) => void) {
+      this.handlers.set(type, [...(this.handlers.get(type) ?? []), f]);
+    }
+    close() {
+      this.readyState = 2;
+    }
+    fire(type: string) {
+      for (const f of this.handlers.get(type) ?? []) f({});
+    }
+  }
+  const g = globalThis as Record<string, unknown>;
+  const names = ['location', 'document', 'EventSource', 'fetch', 'addEventListener', 'matchMedia'];
+  const was = new Map(names.map(n => [n, Object.getOwnPropertyDescriptor(g, n)]));
+  const set = (n: string, v: unknown) => Object.defineProperty(g, n, { value: v, configurable: true, writable: true });
+  set('location', { href: 'http://127.0.0.1:7387/?t=tok', reload() {} });
+  set('document', { visibilityState: 'visible', querySelector: () => null, addEventListener() {}, hasFocus: () => true });
+  set('EventSource', FakeSource);
+  set('fetch', async (path: string) => respond(path));
+  set('addEventListener', () => {});
+  set('matchMedia', () => ({ matches: false, addEventListener() {} }));
+  const mod = await import(new URL(`../app/herdr.js?page=${crypto.randomUUID()}`, import.meta.url).href);
+  const restore = () => {
+    for (const [n, d] of was) {
+      if (d) Object.defineProperty(g, n, d);
+      else delete g[n];
+    }
+  };
+  return { mod, sources, restore };
+}
+
+const helloAnswer = () => new Response(JSON.stringify({ home: '/h', version: VERSION, platform: 'macos' }), { status: 200, headers: { 'content-type': 'application/json' } });
+
+test('페이지: 알림 연결이 닫히면(서버가 꺼진 사이 다른 프로그램이 그 포트에서 답했다) 잠시 뒤 다시 붙는다. 끊겨 다시 붙는 중의 오류는 브라우저에 맡긴다', async () => {
+  const page = await pageModule(() => helloAnswer());
+  try {
+    await page.mod.ready();
+    assert.equal(page.sources.length, 1);
+    page.sources[0].readyState = 2;
+    page.sources[0].fire('error');
+    await until(() => page.sources.length === 2, 3000);
+    page.sources[1].readyState = 0;
+    page.sources[1].fire('error');
+    await sleep(1300);
+    assert.equal(page.sources.length, 2);
+  } finally {
+    page.restore();
+  }
+});
+
+test('페이지: 200인데 JSON이 아닌 답(muwi web이 아닌 것이 답했다)은 기록을 읽지 못한 것이 아니라 서버가 답하지 않는 것으로 알린다', async () => {
+  const page = await pageModule(path => (path === '/api/hello' ? helloAnswer() : new Response('<html>other</html>', { status: 200 })));
+  try {
+    await page.mod.ready();
+    await assert.rejects(page.mod.exec('muwi', ['board']), (e: Error & { hint?: string }) => /isn't answering at this address/.test(e.message) && /muwi web --status/.test(e.hint ?? ''));
+  } finally {
+    page.restore();
+  }
 });
 
 test('muwi web stop: 적힌 번호가 살아 있어도 그 포트가 연결을 받지 않으면 끝난 서버다 (번호를 다른 프로세스가 받았다)', async () => {

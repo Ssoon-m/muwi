@@ -48,7 +48,13 @@ async function api(path, body) {
       hint: "The page reads again by itself. If this stays, run muwi web in a terminal.",
     });
   }
-  const j = await r.json().catch(() => ({}));
+  const j = await r.json().catch(() => undefined);
+  // 200인데 JSON이 아니다: muwi web이 아닌 것이 그 주소에서 답했다 (서버가 꺼진 사이 다른 프로그램이 그 포트를 받았다). 기록을 읽지 못한 것으로 보이지 않게 알린다
+  if (r.ok && (j === null || typeof j !== "object")) {
+    throw Object.assign(new Error("muwi web isn't answering at this address. Another program may be using its port."), {
+      hint: "The page reads again by itself. If this stays, run muwi web --status in a terminal.",
+    });
+  }
   if (!r.ok) {
     throw Object.assign(new Error(j?.error ?? `muwi web answered ${r.status}`), {
       status: r.status,
@@ -95,13 +101,28 @@ export async function ready() {
     let events = null;
     /** 페이지를 열며 처음 붙는 것: 방금 읽었으므로 다시 읽지 않는다 (가려진 채로 열렸으면 처음 보일 때 읽는다) */
     let first = document.visibilityState !== "hidden";
+    /** 닫힌 알림 연결에 다시 붙기를 기다리는 것과, 이어서 실패한 횟수 */
+    let again = null;
+    let tries = 0;
     const listen = () => {
       if (events) return;
-      events = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
-      events.addEventListener("changed", wake);
+      clearTimeout(again);
+      again = null;
+      const mine = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+      events = mine;
+      mine.addEventListener("changed", wake);
+      // 브라우저는 연결이 끊기면 스스로 다시 붙지만, 200이 아니거나 알림이 아닌 답을 받으면 연결을 닫고 다시 붙지 않는다
+      // (서버가 꺼진 사이 다른 프로그램이나 다른 기록 폴더의 서버가 그 포트에서 답했다). 닫혔으면 보이는 동안 잠시 뒤 새로 붙는다 (점점 늘려 15초까지)
+      mine.addEventListener("error", () => {
+        if (mine !== events || mine.readyState !== EventSource.CLOSED) return;
+        events = null;
+        if (document.visibilityState === "hidden") return;
+        again = setTimeout(listen, Math.min(1000 * 2 ** tries++, 15_000));
+      });
       // 붙었다 (다시 보이거나 서버가 다시 떴다): 그동안 바뀐 기록을 다시 읽는다. 서버가 새 판이면 페이지도 새 판으로 다시 불러온다
       // 처음 붙을 때도 판을 본다: 페이지 파일은 옛 서버에서 받고 처음 붙은 것은 옮겨 뜬 새 서버일 수 있다 (그때는 다시 읽지 않는다)
-      events.addEventListener("open", async () => {
+      mine.addEventListener("open", async () => {
+        tries = 0;
         const opening = first;
         first = false;
         const now = await api("/api/hello").catch(() => null);
@@ -110,6 +131,8 @@ export async function ready() {
       });
     };
     const leave = () => {
+      clearTimeout(again);
+      again = null;
       events?.close();
       events = null;
       // 처음 붙기 전에 가렸어도, 다시 보이면 그동안 바뀐 기록과 서버의 판을 본다
