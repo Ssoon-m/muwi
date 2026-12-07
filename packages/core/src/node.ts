@@ -1,7 +1,7 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { ANY_WORK, PLAN_NODE, UNREAD_NODE, pendingStarts, readSession, runningAgents, takeStarting, touchSession, type PendingStart } from './session.ts';
+import { ANY_WORK, PLAN_NODE, UNREAD_NODE, pendingStarts, readSession, runningAgents, selfMaybe, takeStarting, touchSession, type PendingStart } from './session.ts';
 import { appendEvent, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
@@ -84,7 +84,7 @@ function attemptAgent(dir: string, work: string, node: PlanNode, key: string | n
  * 회차: 처음 시작하거나, 끝냈거나 막혔던 노드를 다시 시작하면 새 회차다.
  * 기다리다 이어 하거나, 잠시 멈췄다(pause) 다시 하거나, 하는 중에 다른 쪽이 이어받는 것은 같은 회차다.
  */
-export function markNode(dir: string, work: string, id: string, status: NodeStatus, note: string | undefined, key: string | null, env: NodeJS.ProcessEnv = process.env, o: { sub?: boolean; why?: string; maybe?: string[] } = {}): Plan | null {
+export function markNode(dir: string, work: string, id: string, status: NodeStatus, note: string | undefined, key: string | null, env: NodeJS.ProcessEnv = process.env, o: { sub?: boolean; why?: string; maybe?: string[]; took?: { entry?: boolean; agent?: string } } = {}): Plan | null {
   // 서브에이전트가 시작하는 것이면 훅이 방금 그 서브에이전트를 적어 뒀다 (명령에서는 세션 id가 같아 구분할 수 없다).
   // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다.
   // 항목은 가져간다(지운다): 같은 노드를 둘이 동시에 시작해도 하나씩 가진다. 작업을 모르고 적은 항목(*)은 반복문의 다음 시작도 쓰므로 두고 쓴다
@@ -100,6 +100,11 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   const unsure = Boolean(first?.agent) && new Set(candidates.flatMap(s => (s.agent && s.work === first.work ? [s.agent] : []))).size > 1;
   const pending = unsure ? first : candidates.find(s => s.work === ANY_WORK || takeStarting(s.file));
   const hooked = pending?.agent;
+  // 부른 쪽에 실제로 쓴 항목을 알린다 (muwi node … start가 세션을 그 작업에 붙일지 이것으로 가른다)
+  if (o.took) {
+    o.took.entry = Boolean(pending);
+    o.took.agent = hooked;
+  }
   // 세션 자신의 항목을 썼는데 같은 자리에 서브에이전트의 항목도 있으면, 이 명령이 그 서브에이전트의 것이었을 수 있다
   // (세션 자신의 시작 명령은 앞 명령이 오래 걸리거나 권한 확인을 기다려 아직 실행되지 않았다). 세션의 것으로 적고 그 서브에이전트들을 함께 적어 둔다
   const maybe = hooked
@@ -107,8 +112,9 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     : pending ? [...new Set(candidates.flatMap(s => (s.agent && s.work === pending.work ? [s.agent] : [])))] : [];
   // 서브에이전트의 항목을 썼는데 같은 노드에 세션 자신의 항목(그 작업이나 *)도 있으면, 이 명령이 세션 자신의 것이었을 수 있다
   // (서브에이전트의 시작 명령이 권한 확인을 기다리는 사이 세션이 작업을 명령으로 알 수 없는 반복문으로 같은 노드를 시작했다).
-  // 서브에이전트의 것으로 적고 세션도 후보라고 적어 둔다: 그 세션이 띄운 서브에이전트가 하나라도 돌면 멈춤이 아니다 (--sub로 밝혔으면 세션의 항목을 보지 않는다)
-  const maybeSession = Boolean(hooked) && candidates.some(s => !s.agent);
+  // 서브에이전트의 것으로 적고 세션도 후보라고 적어 둔다: 그 세션이 띄운 서브에이전트가 하나라도 돌면 멈춤이 아니다 (--sub로 밝혔으면 세션의 항목을 보지 않는다).
+  // 세션 자신의 항목을 이미 버렸어도(셸에서 떼어 낸 명령, 끊긴 차례) 그 시작이 나중에 실행될 수 있으면 같다 (keepSelfMaybe)
+  const maybeSession = Boolean(hooked) && (candidates.some(s => !s.agent) || (!o.sub && Boolean(key) && selfMaybe(dir, key!, work, id)));
   const declared = status === 'doing' && o.sub && !hooked;
   // 훅이 서브에이전트를 알려 주는 도구인데 이 시작의 항목이 없다 (훅이 읽지 못하는 꼴의 명령, 12시간 넘게 기다린 시작): 이름을 지어 적고,
   // 그 세션에서 도는 서브에이전트를 후보로 함께 적는다 (그중 하나라도 돌면 멈춤이 아니다). 그 서브에이전트들을 이 노드의 것으로 옮기지는 않는다

@@ -476,9 +476,12 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   }
   const work = planned?.work && !checkWorkName(planned.work) && readPlan(dir, planned.work) ? planned.work : resolveWork(a, dir);
   // 서브에이전트가 실행한 명령이면 부모 세션이 붙은 작업을 바꾸지 않는다 (--work를 붙여 적어도). 부모에게 갈 말도 받지 않는다
-  const sub = fromSubagent(dir, work, id, key, Boolean(a.flags.sub), status === 'doing');
+  const seen = fromSubagent(dir, work, id, key, Boolean(a.flags.sub), status === 'doing');
   const why = str(a, 'why')?.trim() || undefined;
-  const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), ...(why ? { why } : {}), ...(planned?.maybe.length ? { maybe: planned.maybe } : {}) });
+  const took: { entry?: boolean; agent?: string } = {};
+  const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), took, ...(why ? { why } : {}), ...(planned?.maybe.length ? { maybe: planned.maybe } : {}) });
+  // 시작이 항목을 썼으면 그 항목의 쪽으로 가른다: 미리 본 첫 항목은 같은 노드를 거의 같은 때에 시작한 다른 쪽이 그사이 가져갔을 수 있다
+  const sub = status === 'doing' && took.entry && !a.flags.sub ? Boolean(took.agent) : seen;
   if (!result) {
     const plan = needPlan(dir, work);
     throw new Fail(`없는 노드예요: ${id}. 있는 노드: ${plan.nodes.map(n => n.id).join(', ')}. 새 노드면 muwi add <id> "<제목>" --after <앞 노드> --why "<이유>"로 먼저 넣어요 (이 작업의 흐름에 없는 일이면 새 작업으로).`);

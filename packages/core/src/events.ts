@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
-import { ANY_WORK, PLAN_NODE, addStarting, agentName, attach, clearAgents, dropStarting, endedRecently, markAgent, markBackground, readSession, recordSkill, refreshAgent, runningAgents, settleBackground, touchSession, whereNow, type Session, UNREAD_NODE } from './session.ts';
+import { ANY_WORK, PLAN_NODE, addStarting, agentName, attach, clearAgents, dropStarting, endedRecently, keepSelfMaybe, markAgent, markBackground, readSession, recordSkill, refreshAgent, runningAgents, settleBackground, touchSession, whereNow, type Session, UNREAD_NODE } from './session.ts';
 import { VALUED } from './kit.ts';
 import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
@@ -616,7 +616,9 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
         const planned = Boolean(agent && !s.plan && !s.anyWork && s.work === undefined && typeof s.joined === 'string');
         // 세션 자신의 시작인데 작업을 줬다: 그 명령의 muwi는 작업을 주지 않은 시작이 아니다 (서브에이전트의 계획한 작업을 버릴지 볼 때 세지 않는다)
         const named = !agent && (s.work !== undefined || Boolean(s.anyWork) || Boolean(env.MUWI_WORK));
-        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node, ...(h.use ? { use: h.use } : {}), ...(h.background || (agent && detachedIn(h.command)) ? { bg: true as const } : {}), ...(planned ? { planned: true as const } : {}), ...(named ? { named: true as const } : {}) }] : [];
+        // 세션 자신이 셸에서 떼어 낸 명령의 것은 detached로 적는다 (명령이 끝날 때 버리되 흔적을 남긴다)
+        const detached = !agent && !h.background && detachedIn(h.command);
+        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node, ...(h.use ? { use: h.use } : {}), ...(h.background || (agent && detachedIn(h.command)) ? { bg: true as const } : {}), ...(planned ? { planned: true as const } : {}), ...(named ? { named: true as const } : {}), ...(detached ? { detached: true as const } : {}) }] : [];
       });
       if (list.length) addStarting(dir, key, list);
     }
@@ -627,9 +629,14 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 명령이 끝났다: 그 명령이 남긴 "곧 시작한다" 중 쓰지 않은 것(시작이 실행되지 않았다, 반복문의 *)을 버린다.
     // 뒤로 간 명령은 아직 돈다: 표시를 남겨 두고 쓴다 (세션 자신의 것은 그 일이 끝났다고 알 때나 10분, 서브에이전트의 것은 그 서브에이전트가 도는 동안)
     // 서브에이전트가 셸에서 떼어 낸 명령(&, nohup)은 호출이 끝난 뒤에도 돈다: 실행됐으면(ran) 그 항목을 그 서브에이전트가 끝날 때까지 둔다
+    // 세션 자신이 떼어 낸 명령의 것은 실행됐어도 버린다 (세션의 다른 시작이 그 항목을 쓰지 않게). 그 안의 시작은 나중에 실행될 수 있으므로,
+    // 그 노드를 서브에이전트의 항목으로 적을 때 세션도 후보로 적게 흔적을 남긴다 (keepSelfMaybe)
     if (key && h.use) {
       if (h.background) markBackground(dir, key, h.use, h.task);
-      else dropStarting(dir, key, { use: h.use, ...(h.ran ? { keepBackground: true as const } : {}) });
+      else {
+        const dropped = dropStarting(dir, key, { use: h.use, ...(h.ran ? { keepBackground: true as const } : {}) });
+        if (h.ran) keepSelfMaybe(dir, key, dropped.filter(s => !s.agent && s.detached));
+      }
     }
     return {};
   }
@@ -652,7 +659,8 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
         ended = true;
         return { tool: h.tool, turn: 'done', turnAt: at, hooked: at };
       }, env);
-      if (ended) dropStarting(dir, key, { self: true });
+      // 끊기며 뒤로 보내진 셸이 그 시작을 실행할 수 있다 (그 표시가 이 훅보다 늦게 올 수 있다): 버린 것의 흔적을 남긴다
+      if (ended) keepSelfMaybe(dir, key, dropStarting(dir, key, { self: true }));
       // 함께 끊긴 서브에이전트(앞에서 돌던 것)를 도구가 알아볼 수 있으면 끝난 것으로 적는다 (다음 말까지 작업 중으로 남지 않게)
       if (h.endedAgent) {
         for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, { tool: h.tool, hooked: nowIso() }, env);

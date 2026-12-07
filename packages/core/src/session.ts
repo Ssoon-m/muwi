@@ -116,6 +116,20 @@ export const ENDED_MS = 2 * 60_000;
 const ENDED = '.ended';
 const endedFile = (dir: string, key: string, agent: string) => path.join(agentsDir(dir, key), ENDED, fileName(agent));
 
+/**
+ * 방금(ENDED_MS 안) 끝난 것으로 적은 그 서브에이전트의 끝 시각. 아니면 undefined.
+ * 끝으로 적은 뒤에 그 서브에이전트가 명령을 실행하려 한다(그 뒤에 남긴 "곧 시작한다"가 있다)면 끝나지 않은 것이다 (다른 훅이 SubagentStop을 막았다)
+ */
+export function endedAt(dir: string, key: string, agent: string): number | undefined {
+  if (!endedRecently(dir, key, agent)) return undefined;
+  try {
+    const at = Date.parse(fs.readFileSync(endedFile(dir, key, agent), 'utf8').trim());
+    return Number.isNaN(at) ? undefined : at;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 그 서브에이전트가 방금 끝났는가 (끝난 뒤 ENDED_MS 안) */
 export function endedRecently(dir: string, key: string, agent: string, now = Date.now()): boolean {
   try {
@@ -235,7 +249,8 @@ export function runningAgents(dir: string, key: string): string[] {
  * (서브에이전트의 계획은 세션을 그 작업에 붙이지 않으므로 그 시작이 쓸 작업을 여기서 안다).
  * named: 세션 자신의 시작인데 작업을 명령이나 환경으로 줬다 (--work, MUWI_WORK). 그 시작은 작업을 주지 않은 시작이 아니다 (node.ts의 plannedWork)
  */
-export type Starting = { agent?: string; work: string; node: string; at: string; use?: string; bg?: true; planned?: true; named?: true };
+/** detached: 세션 자신이 셸에서 떼어 낸 명령(&, nohup)의 것 (명령이 끝나면 버리되 흔적을 남긴다. keepSelfMaybe) */
+export type Starting = { agent?: string; work: string; node: string; at: string; use?: string; bg?: true; planned?: true; named?: true; detached?: true };
 export type PendingStart = Starting & { file: string };
 
 /** 작업을 알 수 없는 "곧 시작한다"의 작업 자리 (작업 이름에는 쓸 수 없는 글자다) */
@@ -268,7 +283,7 @@ export function addStarting(dir: string, key: string, list: Omit<Starting, 'at'>
     for (let tries = 0; tries < 2; tries++) {
       try {
         fs.mkdirSync(folder, { recursive: true });
-        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at, ...(s.use ? { use: s.use } : {}), ...(s.bg ? { bg: true } : {}), ...(s.planned ? { planned: true } : {}), ...(s.named ? { named: true } : {}) }) + '\n');
+        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at, ...(s.use ? { use: s.use } : {}), ...(s.bg ? { bg: true } : {}), ...(s.planned ? { planned: true } : {}), ...(s.named ? { named: true } : {}), ...(s.detached ? { detached: true } : {}) }) + '\n');
         fs.renameSync(tmp, path.join(folder, name));
         break;
       } catch {
@@ -302,8 +317,12 @@ export function pendingStarts(dir: string, key: string): PendingStart[] {
     }
     const age = s ? now - Date.parse(s.at) : NaN;
     // 세션 자신의 것도 명령의 끝을 알려 주는 도구(use가 있다)면 시간으로 버리지 않는다: 끝(실패·거절 포함)과 차례 끝에 치운다.
-    // 권한 확인을 오래 기다린 세션의 시작이 서브에이전트의 것으로 적히지 않게
-    const valid = s?.work && s.node && (s.agent ? running.has(agentName(s.agent)) && age < AGENT_TTL_MS : age < (s.use ? AGENT_TTL_MS : SELF_MS));
+    // 권한 확인을 오래 기다린 세션의 시작이 서브에이전트의 것으로 적히지 않게.
+    // 서브에이전트의 것은 그 서브에이전트가 도는 동안 믿는다. 방금 끝으로 적은 서브에이전트가 그 뒤에 남긴 것도 믿는다 (다른 훅이 SubagentStop을 막아 계속 일한다.
+    // 끝나기 전에 남긴 것은 끝날 때 버렸다)
+    const ended = s?.agent && !running.has(agentName(s.agent)) ? endedAt(dir, key, s.agent) : undefined;
+    const alive = s?.agent ? running.has(agentName(s.agent)) || (ended !== undefined && Date.parse(s.at) > ended) : false;
+    const valid = s?.work && s.node && (s.agent ? alive && age < AGENT_TTL_MS : age < (s.use ? AGENT_TTL_MS : SELF_MS));
     if (valid) out.push({ ...s!, file });
     else fs.rmSync(file, { force: true });
   }
@@ -354,14 +373,16 @@ const backgrounded = (dir: string, key: string, s: Starting) => (s.use ? Boolean
  *       뒤로 간 명령의 것은 둔다
  *   self: 세션 자신이 남긴 것 중 뒤로 간 명령의 것이 아닌 것 (세션이 차례를 마쳤거나 끊겼으면 그 명령들은 끝났다. 끝을 알려 주지 않는 도구와 거절을 위해)
  */
-export function dropStarting(dir: string, key: string, which: { agent?: string; use?: string; keepBackground?: true; self?: true }) {
+export function dropStarting(dir: string, key: string, which: { agent?: string; use?: string; keepBackground?: true; self?: true }): Starting[] {
   const folder = startingDir(dir, key);
   let names: string[];
   try {
     names = fs.readdirSync(folder).filter(n => !n.startsWith('.'));
   } catch {
-    return;
+    return [];
   }
+  /** 버린 것 (부른 쪽이 흔적을 남길 때 쓴다) */
+  const dropped: Starting[] = [];
   for (const name of names) {
     try {
       const s = readJson<Starting>(path.join(folder, name));
@@ -370,12 +391,58 @@ export function dropStarting(dir: string, key: string, which: { agent?: string; 
         which.agent !== undefined ? s.agent === which.agent
         : which.use !== undefined ? s.use === which.use && !(which.keepBackground && backgrounded(dir, key, s))
         : Boolean(which.self && !s.agent && !backgrounded(dir, key, s));
-      if (drop) fs.rmSync(path.join(folder, name), { force: true });
+      if (drop && takeStarting(path.join(folder, name))) dropped.push(s);
     } catch {
       // 다음에 다시 본다 (pendingStarts가 끝난 서브에이전트와 오래된 세션 자신의 것을 치운다)
     }
   }
   if (which.use !== undefined && !which.keepBackground) fs.rmSync(bgFile(dir, key, which.use), { force: true });
+  return dropped;
+}
+
+/** 버린 세션 자신의 시작의 흔적: .starting/.self-<시각>. 점으로 시작해서 "곧 시작한다"로 읽히지 않는다 (가져갈 수 없다) */
+const SELF_PREFIX = '.self-';
+
+/**
+ * 버린 세션 자신의 시작이 그 뒤에 실행될 수 있다 (셸에서 떼어 낸 명령, 차례가 끊기며 뒤로 보내진 셸): 그 노드를 SELF_MS 동안 적어 둔다.
+ * 그 노드의 시작을 서브에이전트의 항목으로 적을 때 세션도 후보로 적는다(maybeSession). 누구의 것으로 적을지는 바꾸지 않는다 (항목처럼 가져가지 않는다)
+ */
+export function keepSelfMaybe(dir: string, key: string, list: Pick<Starting, 'work' | 'node'>[]) {
+  if (!list.length) return;
+  const folder = startingDir(dir, key);
+  const name = `${SELF_PREFIX}${(performance.timeOrigin + performance.now()).toFixed(3).padStart(17, '0')}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, name), JSON.stringify({ at: nowIso(), starts: list.map(s => ({ work: s.work, node: s.node })) }) + '\n');
+  } catch {
+    // 적지 못하면 그 시작이 서브에이전트의 것으로만 적힐 수 있다
+  }
+}
+
+/** 그 작업의 그 노드를 버린 세션 자신의 시작이 SELF_MS 안에 있었나 (keepSelfMaybe). 오래된 흔적은 치운다 */
+export function selfMaybe(dir: string, key: string, work: string, node: string): boolean {
+  const folder = startingDir(dir, key);
+  let names: string[];
+  try {
+    names = fs.readdirSync(folder).filter(n => n.startsWith(SELF_PREFIX));
+  } catch {
+    return false;
+  }
+  const now = clock.now().getTime();
+  let found = false;
+  for (const name of names) {
+    try {
+      const t = readJson<{ at: string; starts: { work: string; node: string }[] }>(path.join(folder, name));
+      if (!t || !(now - Date.parse(t.at) < SELF_MS)) {
+        fs.rmSync(path.join(folder, name), { force: true });
+        continue;
+      }
+      if (t.starts.some(s => s.node === node && (s.work === work || s.work === ANY_WORK))) found = true;
+    } catch {
+      // 다른 쪽이 치웠다
+    }
+  }
+  return found;
 }
 
 /**
