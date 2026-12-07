@@ -1,7 +1,7 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { readSession, touchSession } from './session.ts';
+import { markAgent, readSession, touchSession } from './session.ts';
 import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
@@ -102,6 +102,8 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     const node = plan.nodes.find(n => n.id === id);
     const agents = hooked && node ? { ...(session?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } : session?.agents;
     touchSession(dir, key, { starting, ...(agents ? { agents } : {}) }, env);
+    // 노드를 시작했으니 그 서브에이전트는 돌고 있다. 뜰 때의 훅(SubagentStart)이 오지 않는 세션도 있어서 여기서도 적는다
+    if (hooked && node) markAgent(dir, key, hooked, true);
   }
   return plan;
 }

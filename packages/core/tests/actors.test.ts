@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { handleHook, nodeStartIn } from '../src/hook.ts';
 import { markNode } from '../src/node.ts';
 import { parsePlan, diffPlan, carryStatus, addNode } from '../src/plan.ts';
-import { attach, readSession, touchSession } from '../src/session.ts';
+import { attach, pruneAgents, readSession, runningAgents, touchSession } from '../src/session.ts';
 import { modelIn } from '../src/connectors/tools.ts';
 import { SCHEMA, appendEvent, clock, readEvents, readPlan, writePlan, type NodeStatus, type Plan, type RunBy } from '../src/store.ts';
 import { PAST_DAYS, loadBoard, loadView } from '../src/view.ts';
@@ -546,26 +546,54 @@ test('서브에이전트가 하는 노드: 서브에이전트가 끝나기 전�
   assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], [undefined, true]);
 });
 
-test('서브에이전트가 끝나기 전에 세션이 다른 작업으로 옮겨 가도, 끝은 서브에이전트가 시작한 작업에 적힌다', () => {
-  const s = setup([{ id: 'ra', run: 'subagent' }]);
-  at(1); s.sub.start('ag1'); s.sub.runs('ag1', 'muwi node ra start'); s.node('ra', 'doing', 'lead');
-  assert.equal(s.of('ra').subLive, true);
-  assert.deepEqual(readSession(s.dir, 'lead')?.subs, { ag1: ['w1'] });
-  // 세션이 다른 작업의 계획을 적고 그 작업으로 옮겨 갔다. 서브에이전트는 w1의 노드를 끝내지 않고 끝났다
-  at(2);
+test('서브에이전트가 다른 작업의 노드를 맡아도(--work), 그 서브에이전트가 끝나기 전에는 멈춤이 아니다', () => {
+  const s = setup([{ id: 'main' }]);
   writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'x', title: 'x', after: [], status: 'todo' }] });
-  attach(s.dir, 'lead', 'w2', ENV);
-  at(3); s.sub.stop('ag1');
-  // 끝이 w1에 남아서 그 노드는 더는 "서브에이전트가 일하는 중"이 아니다. w2에는 이 서브에이전트의 기록이 없다
-  assert.equal(s.of('ra').subLive, undefined);
-  assert.deepEqual(readEvents(s.dir, 'w2').filter(e => e.type === 'agent'), []);
-  assert.deepEqual(readEvents(s.dir, 'w1').filter(e => e.type === 'agent').map(e => e.type === 'agent' && e.what), ['start', 'stop']);
-  assert.deepEqual(readSession(s.dir, 'lead')?.subs, {});
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.node('main', 'doing', 'lead');
+  // 세션은 w1에 붙어 있고, 서브에이전트는 w2의 노드를 시작한다
+  at(2); s.sub.start('ag1'); s.sub.runs('ag1', 'muwi node x start --work w2');
+  assert.ok(markNode(s.dir, 'w2', 'x', 'doing', undefined, 'lead', ENV));
+  at(3); s.hook({ hook_event_name: 'Stop' });
+  const x = () => loadView(s.dir, 'w2', ENV)!.nodes.find(n => n.id === 'x')!;
+  assert.deepEqual([x().quiet, x().subLive, x().who?.kind], [undefined, true, 'subagent']);
+  at(4); s.sub.stop('ag1');
+  assert.deepEqual([x().quiet, x().subLive], ['stopped', undefined]);
 });
 
-test('시작을 기억하지 못한 서브에이전트(이 판 전에 뜬 것)의 끝은 전처럼 세션이 붙어 있는 작업에 적는다', () => {
+test('뜰 때의 훅(SubagentStart)이 오지 않아도, 서브에이전트가 노드를 시작했으면 끝날 때까지 멈춤이 아니다', () => {
   const s = setup([{ id: 'ra', run: 'subagent' }]);
-  at(1); appendEvent(s.dir, s.work, { type: 'agent', agent: 'old1', what: 'start' }, 'lead');
-  at(2); s.sub.stop('old1');
-  assert.deepEqual(readEvents(s.dir, 'w1').filter(e => e.type === 'agent').map(e => e.type === 'agent' && e.what), ['start', 'stop']);
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' });
+  at(2); s.sub.runs('ag2', 'muwi node ra start'); s.node('ra', 'doing', 'lead');
+  at(3); s.hook({ hook_event_name: 'Stop' });
+  assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], [undefined, true]);
+  at(4); s.sub.stop('ag2');
+  assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], ['stopped', undefined]);
+});
+
+test('세션이 끝나면 그 세션의 서브에이전트 표시를 지운다. 오래된 표시는 board가 치운다', () => {
+  const s = setup([{ id: 'ra', run: 'subagent' }]);
+  at(1); s.sub.start('ag1'); s.sub.start('ag2');
+  assert.deepEqual(runningAgents(s.dir, 'lead').sort(), ['ag1', 'ag2']);
+  s.sub.stop('ag2');
+  assert.deepEqual(runningAgents(s.dir, 'lead'), ['ag1']);
+  s.hook({ hook_event_name: 'SessionEnd' });
+  assert.deepEqual(runningAgents(s.dir, 'lead'), []);
+  // 끝도 세션 끝도 오지 않은 표시: 7일이 지나면 치운다
+  s.sub.start('ag3', 'other');
+  pruneAgents(s.dir, 7, Date.now() + 6 * 86_400_000);
+  assert.deepEqual(runningAgents(s.dir, 'other'), ['ag3']);
+  pruneAgents(s.dir, 7, Date.now() + 8 * 86_400_000);
+  assert.deepEqual(runningAgents(s.dir, 'other'), []);
+});
+
+test('서브에이전트 여럿이 한꺼번에 떠도(훅이 동시에 돈다) 표시를 잃지 않는다', async () => {
+  const s = setup([{ id: 'ra', run: 'subagent' }]);
+  const { spawn } = await import('node:child_process');
+  const code = `const m = await import(${JSON.stringify(new URL('../src/session.ts', import.meta.url).href)}); m.markAgent(process.argv[1], 'lead', process.argv[2], true);`;
+  const ids = Array.from({ length: 12 }, (_, i) => `par${i}`);
+  await Promise.all(ids.map(id => new Promise<void>((resolve, reject) => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', code, s.dir, id], { stdio: 'ignore' });
+    c.on('exit', n => (n === 0 ? resolve() : reject(new Error(`exit ${n}`))));
+  })));
+  assert.deepEqual(runningAgents(s.dir, 'lead').sort(), [...ids].sort());
 });

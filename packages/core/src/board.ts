@@ -9,7 +9,7 @@ import { str, type Args, out } from './kit.ts';
 import { terminalOwners } from './live.ts';
 import { connectors, liveTerminals, ownerOf, pluginPackages, sharingLists, views } from './plugins.ts';
 import { resumeFacts } from './resume.ts';
-import { recentSessions } from './session.ts';
+import { pruneAgents, recentSessions } from './session.ts';
 import { clock, readJson } from './store.ts';
 import { purgeTrash } from './trash.ts';
 import { newerKnown, releaseUrl } from './update.ts';
@@ -63,6 +63,8 @@ async function board(a: Args, dir: string) {
   } catch {
     // 다음에 다시 비운다
   }
+  // 끝도 세션 끝도 오지 않은 서브에이전트 표시를 치운다 (그 세션이 닫힌 뒤에는 그래프가 보지 않지만 쌓이지 않게)
+  pruneAgents(dir);
   const board = loadBoard(dir);
   // --work를 여러 번 주면 그 작업들을 모두 그린다. 첫 작업이 고른 작업이다.
   // 고른 작업이 없으면 맨 위 작업을 보여 준다. 접어 둔 지난 작업보다 지금 작업이 먼저이고, 보관한 작업은 고르지 않는다 (모두 보관했으면 고른 작업이 없다)

@@ -49,11 +49,6 @@ export type Session = {
   starting?: Record<string, { agent: string; at: string }>;
   /** 이 세션의 서브에이전트가 하는 노드(own) 또는 뜰 때 세션이 하고 있던 노드(도운 노드) */
   agents?: Record<string, Where & { work: string; own: boolean }>;
-  /**
-   * 아직 끝나지 않은 서브에이전트와, 그 시작을 적은 작업. 끝도 그 작업에 적는다.
-   * 그사이 세션이 다른 작업으로 옮겨 가도 시작한 작업에 끝이 남아야 그 노드가 계속 "서브에이전트가 일하는 중"으로 남지 않는다
-   */
-  subs?: Record<string, string[]>;
   startedAt: string;
   seenAt: string;
 };
@@ -80,6 +75,65 @@ const safe = (key: string) => key.replace(/[^A-Za-z0-9_.-]/g, '_');
 const sessionFile = (dir: string, key: string) => path.join(dir, '.sessions', `${safe(key)}.json`);
 
 export const readSession = (dir: string, key: string) => readJson<Session>(sessionFile(dir, key));
+
+/**
+ * 지금 도는 서브에이전트의 표시: 세션마다 폴더 하나(.agents/<세션>)에 서브에이전트마다 빈 파일 하나.
+ * 뜨면(또는 노드를 시작하면) 만들고 끝나면 지운다. 서브에이전트 여럿이 한꺼번에 떠서 훅이 동시에 돌아도 서로의 것을 덮지 않게,
+ * 세션 파일을 고쳐 쓰지 않고 파일을 만들고 지우기만 한다. 서브에이전트가 어느 작업의 노드를 하든 같은 표시를 본다 (--work로 다른 작업을 맡을 수 있다)
+ */
+const agentsDir = (dir: string, key: string) => path.join(dir, '.agents', safe(key));
+
+/** 그 세션의 서브에이전트가 떴다(up) 또는 끝났다. 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다) */
+export function markAgent(dir: string, key: string, agent: string, up: boolean) {
+  const file = path.join(agentsDir(dir, key), safe(agent));
+  try {
+    if (up) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, nowIso() + '\n');
+    } else fs.rmSync(file, { force: true });
+  } catch {
+    // 다음 사건에서 다시 적는다
+  }
+}
+
+/** 그 세션에서 지금 도는 서브에이전트들 (표시 파일 이름 = 서브에이전트 id) */
+export function runningAgents(dir: string, key: string): string[] {
+  try {
+    return fs.readdirSync(agentsDir(dir, key));
+  } catch {
+    return [];
+  }
+}
+
+/** 세션이 끝났다: 그 세션의 서브에이전트 표시를 모두 지운다 (끝을 알리지 못하고 사라진 서브에이전트가 남지 않게) */
+export function clearAgents(dir: string, key: string) {
+  try {
+    fs.rmSync(agentsDir(dir, key), { recursive: true, force: true });
+  } catch {
+    // 남아도 그 세션이 닫힌 뒤에는 그래프가 보지 않는다
+  }
+}
+
+/** 오래된 표시를 치운다: 끝도 세션 끝도 오지 않은 채 days일이 지난 세션의 폴더 (muwi board가 가끔 부른다) */
+export function pruneAgents(dir: string, days = 7, now = Date.now()) {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(path.join(dir, '.agents'));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const at = path.join(dir, '.agents', name);
+    try {
+      if (now - fs.statSync(at).mtimeMs > days * 86_400_000) fs.rmSync(at, { recursive: true, force: true });
+    } catch {
+      // 다음에 다시 본다
+    }
+  }
+}
+
+/** 서브에이전트 id를 표시 파일 이름과 견줄 수 있게 (파일 이름에 쓰지 못하는 글자는 _로 적는다) */
+export const agentName = (agent: string) => safe(agent);
 
 /**
  * 지금 이 쪽(세션, 또는 그 세션의 서브에이전트)이 하고 있는 노드. 계획에 적어 둔 "하고 있는 쪽"에서 읽는다.
