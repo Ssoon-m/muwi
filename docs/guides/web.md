@@ -54,7 +54,7 @@ The address looks like `http://127.0.0.1:7387/?t=…`. The port and the token st
 
 ## What the page shows
 
-The page draws the same task list and graph as the Herdr app, side by side ([the graph screen](../reference/graph.md)). It redraws whenever a record in `~/.muwi` changes. The timeline, node details, pins and the urgency order all work. Pins and the task you are viewing are kept in the browser, so every tab with the same address shares them. The colors follow the browser's light or dark mode.
+The page draws the same task list and graph as the Herdr app, side by side ([the graph screen](../reference/graph.md)). It redraws whenever a record in `~/.muwi` changes. The timeline, node details, pins and the urgency order all work. Pins and the task you are viewing are kept in the browser for the page's address, so every tab with the same address shares them. If the server runs on another port for a while, the page at that address starts without them. The colors follow the browser's light or dark mode.
 
 A browser can't reach your terminals, so a few things work differently:
 
@@ -123,6 +123,7 @@ If you installed both `@muwi/herdr-app` and `@muwi/orca-app` and remove one of t
 | --- | --- |
 | `muwi web` says it couldn't start the server | Read `~/.muwi/.web.log`. If it says the port is in use or can't be used, choose another port with `MUWI_WEB_PORT` |
 | `muwi web` says it can't read `~/.muwi/.web.json` just now | Another program (often antivirus or file indexing) is holding the file. Wait a moment and run the command again. muwi doesn't make a new token in the meantime, so your bookmarked address stays the same |
+| The page stays blank | The page's files didn't arrive, for example because you reloaded it just as the server restarted. Reload the page. If it stays blank, run `muwi web --status` and start the server with `muwi web` if it isn't running |
 | The page says `muwi couldn't start the task graph` | The page reloads by itself when the server answers again (for example after it restarts or moves to a new version). If it stays, run `muwi web --status`, start the server with `muwi web` if it isn't running, then reload the page |
 | The browser (or an app's browser panel) says it can't connect | The server isn't running, for example after a restart of your computer: the server doesn't start by itself when you log in. Run `muwi web`, then reload the page. Some browsers reload by themselves once the server is up; an app's browser panel may not |
 | `muwi web` says the server runs on another port than you bookmarked | Another program had the port when the server started. Stop that program, then run `muwi web stop` and `muwi web` |
@@ -134,4 +135,5 @@ If you installed both `@muwi/herdr-app` and `@muwi/orca-app` and remove one of t
 | The list stays empty | The page reads records through `~/.local/bin/muwi`. Run `muwi setup` again, then run `~/.local/bin/muwi board` in a terminal to see the error |
 | `muwi web` is an unknown command | Your package is older than the web view. Run `muwi update`, or install `@muwi/web` and run `muwi-web setup`. The Herdr and Orca packages bring the web view with them, so after an update it works through any `muwi` command, including `~/.local/bin/muwi`. If you have both the Herdr and Orca packages and updated only one with npm, run that package's setup (`muwi setup` or `muwi-orca setup`) |
 | On Windows, renaming a task fails | The page runs `muwi.cmd` through Command Prompt, which can't be given `& \| < > ^ % ! "` or a line break. Leave those characters out of the title |
-| On Windows, the list stays empty and your user folder's name has `%` in it | Command Prompt treats `%` as the start of a variable, so `muwi.cmd` in such a folder can't run as written. The web view can't run muwi from such a folder |
+| On Windows, the list stays empty and your user folder's name has letters outside English (for example Korean) | The page runs `muwi.cmd` through Command Prompt, which may read the file in your system's code page and miss the folder. Run `muwi board` in Command Prompt to see the error. muwi hasn't been checked in such a folder yet |
+| On Windows, the server stops when the program you ran `muwi web` in finishes | Some programs end everything they started when they finish (for example a CI job, or some AI tools' shell). Run `muwi web` in a terminal window |

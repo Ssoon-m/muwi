@@ -106,8 +106,9 @@ export type Call = { program: string; args: string[]; verbatim: boolean };
 
 /**
  * muwi에 줄 인자를 실제로 실행할 것으로. Windows의 muwi.cmd는 셸 없이 띄울 수 없다 (Node가 spawn EINVAL로 막는다).
- * 그래서 cmd.exe /d /s /c "<줄>"로 띄우고 줄은 직접 만든다 (windowsVerbatimArguments): /s는 바깥 따옴표 한 쌍만 벗기므로
- * 빈칸이 든 경로(C:\Users\John Doe)와 인자("New title")가 그대로 간다. 따옴표가 든 인자는 muwiArgs가 받지 않는다
+ * 그래서 cmd.exe /d /v:off /s /c "<줄>"로 띄우고 줄은 직접 만든다 (windowsVerbatimArguments): /s는 바깥 따옴표 한 쌍만 벗기므로
+ * 빈칸이 든 경로(C:\Users\John Doe)와 인자("New title")가 그대로 간다. 따옴표가 든 인자는 muwiArgs가 받지 않는다.
+ * /v:off: 레지스트리로 지연 확장을 켠 사람의 cmd도 경로의 !를 지우지 않게
  */
 export function muwiCall(args: string[], o: Place = {}): Call {
   const home = o.home ?? homeOf();
@@ -118,7 +119,7 @@ export function muwiCall(args: string[], o: Place = {}): Call {
   // 따옴표로 감싼 인자가 \로 끝나면 \"가 글자 따옴표로 읽힌다 (Windows의 인자 규칙). 끝의 \를 두 배로 쓴다
   const quote = (a: string) => `"${a.replace(/(\\+)$/, '$1$1')}"`;
   const word = (a: string) => (/^[\w@+=:,./\\~-]+$/.test(a) ? a : quote(a));
-  return { program: o.comspec ?? comspecOf(), args: ['/d', '/s', '/c', `"${[quote(muwi), ...args.map(word)].join(' ')}"`], verbatim: true };
+  return { program: o.comspec ?? comspecOf(), args: ['/d', '/v:off', '/s', '/c', `"${[quote(muwi), ...args.map(word)].join(' ')}"`], verbatim: true };
 }
 
 /**
@@ -585,15 +586,46 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 /**
  * 그 포트에서 이 토큰의 웹 서버(같은 기록 폴더의 서버)가 답하는가. 답하면 그 서버의 판과 pid,
- * 그 서버의 파일이 다 있는지(ok. 그 서버가 돌던 패키지를 지웠으면 false. 이것을 알리기 전의 판은 true로 본다)
+ * 그 서버의 파일이 다 있는지(ok. 그 서버가 돌던 패키지를 지웠으면 false. 이것을 알리기 전의 판은 true로 본다).
+ * fetch는 쓰지 않는다: Node의 환경 프록시(NODE_USE_ENV_PROXY=1, --use-env-proxy)를 켜면 127.0.0.1로 가는 요청도 HTTP_PROXY로 간다
+ * (NO_PROXY에 127.0.0.1이 없으면). 그러면 뜬 서버를 못 알아보고 끈다. 자기 agent(agent: false)로 부르면 프록시를 타지 않는다
  */
-export async function hello(port: number, token: string, ms = 1500): Promise<{ version: string; pid: number; ok: boolean; root?: string; gaveUp?: string; retryAt?: number } | null> {
-  if (!port) return null;
+export function hello(port: number, token: string, ms = 1500): Promise<{ version: string; pid: number; ok: boolean; root?: string; gaveUp?: string; retryAt?: number } | null> {
+  if (!port) return Promise.resolve(null);
+  return new Promise(resolve => {
+    let done = false;
+    const finish = (body: string | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(body === null ? null : helloOf(body));
+    };
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/hello', headers: { 'x-muwi-token': token }, agent: false }, res => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        finish(null);
+        return;
+      }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c: string) => {
+        body += c;
+        // 답이 이렇게 길면 muwi 웹 서버가 아니다
+        if (body.length > 65_536) req.destroy();
+      });
+      res.on('end', () => finish(body));
+      res.on('error', () => finish(null));
+      res.on('close', () => finish(res.complete ? body : null));
+    });
+    const timer = setTimeout(() => req.destroy(), ms);
+    req.on('error', () => finish(null));
+  });
+}
+
+function helloOf(body: string): { version: string; pid: number; ok: boolean; root?: string; gaveUp?: string; retryAt?: number } | null {
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/api/hello`, { headers: { 'x-muwi-token': token }, signal: AbortSignal.timeout(ms) });
-    if (!r.ok) return null;
-    const j = (await r.json()) as { version?: unknown; pid?: unknown; ok?: unknown; root?: unknown; gaveUp?: unknown; retryAt?: unknown };
-    if (typeof j.version !== 'string' || typeof j.pid !== 'number') return null;
+    const j = JSON.parse(body) as { version?: unknown; pid?: unknown; ok?: unknown; root?: unknown; gaveUp?: unknown; retryAt?: unknown } | null;
+    if (typeof j?.version !== 'string' || typeof j.pid !== 'number') return null;
     return {
       version: j.version,
       pid: j.pid,

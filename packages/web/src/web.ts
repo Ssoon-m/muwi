@@ -231,11 +231,14 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const keep = chosen === undefined && now ? now.port : undefined;
     const from = logSize(dir);
     const child = spawnServer(dir, env, chosen, keep, script);
-    const up = await waitUp(dir, child);
+    // 떠 있던 서버를 껐는데 되살릴 서버가 없으면(같은 패키지라 그 서버의 파일이 이미 이 판이다) 늦게 뜨는 서버도 더 기다린다
+    // (첫 실행에 백신이 패키지를 훑으면 10초를 넘기기도 한다). 뜨지 못하고 끝난 서버는 바로 안다
+    const ms = now && !back ? 30_000 : 10_000;
+    const up = await waitUp(dir, child, ms);
     if (up) return { ...up, started: true, ...(fresh ? { fresh: true } : {}) };
-    // 10초 안에 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)
+    // 기다린 동안 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    const why = lastLog(dir, from) || '10초 안에 뜨지 않았어요';
+    const why = lastLog(dir, from) || `${ms / 1000}초 안에 뜨지 않았어요`;
     let backFailed = false;
     if (back && fs.existsSync(back)) {
       const again = await waitUp(dir, spawnServer(dir, env, chosen, keep, back));
@@ -264,7 +267,7 @@ function openBrowser(url: string) {
     process.platform === 'darwin'
       ? ['open', [url], false]
       : process.platform === 'win32'
-        ? [comspecOf(), ['/d', '/s', '/c', `"start "" "${url}""`], true]
+        ? [comspecOf(), ['/d', '/v:off', '/s', '/c', `"start "" "${url}""`], true]
         : ['xdg-open', [url], false];
   try {
     const child = spawn(cmd as string, args as string[], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: verbatim as boolean });

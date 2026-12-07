@@ -30,14 +30,31 @@ export function onChange(f) {
   listeners.add(f);
 }
 
+/**
+ * 서버를 부른다. 실패하면 그래프 칸이 보여 줄 안내(hint)를 붙인다: 칸의 기본 안내는 Herdr 앱의 것이다 (setup으로 칸 배치를 다시 적는다)
+ */
 async function api(path, body) {
-  const r = await fetch(path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "x-muwi-token": token, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
+  let r;
+  try {
+    r = await fetch(path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "x-muwi-token": token, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  } catch (e) {
+    // 서버가 답하지 않는다 (다시 뜨거나 새 판으로 옮기는 중이거나, 꺼졌다)
+    throw Object.assign(new Error("muwi web isn't answering. It may be restarting."), {
+      cause: e,
+      hint: "The page reads again by itself. If this stays, run muwi web in a terminal.",
+    });
+  }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j?.error ?? `muwi web answered ${r.status}`), { status: r.status });
+  if (!r.ok) {
+    throw Object.assign(new Error(j?.error ?? `muwi web answered ${r.status}`), {
+      status: r.status,
+      ...(r.status === 403 ? { hint: "Run muwi web --status in a terminal and open the address it prints." } : {}),
+    });
+  }
   return j;
 }
 

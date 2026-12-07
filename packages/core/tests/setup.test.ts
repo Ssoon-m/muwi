@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  binNames, coreRoots, hookLauncher, installBlock, instructionText, newerElsewhere, readInstall, refreshSetup, removeBlock, removeHooks,
+  binNames, cmdWrapper, coreRoots, hookLauncher, installBlock, instructionText, newerElsewhere, readInstall, refreshSetup, removeBlock, removeHooks,
   olderThan, removeSetup, runSetup, uninstallBlock, upsertBlock,
 } from '../src/setup.ts';
 import { installHooks, mergeHooks, uninstallHooks } from '../src/connectors/claude.ts';
@@ -243,6 +243,12 @@ test('muwi setup (Windows): PowerShell·cmd에서 쓸 muwi.cmd를 넣고, 뺄 �
   assert.ok(text.includes('if not exist "%MUWI_NODE%" set "MUWI_NODE=node"'));
   assert.ok(text.includes(`if exist "${path.join(ROOT, 'src', 'cli.ts')}" set "MUWI_CLI=${path.join(ROOT, 'src', 'cli.ts')}"`));
   assert.ok(text.includes('"%MUWI_NODE%" "%MUWI_CLI%" %*'));
+  assert.ok(text.includes('setlocal DisableDelayedExpansion\r\n'));
+  // 배치 파일은 홀로 선 %를 지운다: 경로의 %는 %%로 적는다 (사용자 폴더 이름에 %가 있을 수 있다)
+  const odd = cmdWrapper(['C:\\Users\\100%Fun\\pkg'], 'C:\\Users\\100%Fun\\node.exe');
+  assert.ok(odd.includes('set "MUWI_NODE=C:\\Users\\100%%Fun\\node.exe"'));
+  assert.ok(odd.includes('if exist "C:\\Users\\100%%Fun\\pkg'));
+  assert.ok(odd.includes('set "MUWI_CLI=C:\\Users\\100%%Fun\\pkg'));
   // Git Bash에서 쓸 sh 래퍼도 넣는다. 경로는 슬래시로 적는다
   assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`for root in "${posix(ROOT)}"`));
   if (process.platform === 'win32') {

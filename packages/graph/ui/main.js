@@ -730,6 +730,8 @@ export default class Muwi extends View {
         }
       } catch (e) {
         this.error = String(e?.message ?? e);
+        // 흉내 모듈(웹 보기)이 그 실패에 맞는 안내를 붙여 줄 수 있다
+        this.errorHint = typeof e?.hint === "string" ? e.hint : null;
       } finally {
         this.loading = false;
         this.lastLoad = Date.now();
@@ -1685,7 +1687,7 @@ export default class Muwi extends View {
     return v_flex().p(14).gap(6).text_size(12)
       .child(div().text_color(t.blocked).font_semibold().child("Couldn't read muwi records"))
       .child(div().text_color(t.muted).child(this.error ?? ""))
-      .child(div().text_color(t.dim).child("Run muwi setup in a terminal. It installs ~/.local/bin/muwi (muwi.cmd on Windows), which this pane uses, and saves the pane layout again."));
+      .child(div().text_color(t.dim).child(this.errorHint ?? "Run muwi setup in a terminal. It installs ~/.local/bin/muwi (muwi.cmd on Windows), which this pane uses, and saves the pane layout again."));
   }
 
   /**

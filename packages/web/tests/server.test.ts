@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import net from 'node:net';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, stopServer } from '../src/web.ts';
 import { alive, stateFile, stateText } from '../src/state.ts';
@@ -76,17 +77,30 @@ test('페이지 실행: 그래프 칸이 부르는 muwi 명령만 받는다 (Win
   assert.deepEqual(muwiArgs('/Users/x//.local/bin/muwi', ['board'], { home: '/Users/x/', win: false }), ['board']);
   assert.deepEqual(muwiArgs('C:\\WINDOWS\\system32\\CMD.EXE', ['/D', '/C', 'c:\\users\\john doe\\.local\\bin\\MUWI.cmd', 'board'], win), ['board']);
   assert.equal(muwiArgs('/Users/x/.local/bin/../bin/muwi2', ['board'], { home: '/Users/x', win: false }), null);
-  // POSIX는 muwi를 바로, Windows는 cmd.exe /d /s /c로 줄을 직접 만들어 띄운다 (빈칸이 든 경로와 인자를 따옴표로 감싼다)
+  // POSIX는 muwi를 바로, Windows는 cmd.exe /d /v:off /s /c로 줄을 직접 만들어 띄운다 (빈칸이 든 경로와 인자를 따옴표로 감싼다)
   assert.deepEqual(muwiCall(['board'], posix), { program: '/h/.local/bin/muwi', args: ['board'], verbatim: false });
   assert.deepEqual(muwiCall(['title', 'w', '--', 'New title'], win), {
     program: win.comspec,
-    args: ['/d', '/s', '/c', '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "New title""'],
+    args: ['/d', '/v:off', '/s', '/c', '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "New title""'],
     verbatim: true,
   });
   // muwi의 경로는 늘 감싼다: 사용자 폴더 이름에 cmd가 읽는 글자(&, ^, 괄호)가 있을 수 있다
-  assert.equal(muwiCall(['board'], { ...win, home: 'C:\\Users\\Tom&Jerry' }).args[3], '""C:\\Users\\Tom&Jerry\\.local\\bin\\muwi.cmd" board"');
+  assert.equal(muwiCall(['board'], { ...win, home: 'C:\\Users\\Tom&Jerry' }).args.at(-1), '""C:\\Users\\Tom&Jerry\\.local\\bin\\muwi.cmd" board"');
   // 따옴표로 감싼 인자가 \로 끝나면 \를 두 배로 쓴다 (그러지 않으면 \"가 글자 따옴표가 된다)
-  assert.equal(muwiCall(['title', 'w', '--', 'Fix C:\\Temp\\'], win).args[3], '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "Fix C:\\Temp\\\\""');
+  assert.equal(muwiCall(['title', 'w', '--', 'Fix C:\\Temp\\'], win).args.at(-1), '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "Fix C:\\Temp\\\\""');
+});
+
+test('Node의 환경 프록시를 켜도(NODE_USE_ENV_PROXY와 HTTP_PROXY, NO_PROXY에 127.0.0.1이 없다) 자기 서버를 찾는다', async () => {
+  const b = await bench();
+  try {
+    const code = `import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'server.ts')).href)}).then(m => m.hello(${b.port}, ${JSON.stringify(TOKEN)})).then(r => process.stdout.write(JSON.stringify(r)))`;
+    const proxy = 'http://127.0.0.1:9';
+    const out = await new Promise<string>((resolve, reject) =>
+      execFile(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxy, http_proxy: proxy, NO_PROXY: 'localhost', no_proxy: 'localhost' }, encoding: 'utf8', timeout: 20_000 }, (e, stdout, stderr) => (e ? reject(new Error(`${e.message}\n${stderr}`)) : resolve(stdout))));
+    assert.equal(JSON.parse(out)?.pid, process.pid);
+  } finally {
+    b.server.closeAll();
+  }
 });
 
 test('board를 읽을 때는 --terminals를 붙인다 (웹 보기는 자기 터미널이 없다). --here를 주면 그대로', () => {
@@ -1258,6 +1272,16 @@ test('패키지의 판이 바뀌면 떠 있는 서버가 스스로 그 판으로
   const s = await copyServer('move-ok', '0.0.1');
   try {
     assert.equal((await hello(s.port, TOKEN))?.version, '0.0.1');
+    // 열린 페이지의 알림 연결을 붙여 둔 채 옮긴다: 옛 서버가 먼저 끊은 연결이 그 포트에 남아도 새 판은 같은 포트로 듣는다 (Windows는 CI가 본다)
+    await new Promise<void>((resolve, reject) => {
+      const req = http.get({ host: '127.0.0.1', port: s.port, path: `/api/events?t=${TOKEN}`, headers: { host: `127.0.0.1:${s.port}` }, agent: false }, res => {
+        assert.equal(res.statusCode, 200);
+        res.on('error', () => {});
+        res.resume();
+        resolve();
+      });
+      req.on('error', reject);
+    });
     s.bump('0.0.2');
     await until(() => readState(s.dir)?.version === '0.0.2', 20_000);
     assert.deepEqual([(await hello(s.port, TOKEN))?.version, readState(s.dir)?.port, readState(s.dir)?.token], ['0.0.2', s.port, TOKEN]);

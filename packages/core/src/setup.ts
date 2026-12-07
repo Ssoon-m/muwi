@@ -143,16 +143,19 @@ const cliFile = (root: string) => {
  * Windows의 PowerShell·cmd에서 쓸 muwi.cmd. setup을 실행한 Node로 cli.ts를 바로 실행한다.
  * 그 Node가 없어졌으면 PATH의 node를 쓴다 (멀티플렉서가 띄운 프로그램도 사용자 PATH를 받는다)
  */
-function cmdWrapper(roots: string[]): string {
+export function cmdWrapper(roots: string[], node = process.execPath): string {
+  // 배치 파일은 %를 변수로 읽는다: 경로의 %는 %%로 적는다 (사용자 폴더 이름에 %가 있을 수 있다).
+  // 레지스트리로 지연 확장을 켠 사람은 !도 지워진다: 이 파일 안에서는 끈다
+  const at = (p: string) => p.replace(/%/g, '%%');
   return [
     '@echo off',
     `${CMD_MARK} Do not edit. Run muwi setup again.`,
-    'setlocal',
-    `set "MUWI_NODE=${process.execPath}"`,
+    'setlocal DisableDelayedExpansion',
+    `set "MUWI_NODE=${at(node)}"`,
     'if not exist "%MUWI_NODE%" set "MUWI_NODE=node"',
     // 함께 깐 패키지의 코어들. 앞의 것이 남아 있으면 그것을 쓴다 (뒤에서부터 덮어 적는다)
     'set "MUWI_CLI="',
-    ...[...roots].reverse().map(r => `if exist "${cliFile(r)}" set "MUWI_CLI=${cliFile(r)}"`),
+    ...[...roots].reverse().map(r => `if exist "${at(cliFile(r))}" set "MUWI_CLI=${at(cliFile(r))}"`),
     'if not defined MUWI_CLI (',
     '  echo muwi: no installed muwi found. Reinstall a muwi package and run muwi setup. 1>&2',
     '  exit /b 1',
