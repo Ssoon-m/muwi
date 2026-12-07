@@ -105,6 +105,10 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   const maybe = hooked
     ? [...new Set(candidates.flatMap(s => (s.agent && s.agent !== hooked ? [s.agent] : [])))]
     : pending ? [...new Set(candidates.flatMap(s => (s.agent && s.work === pending.work ? [s.agent] : [])))] : [];
+  // 서브에이전트의 항목을 썼는데 같은 노드에 세션 자신의 항목(그 작업이나 *)도 있으면, 이 명령이 세션 자신의 것이었을 수 있다
+  // (서브에이전트의 시작 명령이 권한 확인을 기다리는 사이 세션이 작업을 명령으로 알 수 없는 반복문으로 같은 노드를 시작했다).
+  // 서브에이전트의 것으로 적고 세션도 후보라고 적어 둔다: 그 세션이 띄운 서브에이전트가 하나라도 돌면 멈춤이 아니다 (--sub로 밝혔으면 세션의 항목을 보지 않는다)
+  const maybeSession = Boolean(hooked) && candidates.some(s => !s.agent);
   const declared = status === 'doing' && o.sub && !hooked;
   // 훅이 서브에이전트를 알려 주는 도구인데 이 시작의 항목이 없다 (훅이 읽지 못하는 꼴의 명령, 12시간 넘게 기다린 시작): 이름을 지어 적고,
   // 그 세션에서 도는 서브에이전트를 후보로 함께 적는다 (그중 하나라도 돌면 멈춤이 아니다). 그 서브에이전트들을 이 노드의 것으로 옮기지는 않는다
@@ -151,7 +155,7 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
         ...(o.why ? { why: o.why } : {}),
         // 시작할 때의 모델을 노드에 적어 둔다. 세션이 도중에 모델을 바꿔도 앞에서 한 노드의 기록은 그대로 남는다.
         // 서브에이전트는 세션과 다른 모델을 쓸 수 있어서 세션의 모델로 적지 않는다
-        ...(status === 'doing' ? { ...(agent ? { agent } : {}), ...(maybes.length ? { maybe: maybes } : {}), ...(declared ? { declared: true } : {}), seen: Boolean(session?.hooked), ...(!agent && session?.model ? { model: session.model } : {}) } : {}),
+        ...(status === 'doing' ? { ...(agent ? { agent } : {}), ...(maybes.length ? { maybe: maybes } : {}), ...(maybeSession ? { maybeSession: true } : {}), ...(declared ? { declared: true } : {}), seen: Boolean(session?.hooked), ...(!agent && session?.model ? { model: session.model } : {}) } : {}),
       }, key, at);
     }
     return plan;

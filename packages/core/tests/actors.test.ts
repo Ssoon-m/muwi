@@ -814,6 +814,28 @@ test('세션이 끝나면 그 세션의 서브에이전트 표시를 지운다. 
   assert.deepEqual(runningAgents(s.dir, 'other'), []);
 });
 
+test('오래된 "곧 시작한다" 폴더를 치울 때 그 안의 새 항목은 두고 오래된 항목만 지운다 (치우는 사이 훅이 새로 적은 항목을 지우지 않게)', () => {
+  const s = setup([{ id: 'x' }]);
+  addStarting(s.dir, 'lead', [{ agent: 'old', work: 'w1', node: 'x' }]);
+  const folder = path.join(s.dir, '.subagents', 'lead', '.starting');
+  const week = new Date(Date.now() - 8 * 86_400_000);
+  for (const f of fs.readdirSync(folder)) fs.utimesSync(path.join(folder, f), week, week);
+  addStarting(s.dir, 'lead', [{ agent: 'fresh', work: 'w1', node: 'x' }]);
+  // 폴더의 시각이 오래됐다 (훅이 시각을 본 뒤 새 항목을 적은 것과 같다)
+  fs.utimesSync(folder, week, week);
+  fs.utimesSync(path.join(s.dir, '.subagents', 'lead'), week, week);
+  pruneAgents(s.dir);
+  const left = fs.readdirSync(folder).map(f => JSON.parse(fs.readFileSync(path.join(folder, f), 'utf8')).agent);
+  assert.deepEqual(left, ['fresh']);
+  // 다 오래됐으면 폴더와 빈 세션 폴더도 치운다
+  for (const f of fs.readdirSync(folder)) fs.utimesSync(path.join(folder, f), week, week);
+  fs.utimesSync(folder, week, week);
+  fs.utimesSync(path.join(s.dir, '.subagents', 'lead'), week, week);
+  pruneAgents(s.dir);
+  pruneAgents(s.dir);
+  assert.equal(fs.existsSync(path.join(s.dir, '.subagents', 'lead')), false);
+});
+
 test('서브에이전트 여럿이 한꺼번에 떠도(훅이 동시에 돈다) 표시를 잃지 않는다', async () => {
   const s = setup([{ id: 'ra', run: 'subagent' }]);
   const { spawn } = await import('node:child_process');
@@ -2243,6 +2265,22 @@ test('앞 명령이 느리거나 권한 확인을 오래 기다려 늦게 실행
 test('muwi 시작일 수 있는 명령을 가린다: muwi 뒤에 낱말 node와 start (경로 뒤의 파일 이름은 아니다)', () => {
   for (const c of [`eval 'muwi node rev start --sub'`, `bash <<'EOF'\nmuwi node rev start\nEOF`, 'npm exec -- muwi node a start', `sh -c "muwi node a \\"start\\""`]) assert.equal(mayStart(c), true, c);
   for (const c of ['cd ~/work/muwi && node scripts/start.mjs', 'ls ~/muwi node_modules/.bin/start', 'muwi node a done x', 'echo muwi', 'node start']) assert.equal(mayStart(c), false, c);
+  // 글로 넘겨 실행하거나, 거쳐 실행하거나, 값을 읽지 못하는 시작 (records.md의 읽지 못하는 꼴)
+  for (const c of [
+    `echo 'muwi node a start' | sh`, 'cat <<EOF | bash\nmuwi node a start\nEOF', `sh <<< 'muwi node a start'`, 'sh -s <<EOF\nmuwi node a start\nEOF',
+    'x`muwi node a start`', 'echo "`muwi node a start`"', 'muwi node "$N" start', 'muwi node "check-$w" start --work w1',
+    'find . -name x -exec muwi node {} start \\;', 'xargs -I % muwi node % start', 'npx -y muwi@latest node a start',
+    `python3 -c "import subprocess; subprocess.run(['muwi', 'node', 'a', 'start'])"`, 'sudo -u me muwi node "$N" start',
+  ]) assert.equal(mayStart(c), true, c);
+  // 글을 읽거나 내보내기만 하는 명령에 든 것, heredoc 본문, 주석, muwi에 준 글은 시작이 아니다
+  for (const c of [
+    'echo "muwi node a start"', 'grep -rn "muwi node a start" docs', '# muwi node a start', 'cat <<EOF > n.md\nmuwi node a start\nEOF',
+    'git commit -m "muwi node a start"', `printf 'muwi node a start\\n'`, 'echo muwi node a start', 'gh pr create --body "Run muwi node a start"',
+    `rg 'muwi node \\w+ start' src`, `git commit -m "$(cat <<'EOF'\nfix: muwi node a start\nEOF\n)"`, 'muwi tell "use muwi node a start"',
+    'muwi node a done "next: muwi node b start"', `cat > /tmp/x.sh <<'EOF'\nmuwi node a start --work w2\nEOF`, `echo 'muwi node a start' >> notes.md`,
+    `jq '.cmd = "muwi node a start"' f.json`, `sed -i 's/muwi node a start/x/' f`, `git commit -m 'x' -m "muwi node a start"`, 'echo "$(echo muwi node a start)"',
+    'grep "muwi node a start" docs && node scripts/build.mjs',
+  ]) assert.equal(mayStart(c), false, c);
   const long = `muwi ${'x '.repeat(200_000)}`;
   const started = performance.now();
   assert.equal(mayStart(long), false);
@@ -2277,6 +2315,44 @@ test('같은 노드를 시작한 서브에이전트 여럿(리뷰어)은 모두 
   // 항목 없이 --sub로 밝힌 시작의 후보(그때 돌던 서브에이전트 전부)는 그 노드의 것으로 보이지 않는다
   assert.ok(markNode(s.dir, 'w1', 'x', 'doing', undefined, 'lead', ENV, { sub: true }));
   assert.equal(s.of('x').who?.agents.filter(a => a.own).length, 1);
+});
+
+test('서브에이전트의 시작이 권한 확인을 기다리는 사이 세션이 작업을 읽을 수 없는 반복문으로 같은 노드를 시작하면, 그 시작은 세션의 것일 수도 있다: 세션의 서브에이전트가 도는 동안 멈춤이 아니다', () => {
+  for (const loop of ['for w in $(cat works.txt); do muwi node check start --work "$w"; done', 'muwi node check start --work "$(cat work.txt)"']) {
+    const s = setup([{ id: 'a' }, { id: 'check' }]);
+    at(1);
+    s.hook({ hook_event_name: 'UserPromptSubmit' });
+    s.node('a', 'doing', 'lead');
+    s.sub.start('S1');
+    s.sub.start('S2');
+    // S1의 시작은 권한 확인을 기다린다. 그사이 세션 자신이 작업을 명령으로 알 수 없게 같은 노드를 시작한다
+    s.sub.runs('S1', 'muwi node check start --work w1');
+    s.hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: loop } }, 'command');
+    at(2);
+    assert.ok(markNode(s.dir, 'w1', 'check', 'doing', undefined, 'lead', ENV));
+    const e = readEvents(s.dir, 'w1').findLast(x => x.type === 'node' && x.node === 'check' && x.status === 'doing') as { agent?: string; maybeSession?: boolean };
+    assert.deepEqual([e.agent, e.maybeSession], ['S1', true], loop);
+    // S1의 명령은 거절되고 S1은 그 노드를 끝내지 않고 끝난다. 세션은 S2를 기다리며 차례를 끝낸다
+    at(3);
+    s.sub.stop('S1');
+    s.hook({ hook_event_name: 'Stop', background_tasks: [{ id: 'S2', type: 'subagent', status: 'running', description: 'r' }] });
+    assert.deepEqual([s.of('check').quiet, s.of('check').subLive], [undefined, true], loop);
+    assert.deepEqual([s.of('a').quiet, s.of('a').subLive], [undefined, true], loop);
+    // S2도 끝나면 둘 다 멈춤이다
+    at(4);
+    s.sub.stop('S2');
+    assert.deepEqual([s.of('check').quiet, s.of('a').quiet], ['stopped', 'stopped'], loop);
+  }
+  // --sub로 밝힌 시작은 세션을 후보로 적지 않는다
+  const s = setup([{ id: 'check', run: 'subagent' }]);
+  at(1);
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.sub.start('S1');
+  s.sub.runs('S1', 'muwi node check start --sub --work w1');
+  s.hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'for w in $(cat works.txt); do muwi node check start --work "$w"; done' } }, 'command');
+  assert.ok(markNode(s.dir, 'w1', 'check', 'doing', undefined, 'lead', ENV, { sub: true }));
+  const e = readEvents(s.dir, 'w1').findLast(x => x.type === 'node' && x.node === 'check' && x.status === 'doing') as { agent?: string; maybeSession?: boolean };
+  assert.deepEqual([e.agent, e.maybeSession], ['S1', undefined]);
 });
 
 test('meta.json에 taskKind가 적힌 에이전트(teammate 말고 모르는 종류도)는 끝났다고 적히지 않았으면 차례 끝의 목록에 없어도 끝내지 않는다', () => {

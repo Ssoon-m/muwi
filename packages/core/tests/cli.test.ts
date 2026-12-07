@@ -938,6 +938,8 @@ test('터미널 연결과 보기 없이: 기록과 보기는 되고, 새 세션 
   assert.equal(run.code, 1);
   assert.match(run.err, /새 세션을 띄우려면 터미널 연결이 필요한데, 붙은 연결이 없어요/);
   assert.match(muwi(['--help']).out, /muwi run <id>/);
+  // 훅이 서브에이전트를 알려 주지 않는 도구의 서브에이전트는 계획도 --sub로 밝힌다
+  assert.match(muwi(['--help']).out, /muwi plan [^\n]*\[--sub\]/);
   // 설정은 보기가 정한다
   assert.match(muwi(['config']).out, /설정이 없어요/);
   // $MUWI_VIEWS로 준 보기: 보기의 명령, 사용법, 설정, board에 더한 값이 붙는다

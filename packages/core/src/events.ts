@@ -283,20 +283,48 @@ export const detachedIn = (command: unknown) =>
 const unknown = (v: string) =>
   v.includes('$') || v.includes('`') || v.includes('{}') || [...v.matchAll(/\{[^{}]*\}/g)].some(m => m[0].includes(',') || m[0].includes('..'));
 /**
- * 훅이 읽지 못한 꼴의 노드 시작일 수 있는 명령: muwi 뒤에 낱말 node, 그 뒤에 낱말 start가 있다 (eval 'muwi node a start', npm exec -- muwi node a start).
- * 셋을 차례로 한 번씩 찾는다 (긴 명령에서도 되짚지 않는다). 경로 뒤의 파일 이름(~/work/muwi node scripts/start.mjs)은 낱말 start가 아니다
+ * 글에 muwi 뒤로 낱말 node, 그 뒤로 낱말 start가 있다 (muwi@latest도 muwi다). 셋을 차례로 한 번씩 찾는다 (긴 글에서도 되짚지 않는다).
+ * 경로 뒤의 파일 이름(~/work/muwi node scripts/start.mjs)은 낱말 start가 아니다
  */
-export function mayStart(command: unknown): boolean {
-  if (typeof command !== 'string') return false;
+function mentionsStart(text: string): boolean {
   const after = (re: RegExp, from: number) => {
     re.lastIndex = from;
-    const m = re.exec(command);
+    const m = re.exec(text);
     return m ? m.index + m[0].length : -1;
   };
-  const muwi = after(/muwi(?=[\s'"\\])/g, 0);
+  const muwi = after(/muwi(?=[\s'"\\@])/g, 0);
   if (muwi < 0) return false;
   const node = after(/(^|[\s'"(])node(?=[\s'"\\])/g, muwi);
   return node >= 0 && after(/[\s'"]start(?=$|[\s'"`;&|)\\])/g, node) >= 0;
+}
+/** 글을 읽거나 내보내기만 하는 명령: 인자에 든 muwi 명령은 실행되지 않는다 (grep "muwi node a start", git commit -m "…") */
+const READERS = new Set(['echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'git', 'gh', 'less', 'more', 'head', 'tail', 'wc', 'jq', 'sed', 'awk', 'diff', 'ls', 'man', 'which', 'type', 'tee', 'touch']);
+/** 파일 인자 없이 띄우면 표준 입력의 글을 실행하는 셸과 인터프리터 (echo '…' | sh, bash <<'EOF', sh <<< '…') */
+const STDIN_RUNNERS = new Set([...SHELLS, 'ksh', 'fish', 'python', 'python3', 'node', 'perl', 'ruby', 'osascript']);
+/**
+ * 훅이 읽지 못한 꼴의 노드 시작일 수 있는 명령 (eval 'muwi node a start', npm exec -- muwi node a start, muwi node "$N" start, echo '…' | sh).
+ * 단순 명령마다 본다. 글을 읽거나 내보내기만 하는 명령의 인자(grep, git commit -m, echo), heredoc 본문, 주석, muwi에 준 글(muwi tell "…")에 든 것은 시작이 아니다.
+ * 표준 입력의 글을 실행하는 셸·인터프리터가 있으면 무엇을 실행하는지 모르므로 시작일 수 있다고 본다. 백틱이 든 낱말(낱말 가운데, 큰따옴표 안의 명령 치환)도 그렇다
+ */
+export function mayStart(command: unknown): boolean {
+  if (typeof command !== 'string' || !mentionsStart(command)) return false;
+  for (const words of simpleCommands(command)) {
+    // 명령의 처음 낱말: 감싸 실행하는 명령, 변수 주기, 옵션, 시간은 건너뛴다 (sudo -u me grep …, timeout 10s sh)
+    let i = 0;
+    while (i < words.length - 1 && (leads(words[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || words[i].startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(words[i]))) i++;
+    const lead = words[i].slice(words[i].lastIndexOf('/') + 1);
+    const rest = words.slice(i + 1);
+    if (STDIN_RUNNERS.has(lead) && rest.every(w => w.startsWith('-'))) return true;
+    if (!mentionsStart(words.join(' '))) continue;
+    if (words.some(w => w.includes('`') && mentionsStart(w))) return true;
+    // muwi 자신의 명령: 노드 시작일 때만이다 (값을 읽지 못한 노드 id나 작업). 다른 명령에 준 글(muwi tell "…", muwi node a done "…")은 아니다
+    if (lead.replace(/@.*$/, '') === 'muwi') {
+      if (rest[0] === 'node' && rest.slice(2).includes('start')) return true;
+      continue;
+    }
+    if (!READERS.has(lead)) return true;
+  }
+  return false;
 }
 
 /** 낱말들 중 마지막 MUWI_WORK= 값. 비어 있으면 주지 않은 것이다 (muwi는 빈 MUWI_WORK를 보지 않는다) */

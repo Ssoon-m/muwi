@@ -90,7 +90,7 @@ export type EventBody =
    * seen: (시작할 때) 이 세션을 훅이 보고 있었는지. false면 이 회차에서 읽은 skill은 관찰하지 못한 것이다
    */
   /** model: 그 노드를 시작할 때 그 세션이 쓰던 모델 (도구의 훅이 알려 줄 때). why: 계획과 다르게 진행한 판단의 근거 (muwi node --why) */
-  | { type: 'node'; node: string; status: NodeStatus; note?: string; attempt?: number; agent?: string; maybe?: string[]; declared?: boolean; seen?: boolean; model?: string; why?: string }
+  | { type: 'node'; node: string; status: NodeStatus; note?: string; attempt?: number; agent?: string; maybe?: string[]; maybeSession?: boolean; declared?: boolean; seen?: boolean; model?: string; why?: string }
   /** 하는 중인 노드가 백그라운드에서 도는 일을 기다린다 (muwi node <id> bg). note: 무엇을 기다리는지 */
   | { type: 'bg'; node: string; note: string; attempt?: number }
   /** agent: 서브에이전트가 읽었으면 그 id. node·attempt: 읽을 때 하고 있던 노드 (없으면 어느 노드도 하고 있지 않았다) */

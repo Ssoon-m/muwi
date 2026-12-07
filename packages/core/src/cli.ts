@@ -28,7 +28,8 @@ import { PAST_DAYS, loadBoard, loadView, type Actor, type Between, type NodeView
 const HELP = `사용법: muwi <명령>
 
   계획 (이번 작업을 어떻게 진행할지 스스로 정해서 적는다)
-  muwi plan --work <이름> --request "<시킨 말>" '<계획 JSON>'    새 작업의 계획을 적는다
+  muwi plan --work <이름> --request "<시킨 말>" '<계획 JSON>' [--sub]  새 작업의 계획을 적는다
+                                       서브에이전트가 적는 계획이면 --sub를 붙인다 (맡긴 세션을 그 작업에 붙이지 않는다)
   muwi plan --why "<바꾼 이유>" '<계획 JSON>'                    계획을 바꾼다 (같은 id의 노드는 상태를 잇는다)
   muwi add <id> "<제목>" --after a,b | --before c --why "…"    노드 하나를 끼워 넣는다 (--run, --show도 받는다)
                                        자리(--after 또는 --before)를 꼭 준다. 이 작업 안의 일인데 순서와 상관없으면 --alone.

@@ -216,7 +216,8 @@ export type WorkView = {
 
 /** maybe: 이 시작이 그쪽의 것일 수도 있는 다른 서브에이전트 (같은 노드를 시작하겠다고 남긴 서브에이전트가 여럿이었다) */
 /** declared: 후보(maybe)가 짐작이다 (항목 없이 --sub로 밝힌 시작의 후보는 그때 돌던 서브에이전트 전부다) */
-type Doer = { session: string | null; agent?: string; maybe?: string[]; declared?: true; model?: string };
+/** maybeSession: 서브에이전트의 것으로 적은 시작이 세션 자신의 것일 수도 있다 */
+type Doer = { session: string | null; agent?: string; maybe?: string[]; maybeSession?: true; declared?: true; model?: string };
 type Draft = {
   n: number;
   startedAt?: string;
@@ -291,11 +292,12 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
         delete d.endedAt;
         if (d.openFrom === null) d.openFrom = ms(e.at);
         const last = d.doers[d.doers.length - 1];
-        if (!last || last.session !== e.session || last.agent !== e.agent) d.doers.push({ session: e.session, ...(e.agent ? { agent: e.agent } : {}), ...(e.maybe?.length ? { maybe: [...e.maybe] } : {}), ...(e.declared ? { declared: true as const } : {}), ...(e.model ? { model: e.model } : {}) });
+        if (!last || last.session !== e.session || last.agent !== e.agent) d.doers.push({ session: e.session, ...(e.agent ? { agent: e.agent } : {}), ...(e.maybe?.length ? { maybe: [...e.maybe] } : {}), ...(e.maybeSession ? { maybeSession: true as const } : {}), ...(e.declared ? { declared: true as const } : {}), ...(e.model ? { model: e.model } : {}) });
         else {
           // 같은 쪽이 다시 시작하면서 모델이 바뀌었으면 마지막 것
           if (e.model) last.model = e.model;
           if (e.maybe?.length) last.maybe = [...new Set([...(last.maybe ?? []), ...e.maybe])];
+          if (e.maybeSession) last.maybeSession = true;
         }
         if (e.agent) {
           owners.add(e.agent);
@@ -476,10 +478,10 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     const running = cur ? (sessions[cur]?.agents ?? []) : [];
     // 그 노드를 시작한 서브에이전트가 돈다. 누구의 시작인지 모르는 후보(maybe)가 돌아도 그렇다
     const ownLive = doers.some(x => x.agent && [x.agent, ...(x.maybe ?? [])].some(a => running.includes(agentName(a))));
-    // 세션이 직접 시작한 회차: 그 세션의 서브에이전트가 하나라도 돈다. 그 세션이 다른 작업에 붙어 있으면 그 작업의 일이다
+    // 세션이 직접 시작한 회차(세션 자신의 것일 수도 있는 서브에이전트의 시작도): 그 세션의 서브에이전트가 하나라도 돈다. 그 세션이 다른 작업에 붙어 있으면 그 작업의 일이다
     // (마지막으로 시작한 쪽이 서브에이전트여도: 그 서브에이전트가 이 노드를 끝내지 않고 끝난 뒤 세션이 다른 작업으로 갔으면 이 노드는 멈췄다)
     const elsewhere = Boolean(cur && sessions[cur]?.work && sessions[cur].work !== plan.work);
-    const helperLive = !view.moved && !elsewhere && doers.some(x => !x.agent) && running.length > 0;
+    const helperLive = !view.moved && !elsewhere && doers.some(x => !x.agent || x.maybeSession) && running.length > 0;
     const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
     if (subLive) view.subLive = true;
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;

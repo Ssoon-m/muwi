@@ -443,10 +443,22 @@ export function pruneAgents(dir: string, days = 7, now = Date.now()) {
   for (const name of names) {
     const at = path.join(dir, AGENTS, name);
     try {
-      // 오래된 "곧 시작한다" 폴더(.starting)도 같이 치운다: 폴더의 시각은 항목을 적고 지울 때마다 바뀐다.
       // 폴더가 오래됐는지는 치우기 전에 본다 (치우면 폴더의 시각이 바뀐다)
       const stale = old(at);
-      for (const f of fs.readdirSync(at)) if (old(path.join(at, f))) fs.rmSync(path.join(at, f), { force: true, recursive: true });
+      for (const f of fs.readdirSync(at)) {
+        const p = path.join(at, f);
+        try {
+          if (fs.statSync(p).isDirectory()) {
+            // "곧 시작한다"(.starting)와 끝난 표시(.ended) 폴더는 폴더째 지우지 않는다: 시각을 본 뒤에 훅이 새 항목을 적었을 수 있다.
+            // 오래된 항목만 지우고, 폴더가 오래됐고 비었으면 지운다 (그사이 새 항목이 생겼으면 비어 있지 않아 지워지지 않는다)
+            const dirStale = old(p);
+            for (const g of fs.readdirSync(p)) if (old(path.join(p, g))) fs.rmSync(path.join(p, g), { force: true });
+            if (dirStale) fs.rmdirSync(p);
+          } else if (old(p)) fs.rmSync(p, { force: true });
+        } catch {
+          // 다른 쪽이 치웠거나 새 항목이 있다
+        }
+      }
       if (stale && !fs.readdirSync(at).length) fs.rmdirSync(at);
     } catch {
       // 다음에 다시 본다
