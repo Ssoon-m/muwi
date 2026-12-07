@@ -8,10 +8,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import net from 'node:net';
-import { createServer, hello, listen, muwiArgs, muwiCall, readState, serverEnv, withTerminals, writeState } from '../src/server.ts';
+import { spawn } from 'node:child_process';
+import { Busy, VERSION, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, readState, serverEnv, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { ensureServer, releaseServer, running, stopServer } from '../src/web.ts';
 
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `muwi-web-${name}-`));
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+/** 될 때까지 기다린다 (몇 초 안에) */
+async function until(ok: () => boolean, ms = 4000) {
+  for (const end = Date.now() + ms; !ok(); ) {
+    if (Date.now() > end) throw new Error('timed out');
+    await sleep(50);
+  }
+}
 const TOKEN = 'a'.repeat(48);
 
 /** 서버에 보낸다. Host를 바꿀 수 있게 http로 직접 보낸다 */
@@ -58,6 +67,10 @@ test('페이지 실행: 그래프 칸이 부르는 muwi 명령만 받는다 (Win
   assert.equal(muwiArgs('cmd.exe', ['/d', '/c', cmd, 'title', 'w', '--', 'say "hi"'], win), null);
   assert.equal(muwiArgs('cmd.exe', ['/d', '/c', cmd, 'setup'], win), null);
   assert.equal(muwiArgs('cmd.exe', ['/c', 'calc'], win), null);
+  // 같은 파일이면 경로 모양이 달라도 받는다 (HOME이 /로 끝난다, Windows의 대소문자)
+  assert.deepEqual(muwiArgs('/Users/x//.local/bin/muwi', ['board'], { home: '/Users/x/', win: false }), ['board']);
+  assert.deepEqual(muwiArgs('C:\\WINDOWS\\system32\\CMD.EXE', ['/D', '/C', 'c:\\users\\john doe\\.local\\bin\\MUWI.cmd', 'board'], win), ['board']);
+  assert.equal(muwiArgs('/Users/x/.local/bin/../bin/muwi2', ['board'], { home: '/Users/x', win: false }), null);
   // POSIX는 muwi를 바로, Windows는 cmd.exe /d /s /c로 줄을 직접 만들어 띄운다 (빈칸이 든 경로와 인자를 따옴표로 감싼다)
   assert.deepEqual(muwiCall(['board'], posix), { program: '/h/.local/bin/muwi', args: ['board'], verbatim: false });
   assert.deepEqual(muwiCall(['title', 'w', '--', 'New title'], win), {
@@ -65,6 +78,8 @@ test('페이지 실행: 그래프 칸이 부르는 muwi 명령만 받는다 (Win
     args: ['/d', '/s', '/c', '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "New title""'],
     verbatim: true,
   });
+  // 따옴표로 감싼 인자가 \로 끝나면 \를 두 배로 쓴다 (그러지 않으면 \"가 글자 따옴표가 된다)
+  assert.equal(muwiCall(['title', 'w', '--', 'Fix C:\\Temp\\'], win).args[3], '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "Fix C:\\Temp\\\\""');
 });
 
 test('board를 읽을 때는 --terminals를 붙인다 (웹 보기는 자기 터미널이 없다). --here를 주면 그대로', () => {
@@ -78,11 +93,17 @@ test('서버는 처음 muwi web을 친 세션과 터미널의 변수 없이 띄�
     {
       PATH: '/bin', HOME: '/h', CODEX_HOME: '/c', CLAUDE_CONFIG_DIR: '/cc', MUWI_UPDATE_REGISTRY: 'r', MUWI_DIR: '/old',
       MUWI_SESSION: 's', MUWI_WORK: 'w', MUWI_NODE: 'n', MUWI_VIEWS: '/v', MUWI_TERMINALS: '/t', MUWI_WEB_PORT: '1',
-      HERDR_PANE_ID: 'p', ORCA_TERMINAL_HANDLE: 'o', CLAUDE_CODE_SESSION_ID: 'c', CLAUDECODE: '1', CODEX_THREAD_ID: 't',
+      HERDR_PANE_ID: 'p', HC_TERMINAL_ID: 't7', ORCA_TERMINAL_HANDLE: 'o', CLAUDE_CODE_SESSION_ID: 'c', CLAUDECODE: '1', CODEX_THREAD_ID: 't',
+      NODE_OPTIONS: '--require /x/bootloader.js', VSCODE_INSPECTOR_OPTIONS: '{}',
+      // 사람이 정하는 설정과 orca 명령의 자리는 남긴다
+      MUWI_ORCA: '/o', MUWI_HC: '/hc', MUWI_HERDR_APP: '/ha', ORCA_CLI_COMMAND: '/orca',
     },
     '/records',
   );
-  assert.deepEqual(env, { PATH: '/bin', HOME: '/h', CODEX_HOME: '/c', CLAUDE_CONFIG_DIR: '/cc', MUWI_UPDATE_REGISTRY: 'r', MUWI_DIR: '/records' });
+  assert.deepEqual(env, {
+    PATH: '/bin', HOME: '/h', CODEX_HOME: '/c', CLAUDE_CONFIG_DIR: '/cc', MUWI_UPDATE_REGISTRY: 'r',
+    MUWI_ORCA: '/o', MUWI_HC: '/hc', MUWI_HERDR_APP: '/ha', ORCA_CLI_COMMAND: '/orca', MUWI_DIR: '/records',
+  });
 });
 
 test('이 컴퓨터의 이름으로, 맞는 토큰으로 부른 것만 받는다', async () => {
@@ -106,8 +127,9 @@ test('이 컴퓨터의 이름으로, 맞는 토큰으로 부른 것만 받는다
     assert.equal((await call(b.port, '/api/hello')).status, 403);
     assert.equal((await call(b.port, '/api/hello', { headers: { 'x-muwi-token': TOKEN, origin: 'http://evil.example' } })).status, 403);
     const hello = JSON.parse((await call(b.port, '/api/hello', { headers: { 'x-muwi-token': TOKEN, origin: `http://127.0.0.1:${b.port}` } })).text);
-    assert.equal(hello.home, b.home);
+    assert.equal(hello.home, path.resolve(b.home));
     assert.equal(hello.pid, process.pid);
+    assert.equal(hello.ok, true);
     // 주소의 토큰(?t=)은 알림에만 받는다
     assert.equal((await call(b.port, `/api/hello?t=${TOKEN}`)).status, 403);
   } finally {
@@ -151,13 +173,16 @@ test('그래프 칸의 모듈은 흉내로 바꿔 내놓고, 그 밖의 파일�
     assert.equal((await call(b.port, '/gpui.js')).status, 200);
     assert.equal((await call(b.port, '/herdr.js')).status, 200);
     assert.equal((await call(b.port, '/pin.svg')).status, 200);
-    for (const p of ['/..%2Fpackage.json', '/package.json', '/.web.json', '/imports.js', '/nothing.js', '/%E0%A4%A', '/index.html']) assert.equal((await call(b.port, p)).status, 404, p);
+    // 내놓는 이름과 글자 그대로 같을 때만 준다 (대소문자를 가리지 않는 파일 시스템, Windows의 예약 이름)
+    for (const p of ['/..%2Fpackage.json', '/package.json', '/.web.json', '/imports.js', '/nothing.js', '/%E0%A4%A', '/index.html', '/Index.html', '/INDEX.html', '/Boot.js', '/MAIN.js', '/CON.js', '/nul.js']) {
+      assert.equal((await call(b.port, p)).status, 404, p);
+    }
   } finally {
     b.server.closeAll();
   }
 });
 
-test('기록 폴더가 바뀌면 페이지에 알린다 (서버가 쓰는 .web.* 파일은 빼고)', async () => {
+test('기록 폴더가 바뀌면 페이지에 알린다 (바뀐 경로는 보내지 않는다)', async () => {
   const b = await bench();
   try {
     const got = await new Promise<string>((resolve, reject) => {
@@ -166,8 +191,7 @@ test('기록 폴더가 바뀌면 페이지에 알린다 (서버가 쓰는 .web.*
         res.setEncoding('utf8');
         res.on('data', c => {
           text += c;
-          // 폴더를 막 만든 것이 먼저 알려질 수 있다 (macOS). w1이 나올 때까지 듣는다
-          if (text.includes('w1')) {
+          if (text.includes('event: changed')) {
             resolve(text);
             req.destroy();
           }
@@ -176,18 +200,60 @@ test('기록 폴더가 바뀌면 페이지에 알린다 (서버가 쓰는 .web.*
       req.on('error', e => (e.message.includes('socket hang up') ? null : reject(e)));
       req.end();
       setTimeout(() => {
-        fs.writeFileSync(path.join(b.dir, '.web.log'), 'x');
         fs.mkdirSync(path.join(b.dir, 'w1'), { recursive: true });
         fs.writeFileSync(path.join(b.dir, 'w1', 'events.jsonl'), '{}\n');
       }, 200);
       setTimeout(() => reject(new Error('no change event')), 5000);
     });
-    assert.match(got, /w1/);
-    assert.doesNotMatch(got, /\.web\.log/);
+    assert.match(got, /event: changed\ndata: 1\n\n/);
+    assert.doesNotMatch(got, /w1/);
   } finally {
     b.server.closeAll();
   }
 });
+
+test('그래프가 읽는 기록만 깨운다 (작업 폴더에 둔 파일, 잠금, 임시 파일, 서버의 파일은 빼고)', () => {
+  for (const p of ['w1', 'w1/plan.json', 'w1/events.jsonl', '.sessions/s1.json', '.subagents/s1', '.subagents/s1/a1', '.trash/2026-w1', 'config.json']) assert.equal(graphReads(p), true, p);
+  for (const p of ['.web.json', '.web.log', '.web.lock', 'w1/notes.md', 'w1/repo/a.ts', 'w1/plan.json.123.tmp', '.sessions/.s1.lock', '.sessions/s1.json.9.tmp', '.trash/2026-w1/plan.json', '.spawns/t.json', '.orca-plugin/x']) {
+    assert.equal(graphReads(p), false, p);
+  }
+});
+
+for (const mode of ['recursive', 'targeted'] as const) {
+  test(`기록 폴더 감시 (${mode}): 그래프가 읽는 것이 바뀌면 깨우고, 새로 생긴 작업 폴더와 세션 폴더도 본다`, async () => {
+    const dir = tmp(`watch-${mode}`);
+    fs.mkdirSync(path.join(dir, 'w1', 'repo'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.sessions'));
+    let n = 0;
+    const w = watchRecords(dir, () => n++, mode);
+    try {
+      await sleep(300);
+      n = 0;
+      fs.writeFileSync(path.join(dir, '.web.log'), 'x');
+      fs.writeFileSync(path.join(dir, 'w1', 'notes.md'), 'x');
+      fs.writeFileSync(path.join(dir, 'w1', 'repo', 'a.ts'), 'x');
+      fs.mkdirSync(path.join(dir, '.sessions', '.s1.lock'));
+      await sleep(600);
+      assert.equal(n, 0);
+      fs.writeFileSync(path.join(dir, 'w1', 'events.jsonl'), '{}\n');
+      await until(() => n > 0);
+      // 새 작업 폴더
+      fs.mkdirSync(path.join(dir, 'w2'));
+      await sleep(400);
+      n = 0;
+      fs.writeFileSync(path.join(dir, 'w2', 'plan.json'), '{}');
+      await until(() => n > 0);
+      // 새 세션의 서브에이전트 표시
+      fs.mkdirSync(path.join(dir, '.subagents', 's1'), { recursive: true });
+      await sleep(400);
+      n = 0;
+      fs.writeFileSync(path.join(dir, '.subagents', 's1', 'a1'), '');
+      await until(() => n > 0);
+    } finally {
+      w.close();
+    }
+  });
+}
 
 test('muwi web: 서버를 뒤에서 띄우고, 다시 부르면 떠 있는 것을 쓰고, stop으로 끈다. 토큰과 포트는 그대로 남는다', async () => {
   const dir = tmp('life');
@@ -311,11 +377,57 @@ test('MUWI_WEB_PORT로 고른 포트를 다른 프로그램이 쓰면 다른 포
   const port = await freePort();
   const other = await occupy(port);
   try {
-    await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: String(port) }), /띄우지 못했어요.*in use/);
+    await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: String(port) }), /다른 프로그램이 쓰고 있어요/);
     assert.equal(await running(dir), null);
+    // 떠 있는 서버는 끄지 않고 알린다
+    const s = await ensureServer(dir);
+    try {
+      await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: String(port) }), new RegExp(`포트 ${s.port}\\)는 그대로`));
+      assert.equal((await running(dir))?.pid, s.pid);
+    } finally {
+      await stopServer(dir);
+    }
   } finally {
     await new Promise(r => other.close(r));
   }
+});
+
+test('MUWI_WEB_PORT가 포트 번호가 아니면 무엇을 줘야 하는지 알린다', async () => {
+  const dir = tmp('badport');
+  for (const bad of ['70000', '-1', '1.5', 'abc']) await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: bad }), /0부터 65535/, bad);
+  assert.equal(readState(dir), null);
+});
+
+test('그 서버의 파일이 없어졌으면(서버가 돌던 패키지를 지웠다) 판이 같아도 끄고 새로 띄운다', async () => {
+  const dir = tmp('gone');
+  // 파일이 없어진 서버를 흉내 낸다: 같은 판이라고 답하지만 ok가 false
+  const fake = spawn(process.execPath, ['-e', `
+    const http = require('node:http');
+    const s = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ version: ${JSON.stringify(VERSION)}, pid: process.pid, ok: false })); });
+    s.listen(0, '127.0.0.1', () => console.log(s.address().port));
+  `], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const port = await new Promise<number>(resolve => fake.stdout!.once('data', d => resolve(Number(String(d).trim()))));
+  writeState(dir, { port, token: TOKEN, pid: fake.pid, version: VERSION });
+  try {
+    const s = await ensureServer(dir);
+    assert.equal(s.started, true);
+    assert.equal(s.port, port);
+    assert.notEqual(s.pid, fake.pid);
+    assert.equal((await hello(port, TOKEN))?.ok, true);
+  } finally {
+    fake.kill();
+    await stopServer(dir);
+  }
+});
+
+test('서버를 띄우거나 끄는 일은 한 번에 하나만 한다: 기다리지 않을 때는 잡혀 있으면 바로 Busy', async () => {
+  const dir = tmp('lock');
+  fs.writeFileSync(path.join(dir, '.web.lock'), String(process.pid));
+  await assert.rejects(locked(dir, async () => 1, 0), Busy);
+  // 끝난 pid가 남긴 잠금은 치우고 잡는다
+  fs.writeFileSync(path.join(dir, '.web.lock'), '999999');
+  assert.equal(await locked(dir, async () => 2, 0), 2);
+  assert.equal(fs.existsSync(path.join(dir, '.web.lock')), false);
 });
 
 test('떠 있는 서버가 더 새 판이면 낮은 판의 muwi web이 끄지 않는다', async () => {

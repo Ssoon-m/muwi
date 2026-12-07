@@ -45,9 +45,10 @@ The first time, muwi starts a small server in the background and opens the addre
 
 The address looks like `http://127.0.0.1:7387/?t=…`. The port and the token stay the same when the server restarts, so you can bookmark the address or keep it open in a panel. The server writes them to `~/.muwi/.web.json`, readable only by you.
 
-- **Updates.** Within a minute of `muwi update`, the server restarts itself with the new version on the same address. Open pages reload themselves. If you installed both `@muwi/herdr-app` and `@muwi/orca-app`, the server runs from one of them: update both, or run `muwi web` from the updated one. `muwi web` replaces a running server only with a newer version.
+- **Updates.** Within a minute of `muwi update`, the server restarts itself with the new version on the same address. Open pages reload themselves. If the new version fails to start, the old one keeps running and tries again after 2 and then 4 minutes; after three failures it stops trying and leaves a line in `~/.muwi/.web.log`. If you installed both `@muwi/herdr-app` and `@muwi/orca-app`, the server runs from one of them: update both, or run `muwi web` from the updated one. `muwi web` replaces a running server only with a newer version, or when the package it runs from was removed.
 - **Port.** If another program uses port 7387, the server picks a free port and keeps it. It tries 7387 again the next time it starts.
-- **Choosing the port.** Run `MUWI_WEB_PORT=<port> muwi web`. If that port is in use, `muwi web` says so instead of picking another one. The server keeps the port from then on.
+- **Choosing the port.** Run `MUWI_WEB_PORT=<port> muwi web` with a port from 1 to 65535. If that port is in use, `muwi web` says so instead of picking another one, and leaves the running server as it is. The server keeps the port from then on.
+- **Hidden tabs.** A tab you aren't looking at stops listening for changes and reads the records again when you come back to it. Browsers allow only six open connections to one address, so tabs that all listen at once would stop each other from loading.
 
 ## What the page shows
 
@@ -62,14 +63,16 @@ A browser can't reach your terminals, so a few things work differently:
 
 ## Security
 
-The server is for you, on this computer:
+The server is for you, on a computer only you use:
 
 - It listens on `127.0.0.1` only. Other computers on your network can't connect.
 - The page and your records need the token from the address. The page sends it in a header (the live-update stream, which can't send headers, sends it in the address), and the token is compared in constant time. The page's code (the same files as in the npm package) is served without the token.
-- It only answers requests addressed to `127.0.0.1` or `localhost` on its port, and refuses calls from other sites (Host and Origin checks). A web page you visit can't use the server, even with DNS tricks.
+- It only answers requests addressed to `127.0.0.1` on its port, and refuses calls from other sites (Host and Origin checks). A web page you visit can't use the server, even with DNS tricks. Use `127.0.0.1` in the address, not `localhost`: `localhost` can lead to another program listening on the IPv6 address `::1`.
 - It runs one program, `~/.local/bin/muwi` (the command setup installed), and only the commands the graph uses: `board`, `title`, `archive`, `unarchive`, `delete`, `restore` and `viewed`. Even with the token, nobody can run `setup`, `update`, `run` or anything else through it.
 - The page is sent with a strict Content Security Policy and without a referrer, so the token doesn't leak to other sites.
 - The server runs in your home folder, without the terminal or AI session it was started from.
+
+Don't use the web view on a computer that other people log in to. While your server isn't running (after a restart, or while it updates), another user could take its port, and an open page would send them the token when it reconnects.
 
 Anyone who can read your home folder can read the token, as with your other files. The token is also in your browser history. If you want a new one, stop the server, delete `~/.muwi/.web.json` and run `muwi web` again. A web page you visit can't read the token, but it can tell that a muwi server is running on a port, by loading one of the page's files.
 
@@ -109,7 +112,7 @@ npm rm -g @muwi/web
 
 Your records in `~/.muwi/` stay.
 
-If you installed both `@muwi/herdr-app` and `@muwi/orca-app` and remove one of them, run `muwi setup` again from the other. Until then, `muwi web` may say it doesn't know the command, because setup recorded the web view from the package you removed.
+If you installed both `@muwi/herdr-app` and `@muwi/orca-app` and remove one of them, run `muwi setup` again from the other. Until then, `muwi web` may say it doesn't know the command, because setup recorded the web view from the package you removed. If the server was running from the package you removed, it stops on its own within two minutes, and the next `muwi web` starts it again from the other package on the same address.
 
 ## Troubleshooting
 
@@ -118,6 +121,7 @@ If you installed both `@muwi/herdr-app` and `@muwi/orca-app` and remove one of t
 | `muwi web` says it couldn't start the server | Read `~/.muwi/.web.log`. If it says the port is in use, choose another port with `MUWI_WEB_PORT` |
 | `muwi web` asks you to run setup first | The page reads records through `~/.local/bin/muwi`, which setup installs. Run `muwi-web setup` (or `muwi setup`, `muwi-orca setup`) |
 | The page says it needs the address that `muwi web` printed | The address is missing the token, or the token changed. Run `muwi web --status` and use the address it prints |
-| The page says `muwi web only answers on 127.0.0.1` | Open the address with `127.0.0.1` or `localhost`, on the server's port. Over SSH, forward the same port number |
+| The page says `muwi web only answers on 127.0.0.1` | Open the address with `127.0.0.1`, on the server's port. Over SSH, forward the same port number |
+| The page stays on an old version after an update | Read `~/.muwi/.web.log`. If the new version failed to start three times, fix what the log says, then run `muwi web stop` and `muwi web` |
 | The list stays empty | The page reads records through `~/.local/bin/muwi`. Run `muwi setup` again, then run `~/.local/bin/muwi board` in a terminal to see the error |
 | `muwi web` is an unknown command | Run setup from a package that has the web view: `muwi-web setup`, `muwi setup` (Herdr) or `muwi-orca setup` |

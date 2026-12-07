@@ -45,32 +45,37 @@ export async function ready() {
     state.platform = /Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux";
   } else {
     Object.assign(state, await api("/api/hello"));
-    const wake = (paths) => {
+    const wake = () => {
       const now = waiting;
       waiting = [];
-      for (const resolve of now) resolve(paths);
+      for (const resolve of now) resolve([]);
     };
-    const events = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
-    events.addEventListener("changed", (e) => {
-      let paths = [];
-      try {
-        paths = JSON.parse(e.data);
-      } catch {
-        // 바뀐 경로를 몰라도 다시 읽는다
-      }
-      wake(Array.isArray(paths) ? paths : []);
-    });
-    // 다시 붙었다 (서버가 다시 떴다): 꺼져 있던 동안 바뀐 기록을 다시 읽는다. 서버가 새 판이면 페이지도 새 판으로 다시 불러온다
-    let opened = false;
-    events.addEventListener("open", async () => {
-      if (!opened) {
-        opened = true;
-        return;
-      }
-      const now = await api("/api/hello").catch(() => null);
-      if (now?.version && now.version !== state.version) return location.reload();
-      wake([]);
-    });
+    // 기록이 바뀌었다는 알림을 듣는다. 보이지 않는 탭은 연결을 닫는다: 브라우저는 한 주소에 연결을 6개까지만 열어서,
+    // 탭마다 알림을 잡고 있으면 탭이 많을 때 기록을 읽지 못한다. 다시 보이면 붙고(붙으면 다시 읽는다), 그동안은 15초마다 다시 읽는 것으로 넘어간다
+    let events = null;
+    /** 페이지를 열며 처음 붙는 것: 방금 읽었으므로 다시 읽지 않는다 (가려진 채로 열렸으면 처음 보일 때 읽는다) */
+    let first = document.visibilityState !== "hidden";
+    const listen = () => {
+      if (events) return;
+      events = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+      events.addEventListener("changed", wake);
+      // 붙었다 (다시 보이거나 서버가 다시 떴다): 그동안 바뀐 기록을 다시 읽는다. 서버가 새 판이면 페이지도 새 판으로 다시 불러온다
+      events.addEventListener("open", async () => {
+        if (first) {
+          first = false;
+          return;
+        }
+        const now = await api("/api/hello").catch(() => null);
+        if (now?.version && now.version !== state.version) return location.reload();
+        wake();
+      });
+    };
+    const leave = () => {
+      events?.close();
+      events = null;
+    };
+    document.addEventListener("visibilitychange", () => (document.visibilityState === "hidden" ? leave() : listen()));
+    if (document.visibilityState !== "hidden") listen();
   }
   // 다른 탭(같은 주소)에서 바꾼 공유 값 (보는 중인 작업, 고정)
   addEventListener("storage", (e) => {
@@ -126,7 +131,7 @@ export const props = () => ({});
 export const window = () => ({ platform: state.platform, active: document.hasFocus(), visible: document.visibilityState === "visible" });
 export const settings = () => ({ zoom: 1 });
 
-/** 기다리다가 기록 폴더 아래가 바뀌면 바뀐 경로들로 풀린다 */
+/** 기다리다가 기록 폴더 아래가 바뀌면 풀린다 (바뀐 경로는 알려 주지 않는다: 그래프 칸은 다시 읽기만 한다) */
 export function watchFolder(_path) {
   let resolve;
   const p = new Promise((r) => {

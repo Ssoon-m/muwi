@@ -4,26 +4,18 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 import { Fail, out, parseArgs, VALUED } from '@muwi/core/kit';
 import { olderThan } from '@muwi/core/setup';
-import { DEFAULT_PORT, VERSION, hello, logFile, muwiPath, newToken, readState, spawnServer, waitUp, writeState, type WebState } from './server.ts';
+import {
+  Busy, DEFAULT_PORT, VERSION, alive, chosenPort, comspecOf, hello, locked as lockedOr, logFile, muwiPath, newToken, portFree, readState, spawnServer, waitUp, writeState,
+  type WebState,
+} from './server.ts';
 
 export const addressOf = (s: Pick<WebState, 'port' | 'token'>) => `http://127.0.0.1:${s.port}/?t=${s.token}`;
 
-/** 그 pid의 프로세스가 있는가 */
-function exists(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-type Found = WebState & { pid: number; version: string; current: boolean };
+type Found = WebState & { pid: number; version: string; current: boolean; ok: boolean };
 
 /**
  * 이 기록 폴더의 서버가 적어 둔 포트에서 적어 둔 토큰으로 답하면 그 서버. current: .web.json에 적힌 지금 서버인가
@@ -32,8 +24,8 @@ type Found = WebState & { pid: number; version: string; current: boolean };
 async function find(dir: string): Promise<Found | null> {
   const s = readState(dir);
   if (!s) return null;
-  const h = (await hello(s.port, s.token)) ?? (s.pid && exists(s.pid) ? await hello(s.port, s.token, 5000) : null);
-  return h ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid } : null;
+  const h = (await hello(s.port, s.token)) ?? (s.pid && alive(s.pid) ? await hello(s.port, s.token, 5000) : null);
+  return h ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok } : null;
 }
 
 /** 떠 있는 이 기록 폴더의 지금 서버. 없으면 null */
@@ -63,39 +55,17 @@ async function kill(f: Found) {
   } catch {
     return;
   }
-  for (let i = 0; i < 50 && exists(f.pid); i++) await sleep(100);
+  for (let i = 0; i < 50 && alive(f.pid); i++) await sleep(100);
   for (let i = 0; i < 20 && (await hello(f.port, f.token, 300)); i++) await sleep(100);
 }
 
-/**
- * muwi web 둘이 동시에 서버를 띄우지 않게 한 번에 하나만 한다 (둘이 겹치면 늦은 쪽이 다른 포트로 떠서 주소가 바뀐다).
- * 잡은 쪽이 끝났는데 남은 잠금은 치운다
- */
+/** 서버를 띄우거나 끄는 일은 한 번에 하나만 한다 (server.ts의 locked). 오래 잡지 못하면 알린다 */
 async function locked<T>(dir: string, fn: () => Promise<T>): Promise<T> {
-  fs.mkdirSync(dir, { recursive: true });
-  const lock = path.join(dir, '.web.lock');
-  for (const until = Date.now() + 20_000; ; ) {
-    try {
-      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-    }
-    let stale = false;
-    try {
-      const pid = Number(fs.readFileSync(lock, 'utf8'));
-      stale = (pid > 0 && !exists(pid)) || Date.now() - fs.statSync(lock).mtimeMs > 30_000;
-    } catch {
-      continue; // 방금 풀렸다
-    }
-    if (stale) fs.rmSync(lock, { force: true });
-    else if (Date.now() > until) throw new Fail(`다른 muwi web이 서버를 띄우는 중이에요. 잠시 뒤에 다시 해요 (오래 그대로면 ${lock}를 지워요).`);
-    else await sleep(100);
-  }
   try {
-    return await fn();
-  } finally {
-    fs.rmSync(lock, { force: true });
+    return await lockedOr(dir, fn);
+  } catch (e) {
+    if (e instanceof Busy) throw new Fail(`다른 muwi web이 서버를 띄우는 중이에요. 잠시 뒤에 다시 해요 (오래 그대로면 ${e.message}를 지워요).`);
+    throw e;
   }
 }
 
@@ -120,17 +90,21 @@ function lastLog(dir: string): string {
 }
 
 /**
- * 서버가 떠 있으면 그대로, 없으면 뒤에서 띄운다. 떠 있는 서버가 더 낮은 판이면(업데이트한 뒤) 끄고 새로 띄운다.
+ * 서버가 떠 있으면 그대로, 없으면 뒤에서 띄운다. 떠 있는 서버가 더 낮은 판이거나(업데이트한 뒤) 그 서버의 파일이 없어졌으면(그 패키지를 지웠다) 끄고 새로 띄운다.
  * 포트와 토큰은 전에 쓰던 것을 그대로 쓴다 (열어 둔 페이지와 북마크가 그대로 이어진다). 끝나는 중인 이 폴더의 서버가 그 포트를 잡고 있으면 끄고 띄운다.
- * MUWI_WEB_PORT를 주면 그 포트로 띄운다 (다른 프로그램이 쓰고 있으면 실패. 0은 비어 있는 아무 포트)
+ * MUWI_WEB_PORT를 주면 그 포트로 띄운다 (다른 프로그램이 쓰고 있으면 떠 있는 서버를 그대로 두고 실패. 0은 비어 있는 아무 포트)
  */
 export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<WebState & { started: boolean }> {
-  const given = env.MUWI_WEB_PORT;
-  const chosen = given !== undefined && given !== '' && Number.isInteger(Number(given)) ? Number(given) : undefined;
+  const chosen = chosenPort(env.MUWI_WEB_PORT);
+  if (chosen === null) throw new Fail(`MUWI_WEB_PORT는 0부터 65535 사이의 정수로 줘요 (지금: ${env.MUWI_WEB_PORT}).`, 2);
   return locked(dir, async () => {
     const now = await find(dir);
     const fits = chosen === undefined || chosen === 0 || chosen === now?.port;
-    if (now?.current && !olderThan(now.version, VERSION) && fits) return { ...now, started: false };
+    if (now?.current && now.ok && !olderThan(now.version, VERSION) && fits) return { ...now, started: false };
+    // 고른 포트를 다른 프로그램이 쓰고 있으면 떠 있는 서버를 끄기 전에 알린다
+    if (chosen && chosen !== now?.port && !(await portFree(chosen))) {
+      throw new Fail(`포트 ${chosen}을 다른 프로그램이 쓰고 있어요. 다른 포트를 주거나 MUWI_WEB_PORT를 빼요.${now ? ` 떠 있는 서버(포트 ${now.port})는 그대로 둬요.` : ''}`);
+    }
     if (now) await kill(now);
     // 토큰을 먼저 적어 둔다 (서버는 이 파일에서 토큰과 포트를 읽는다)
     const saved = readState(dir);
@@ -146,12 +120,13 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
 
 /** 주소를 기본 브라우저로 연다. 열지 못해도 주소는 알려 준다 */
 function openBrowser(url: string) {
-  // Windows: start의 첫 따옴표는 창 제목이다. 따옴표가 그대로 가게 줄을 직접 만든다 (주소에는 영문·숫자·:/?=.만 있다)
+  // Windows: start의 첫 따옴표는 창 제목이다. 따옴표가 그대로 가게 줄을 직접 만든다 (주소에는 영문·숫자·:/?=.만 있다).
+  // cmd.exe는 온전한 경로로 부른다 (이름만 주면 지금 폴더의 cmd.exe를 먼저 찾는다)
   const [cmd, args, verbatim] =
     process.platform === 'darwin'
       ? ['open', [url], false]
       : process.platform === 'win32'
-        ? ['cmd.exe', ['/d', '/s', '/c', `"start "" "${url}""`], true]
+        ? [comspecOf(), ['/d', '/s', '/c', `"start "" "${url}""`], true]
         : ['xdg-open', [url], false];
   try {
     const child = spawn(cmd as string, args as string[], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: verbatim as boolean });
@@ -176,6 +151,7 @@ export async function cmdWeb(argv: string[], dir: string) {
     const s = await find(dir);
     if (!s) out('웹 보기 서버가 떠 있지 않아요. muwi web으로 띄워요.');
     else if (!s.current) out(`웹 보기 서버가 꺼지는 중이에요 (판 ${s.version}, pid ${s.pid}). 1분 안에 꺼져요. muwi web으로 다시 띄워요.`);
+    else if (!s.ok) out(`웹 보기 서버가 떠 있지만 그 서버의 파일이 없어졌어요 (판 ${s.version}, pid ${s.pid}. 패키지를 지웠거나 옮겼어요). muwi web으로 다시 띄워요.`);
     else {
       out(`웹 보기 서버가 떠 있어요 (판 ${s.version}, pid ${s.pid}).`);
       out(addressOf(s));
