@@ -17,6 +17,7 @@ const PACKAGES = {
   graph: ['ui', 'dom'],
   herdr: ['bin'],
   orca: ['bin'],
+  web: ['bin', 'app'],
   'herdr-app': ['bin', 'app'],
   'orca-app': ['bin', 'app'],
 };

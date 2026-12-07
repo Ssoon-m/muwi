@@ -14,7 +14,8 @@
   "dependencies": {
     "@muwi/core": "workspace:*",
     "@muwi/graph": "workspace:*",
-    "@muwi/herdr": "workspace:*"
+    "@muwi/herdr": "workspace:*",
+    "@muwi/web": "workspace:*"
   },
   "engines": {
     "node": ">=24"

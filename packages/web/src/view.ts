@@ -1,0 +1,29 @@
+// 웹 보기: 코어의 보기 규격(@muwi/core/plugins의 View)을 브라우저로 채운다.
+//   그래프 칸은 Herdr 앱과 같은 것(@muwi/graph의 main.js)을 로컬 서버가 브라우저에 내놓는다 (muwi web).
+//   터미널 앱(Herdr, Orca) 없이 아무 터미널에서 일해도 그래프를 볼 수 있고, T3 Code처럼 브라우저 패널이 있는 앱에서도 연다.
+//   Herdr·Orca 패키지도 이 보기를 함께 붙여서, 어느 패키지를 깔았든 muwi web이 된다.
+import type { View } from '@muwi/core/plugins';
+import { cmdWeb, releaseServer } from './web.ts';
+
+const HELP = `  웹 보기
+  muwi web [--no-open]   그래프를 브라우저로 봐요. 서버가 없으면 뒤에서 띄워요 (이 컴퓨터에서만 열리는 주소)
+  muwi web --status      서버가 떠 있는지와 주소
+  muwi web stop          서버를 꺼요`;
+
+const webView: View = {
+  name: '웹 보기',
+  package: '@muwi/web',
+  commands: { web: cmdWeb },
+  help: HELP,
+  // setup이 무언가를 돌려줘야 setup --remove가 remove를 부른다 (뒤에서 도는 서버를 끄려고)
+  setup: o => {
+    if (o.report) o.log('  웹 보기: muwi web으로 그래프를 브라우저에서 봐요 (이 컴퓨터에서만 열리는 주소).');
+    return { server: 'muwi web' };
+  },
+  remove: (_installed, o) => {
+    // 서버는 .web.json의 pid가 자기가 아니면 1분 안에 스스로 끝난다. 기다리지 않고 끝나게 하려고 pid만 지운다
+    if (releaseServer(o.dir)) o.log('  웹 보기 서버는 1분 안에 꺼져요.');
+  },
+};
+
+export default webView;

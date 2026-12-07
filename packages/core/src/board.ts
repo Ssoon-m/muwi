@@ -33,9 +33,10 @@ async function withLayout(v: WorkView, prefer: Flow = 'right', fit?: Fit) {
  * 그래프에 나오는 다른 앱의 터미널들이 살아 있는지 (alive · closed · unknown). 터미널 연결이 여럿일 때만 준다 (Herdr와 Orca를 함께 쓸 때).
  * 보기는 자기 앱의 터미널만 볼 수 있어서, 다른 앱의 터미널은 이것으로 닫혔는지 안다. 연결이 하나면 보기가 보는 것과 같아서 묻지 않는다.
  * here: 보기가 보는 터미널 하나. 그 터미널을 맡은 연결의 터미널은 뺀다 (보기가 바로 본다. 이 값은 다음에 읽을 때까지 늦다)
+ * all: 보기가 볼 수 있는 터미널이 없다 (웹 보기, muwi board --terminals). 연결이 하나여도 준다
  */
-function terminalStates(graphs: WorkView[], env: NodeJS.ProcessEnv, here?: string): Record<string, 'alive' | 'closed' | 'unknown'> | undefined {
-  if (connectors().length < 2) return undefined;
+function terminalStates(graphs: WorkView[], env: NodeJS.ProcessEnv, here?: string, all = false): Record<string, 'alive' | 'closed' | 'unknown'> | undefined {
+  if (connectors().length < (all ? 1 : 2)) return undefined;
   const mine = here ? ownerOf(here) : null;
   const wanted = new Set<string>();
   const add = (t: string | undefined) => {
@@ -95,6 +96,6 @@ async function board(a: Args, dir: string) {
   const current = readJson<{ version?: string }>(path.join(ROOT, 'package.json'))?.version ?? '';
   const newer = newerKnown({ current, root: ROOT, plugins: pluginPackages() });
   const update = newer ? { current: newer.current, latest: newer.latest, url: releaseUrl(newer.latest) } : undefined;
-  const states = terminalStates(graphs, process.env, str(a, 'here'));
+  const states = terminalStates(graphs, process.env, str(a, 'here'), a.flags.terminals === true);
   out(JSON.stringify({ version: BOARD_VERSION, dir, now, ...board, sessions, owners, ...(states ? { terminalStates: states } : {}), ...extra, ...(update ? { update } : {}), selected, ...(asked.length > 1 ? { graphs } : {}) }));
 }

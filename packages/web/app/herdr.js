@@ -1,0 +1,204 @@
+// Herdr 앱의 herdr 모듈을 브라우저 위에 흉내 낸다. 그래프 칸(main.js)은 이 파일을 herdr로 불러 쓴다 (서버가 import를 바꿔 내놓는다).
+// 웹 보기에는 터미널이 없다: 터미널, 키보드 위치, 에이전트는 없는 것으로 답한다. 터미널이 살아 있는지는 muwi board가 알려 준다 (--terminals).
+// 서버(src/server.ts)는 muwi 명령을 실행하고, 기록 폴더가 바뀌면 알린다. 부를 때는 주소에 붙은 토큰을 같이 보낸다.
+const params = new URL(location.href).searchParams;
+const token = params.get("t") ?? "";
+/** ?sample을 붙이면 견본으로 그린다 (Herdr의 herdr-app check와 같다. 화면을 확인할 때 쓴다) */
+const sample = params.has("sample");
+
+const state = { home: "", platform: "macos" };
+const SHARED = "muwi.shared.";
+const listeners = new Set();
+/** watchFolder로 기다리는 호출들. 서버가 기록이 바뀌었다고 알리면 풀린다 */
+let waiting = [];
+let colors = null;
+
+const changed = () => {
+  for (const f of listeners) {
+    try {
+      f();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+};
+
+/** 상태가 바뀌면 부른다 (boot.js가 칸을 다시 그린다) */
+export function onChange(f) {
+  listeners.add(f);
+}
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "x-muwi-token": token, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j?.error ?? `muwi web answered ${r.status}`);
+  return j;
+}
+
+/** 서버에서 첫 상태를 받고 알림을 듣는다. 칸을 띄우기 전에 부른다 */
+export async function ready() {
+  if (sample) {
+    state.platform = /Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux";
+  } else {
+    Object.assign(state, await api("/api/hello"));
+    const events = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+    events.addEventListener("changed", (e) => {
+      let paths = [];
+      try {
+        paths = JSON.parse(e.data);
+      } catch {
+        // 바뀐 경로를 몰라도 다시 읽는다
+      }
+      const now = waiting;
+      waiting = [];
+      for (const resolve of now) resolve(Array.isArray(paths) ? paths : []);
+    });
+  }
+  // 다른 탭(같은 주소)에서 바꾼 공유 값 (보는 중인 작업, 고정)
+  addEventListener("storage", (e) => {
+    if (e.key?.startsWith(SHARED)) changed();
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    colors = null;
+    changed();
+  });
+  document.addEventListener("visibilitychange", changed);
+  addEventListener("focus", changed);
+  addEventListener("blur", changed);
+}
+
+/** 프로그램을 실행한다. 서버는 muwi 명령만 실행한다 (~/.local/bin/muwi) */
+export function exec(command, args = [], options = {}) {
+  const timeout = Math.min(Math.max(Number(options.timeout) || 30_000, 1000), 600_000);
+  return api("/api/exec", { command, args, cwd: options.cwd ?? null, timeout });
+}
+
+export const home = () => state.home;
+export const checking = () => sample;
+
+export function shared(key) {
+  try {
+    const raw = localStorage.getItem(SHARED + key);
+    return raw === null ? undefined : JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+export function setShared(key, value) {
+  try {
+    if (value === undefined || value === null) localStorage.removeItem(SHARED + key);
+    else localStorage.setItem(SHARED + key, JSON.stringify(value));
+  } catch {
+    // 저장하지 못하면 이 탭에서만 그때그때 고른다
+  }
+  changed();
+  return null;
+}
+
+/** 웹 보기에는 터미널이 없다 */
+export const agents = () => [];
+export const panes = () => [];
+export const terminals = () => [];
+export const focused = () => null;
+/** Herdr 앱의 새 판 알림, 화면 배치, 칸에 준 값. 웹 보기에는 없다 (그래프 칸은 목록과 그래프를 한 칸에 그린다: variant full) */
+export const updates = () => null;
+export const layout = () => null;
+export const props = () => ({});
+export const window = () => ({ platform: state.platform, active: document.hasFocus(), visible: document.visibilityState === "visible" });
+export const settings = () => ({ zoom: 1 });
+
+/** 기다리다가 기록 폴더 아래가 바뀌면 바뀐 경로들로 풀린다 */
+export function watchFolder(_path) {
+  let resolve;
+  const p = new Promise((r) => {
+    resolve = r;
+    waiting.push(r);
+  });
+  p.cancel = () => {
+    waiting = waiting.filter((r) => r !== resolve);
+    resolve([]);
+  };
+  return p;
+}
+
+/** 셸이 한 낱말로 읽게 감싼다 */
+const quote = (s) => (/^[\w@%+=:,./~-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
+
+/**
+ * 칸이 부르는 Herdr 동작. 웹 보기는 터미널을 열거나 옮길 수 없다:
+ * 새 탭에서 명령을 열라는 것(이어 하기, 업데이트)은 그 명령을 복사해 두고 터미널에 붙여 넣으라고 알린다. 터미널로 가라는 것은 갈 수 없다고 알린다
+ */
+export function run(name, args = {}) {
+  if (name === "terminal.open" && Array.isArray(args.argv)) {
+    const line = [args.folder ? `cd ${quote(args.folder)} &&` : null, ...args.argv.map(quote)].filter(Boolean).join(" ");
+    const tell = (copied) =>
+      notify({
+        title: copied ? "Copied the command" : "Run this in a terminal",
+        body: copied ? `The web view can't open terminals. Paste it into a terminal:\n${line}` : line,
+        level: "info",
+      });
+    navigator.clipboard?.writeText(line).then(() => tell(true), () => tell(false)) ?? tell(false);
+  } else if (name === "pane.focus" || name === "terminal.peek") {
+    notify({ title: "The web view can't switch terminals", body: "Go to that session in the app it runs in (Herdr, Orca or your terminal).", level: "info" });
+  }
+  return null;
+}
+
+let toastTimer = null;
+/** 페이지 아래에 잠깐 알린다 */
+export function notify(n) {
+  const box = document.getElementById("toast");
+  if (!box) return "";
+  const title = document.createElement("b");
+  title.textContent = String(n?.title ?? "");
+  box.replaceChildren(title, ...(n?.body ? [document.createTextNode(String(n.body))] : []));
+  box.classList.add("shown");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.classList.remove("shown"), n?.body && String(n.body).length > 80 ? 9000 : 5000);
+  return "";
+}
+
+/**
+ * Herdr 테마의 색 이름 → 브라우저의 밝은·어두운 모드. 그래프 칸은 색에 투명도를 붙여 쓰므로(tint) 모두 #rrggbb로 준다.
+ * 배경·글·테두리는 index.html의 --orca-* 변수와 같은 값이다
+ */
+export function theme() {
+  if (colors) return colors;
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const base = dark
+    ? { background: "#1b1d22", foreground: "#e6e8eb", border: "#30343b", input: "#3b4048", raised: "#23262c", muted: "#9aa1ab" }
+    : { background: "#ffffff", foreground: "#1f2328", border: "#d8dde3", input: "#c9ced6", raised: "#ffffff", muted: "#636c76" };
+  const fixed = dark
+    ? { accent: "#4c8dff", working: "#d29922", blocked: "#f0605a", done: "#3fb950", ansi5: "#b083f0" }
+    : { accent: "#2563eb", working: "#b07d00", blocked: "#d1242f", done: "#1a7f37", ansi5: "#8250df" };
+  const hover = mix(base.background, base.foreground, 0.08);
+  colors = {
+    foreground: base.foreground,
+    background: base.background,
+    canvas: base.background,
+    surface: mix(base.background, base.foreground, dark ? 0.03 : 0.015),
+    raised: base.raised,
+    chrome: mix(base.background, base.foreground, 0.05),
+    border: base.border,
+    input: base.input,
+    hover,
+    selected: mix(hover, fixed.accent, 0.18),
+    muted: base.muted,
+    dim: mix(base.muted, base.background, 0.35),
+    idle: base.muted,
+    ...fixed,
+  };
+  return colors;
+}
+
+const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+/** a에서 b 쪽으로 t만큼 섞은 색 */
+function mix(a, b, t) {
+  const x = rgb(a), y = rgb(b);
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+}

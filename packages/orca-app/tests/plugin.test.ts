@@ -144,7 +144,7 @@ test('setup: 승인이 필요하면 대신 승인하지 않고 허락할 것과 
   }
 });
 
-test('muwi-orca setup: Herdr용 패키지를 먼저 깔았어도 두 연결과 두 보기가 setup.json에 함께 남는다', () => {
+test('muwi-orca setup: Herdr용 패키지를 먼저 깔았어도 두 연결과 두 보기가 setup.json에 함께 남는다 (웹 보기는 muwi-orca가 붙인다)', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-orca-home-'));
   const f = fakeOrca({ status: { ok: true, result: {} }, 'plugin dev load': { ok: true, result: {} } });
   const herdrTerminals = path.resolve(import.meta.dirname, '../../herdr/src/terminals.ts');
@@ -157,7 +157,7 @@ test('muwi-orca setup: Herdr용 패키지를 먼저 깔았어도 두 연결과 �
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'setup.json'), 'utf8'));
     assert.deepEqual(saved.terminals.map((t: { path: string }) => path.basename(path.dirname(path.dirname(t.path)))), ['orca', 'herdr']);
-    assert.deepEqual(saved.views.map((v: { path: string }) => path.basename(path.dirname(path.dirname(v.path)))), ['orca-app', 'herdr-app']);
+    assert.deepEqual(saved.views.map((v: { path: string }) => path.basename(path.dirname(path.dirname(v.path)))), ['orca-app', 'web', 'herdr-app']);
     assert.ok(saved.views[0].installed.plugin);
   } finally {
     f.done();

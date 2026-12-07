@@ -33,6 +33,9 @@ importers:
       '@muwi/herdr':
         specifier: workspace:*
         version: link:../herdr
+      '@muwi/web':
+        specifier: workspace:*
+        version: link:../web
 
   packages/orca:
     dependencies:
@@ -51,6 +54,18 @@ importers:
       '@muwi/orca':
         specifier: workspace:*
         version: link:../orca
+      '@muwi/web':
+        specifier: workspace:*
+        version: link:../web
+
+  packages/web:
+    dependencies:
+      '@muwi/core':
+        specifier: workspace:*
+        version: link:../core
+      '@muwi/graph':
+        specifier: workspace:*
+        version: link:../graph
 
 packages:
 
