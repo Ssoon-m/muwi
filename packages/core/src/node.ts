@@ -1,7 +1,7 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { markAgent, readSession, touchSession } from './session.ts';
+import { markAgent, readSession, startingKey, touchSession } from './session.ts';
 import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
@@ -9,8 +9,8 @@ import type { NodeStatus, Plan, PlanNode } from './store.ts';
 const STARTING_MS = 120_000;
 
 /** 훅이 방금 적어 둔, 이 노드를 시작하려는 서브에이전트 (도구의 훅이 서브에이전트를 알려 줄 때만 있다) */
-function startingAgent(dir: string, key: string | null, id: string): string | undefined {
-  const pending = key ? readSession(dir, key)?.starting?.[id] : undefined;
+function startingAgent(dir: string, key: string | null, work: string, id: string): string | undefined {
+  const pending = key ? readSession(dir, key)?.starting?.[startingKey(work, id)] : undefined;
   return pending && clock.now().getTime() - Date.parse(pending.at) < STARTING_MS ? pending.agent : undefined;
 }
 
@@ -22,7 +22,7 @@ function startingAgent(dir: string, key: string | null, id: string): string | un
  * 서브에이전트의 명령은 부모 세션이 붙은 작업을 바꾸지 않고, 부모에게 갈 말(바뀐 지침)을 받지 않는다
  */
 export function fromSubagent(dir: string, work: string, id: string, key: string | null, sub = false): boolean {
-  if (sub || startingAgent(dir, key, id)) return true;
+  if (sub || startingAgent(dir, key, work, id)) return true;
   const by = readPlan(dir, work)?.nodes.find(n => n.id === id)?.by;
   return Boolean(by?.agent && by.session === key);
 }
@@ -50,8 +50,8 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   // 서브에이전트가 시작하는 것이면 훅이 방금 그 서브에이전트를 적어 뒀다 (명령에서는 세션 id가 같아 구분할 수 없다).
   // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다
   const session = key ? readSession(dir, key) : null;
-  const pending = status === 'doing' ? session?.starting?.[id] : undefined;
-  const hooked = status === 'doing' ? startingAgent(dir, key, id) : undefined;
+  const pending = status === 'doing' ? session?.starting?.[startingKey(work, id)] : undefined;
+  const hooked = status === 'doing' ? startingAgent(dir, key, work, id) : undefined;
   const declared = status === 'doing' && o.sub && !hooked;
 
   const plan = withLock(workDir(dir, work), () => {
@@ -101,11 +101,11 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     // 지금 값에서 이 노드의 것만 지운다 (그사이 다른 서브에이전트가 적은 것을 덮지 않게)
     touchSession(dir, key, old => {
       const starting = { ...(old?.starting ?? {}) };
-      delete starting[id];
+      delete starting[startingKey(work, id)];
       const agents = hooked && node ? { ...(old?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } : undefined;
       return { starting, ...(agents ? { agents } : {}) };
     }, env);
-    // 노드를 시작했으니 그 서브에이전트는 돌고 있다. 뜰 때의 훅(SubagentStart)이 오지 않는 세션도 있어서 여기서도 적는다
+    // 노드를 시작했으니 그 서브에이전트는 돌고 있다. 뜬 것을 놓쳤을 수 있어서(muwi를 업데이트하기 전에 떴다 등) 여기서도 적는다
     if (hooked && node) markAgent(dir, key, hooked, true);
   }
   return plan;

@@ -2,7 +2,7 @@
 //   muwi 명령은 환경 변수에서 세션을 읽고, 훅은 그 도구가 넘겨주는 세션 id를 쓴다. 둘은 같은 값이다.
 // 세션마다 파일 하나(<기록 폴더>/.sessions/<세션>.json)에 지금 붙어 있는 작업과 읽은 skill을 적어 둔다.
 import { detectTool, sessionFromEnv, toolById } from './connectors/tools.ts';
-import { agentProcess, procGone, type Proc } from './proc.ts';
+import { agentProcess, procGone, sameProc, type Proc } from './proc.ts';
 import { terminals } from './plugins.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,7 +44,7 @@ export type Session = {
   toldUpdate?: string;
   /**
    * 서브에이전트가 곧 시작할 노드. 명령만 봐서는 누가 실행하는지 알 수 없어서(세션 id가 같다)
-   * 훅이 명령을 보고 적어 두고, muwi node … start가 읽어서 그 서브에이전트가 시작한 것으로 적는다
+   * 훅이 명령을 보고 적어 두고, muwi node … start가 읽어서 그 서브에이전트가 시작한 것으로 적는다. 이름은 <작업>/<노드> (startingKey)
    */
   starting?: Record<string, { agent: string; at: string }>;
   /** 이 세션의 서브에이전트가 하는 노드(own) 또는 뜰 때 세션이 하고 있던 노드(도운 노드) */
@@ -52,6 +52,9 @@ export type Session = {
   startedAt: string;
   seenAt: string;
 };
+
+/** 서브에이전트가 곧 시작할 노드를 적어 두는 이름 (Session.starting). 작업마다 같은 id의 노드가 있을 수 있다 */
+export const startingKey = (work: string, node: string) => `${work}/${node}`;
 
 /** muwi 명령을 실행한 세션. 알 수 없으면 null (세션 없이도 기록은 된다) */
 export function sessionKey(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -91,27 +94,64 @@ const AGENTS = '.subagents';
  */
 const agentsDir = (dir: string, key: string) => path.join(dir, AGENTS, fileName(key));
 
-/** 그 세션의 서브에이전트가 떴다(up) 또는 끝났다. 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다) */
-export function markAgent(dir: string, key: string, agent: string, up: boolean) {
+/**
+ * 표시를 얼마 동안 믿는가. 표시는 서브에이전트가 뜰 때 만들고, 그 서브에이전트의 muwi 명령이나 skill 읽기(훅이 muwi까지 넘기는 것)마다 시각을 새로 한다.
+ * 끝(SubagentStop)이 오지 않은 서브에이전트(사람이 끊었다 등)의 표시가 그 세션의 노드를 끝없이 "작업 중"으로 두지 않게, 이만큼 소식이 없으면 끝난 것으로 본다
+ */
+export const AGENT_TTL_MS = 12 * 3_600_000;
+
+const recent = (file: string, now = Date.now()) => now - fs.statSync(file).mtimeMs < AGENT_TTL_MS;
+
+/**
+ * 그 세션의 서브에이전트가 떴다(up) 또는 끝났다. 뜬 것을 새로 적었으면 true다. 이미 돌고 있다고 적혀 있었으면 시각만 새로 하고 false
+ * (같은 서브에이전트의 첫 훅이 동시에 와도 뜬 것을 한 번만 적게). 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다)
+ */
+export function markAgent(dir: string, key: string, agent: string, up: boolean): boolean {
   const file = path.join(agentsDir(dir, key), fileName(agent));
   try {
-    if (up) {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, nowIso() + '\n');
-    } else fs.rmSync(file, { force: true });
-    // 빈 세션 폴더는 여기서 지우지 않는다: 다른 서브에이전트가 막 폴더를 만들고 파일을 쓰려는 참일 수 있다. 세션이 끝날 때와 board가 치운다
+    if (!up) {
+      fs.rmSync(file, { force: true });
+      // 빈 세션 폴더는 여기서 지우지 않는다: 다른 서브에이전트가 막 폴더를 만들고 파일을 쓰려는 참일 수 있다. 세션이 끝날 때와 board가 치운다
+      return false;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    try {
+      fs.writeFileSync(file, nowIso() + '\n', { flag: 'wx' });
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    if (recent(file)) {
+      const now = new Date();
+      fs.utimesSync(file, now, now);
+      return false;
+    }
+    fs.writeFileSync(file, nowIso() + '\n');
+    return true;
   } catch {
     // 다음 사건에서 다시 적는다
+    return false;
   }
 }
 
-/** 그 세션에서 지금 도는 서브에이전트들 (표시 파일 이름 = 서브에이전트 id) */
+/** 그 세션에서 지금 도는 서브에이전트들 (표시 파일 이름 = 서브에이전트 id). 점으로 시작하는 파일(.DS_Store 등)과 오래 소식이 없는 표시는 뺀다 */
 export function runningAgents(dir: string, key: string): string[] {
+  const at = agentsDir(dir, key);
+  let names: string[];
   try {
-    return fs.readdirSync(agentsDir(dir, key));
+    names = fs.readdirSync(at);
   } catch {
     return [];
   }
+  const now = Date.now();
+  return names.filter(name => {
+    if (name.startsWith('.')) return false;
+    try {
+      return recent(path.join(at, name), now);
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -126,8 +166,12 @@ export function clearAgents(dir: string, key: string) {
   }
 }
 
-/** 오래된 표시를 치운다: 끝도 세션 끝도 오지 않은 채 days일이 지난 세션의 폴더 (muwi board가 가끔 부른다) */
+/**
+ * 오래된 표시를 치운다: 끝도 세션 끝도 오지 않은 채 days일 동안 소식이 없는 표시 파일, 그리고 그렇게 비고 days일 지난 세션 폴더
+ * (muwi board가 가끔 부른다). 폴더의 시각은 다른 서브에이전트가 뜨고 끝날 때마다 바뀌므로 표시 파일마다 본다
+ */
 export function pruneAgents(dir: string, days = 7, now = Date.now()) {
+  const old = (p: string) => now - fs.statSync(p).mtimeMs > days * 86_400_000;
   let names: string[] = [];
   try {
     names = fs.readdirSync(path.join(dir, AGENTS));
@@ -137,7 +181,8 @@ export function pruneAgents(dir: string, days = 7, now = Date.now()) {
   for (const name of names) {
     const at = path.join(dir, AGENTS, name);
     try {
-      if (now - fs.statSync(at).mtimeMs > days * 86_400_000) fs.rmSync(at, { recursive: true, force: true });
+      for (const f of fs.readdirSync(at)) if (old(path.join(at, f))) fs.rmSync(path.join(at, f), { force: true });
+      if (!fs.readdirSync(at).length && old(at)) fs.rmdirSync(at);
     } catch {
       // 다음에 다시 본다
     }
@@ -171,8 +216,9 @@ export function whereNow(plan: Plan, session: Pick<Session, 'key' | 'agents'>, a
  * 지금 값에 더해 고칠 것(starting, agents)은 patch를 함수로 준다: 잠근 뒤 읽은 값을 받는다
  */
 export function touchSession(dir: string, key: string, patch: Partial<Session> | ((old: Session | null) => Partial<Session>) = {}, env: NodeJS.ProcessEnv = process.env): Session {
-  // 세션마다 따로 잠근다 (.sessions/.<세션>.lock). 잡지 못하면(잠근 프로세스가 죽었다) 잠그지 않고 쓴다: 훅이 실패하는 것보다 낫다
-  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env), { name: `.${fileName(key)}.lock`, orRun: true });
+  // 세션마다 따로 잠근다 (.sessions/.<세션>.lock). 쓰는 데 몇 ms면 되므로 오래 기다리지 않는다: 2초 넘은 잠금은 죽은 프로세스의 것으로 보고 넘겨받고,
+  // 1초 안에 잡지 못하면 잠그지 않고 쓴다 (훅이 늦거나 실패하는 것보다 낫다. 훅에 10초 제한을 거는 도구가 있다)
+  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env), { name: `.${fileName(key)}.lock`, orRun: true, wait: 1000, stale: 2000 });
 }
 
 function writeSession(dir: string, key: string, given: Partial<Session> | ((old: Session | null) => Partial<Session>), env: NodeJS.ProcessEnv): Session {
@@ -202,6 +248,8 @@ function writeSession(dir: string, key: string, given: Partial<Session> | ((old:
     const found = agentProcess(toolById(next.tool)?.command);
     // 다시 찾다가 못 찾았으면(프로세스 번호를 따로 쓰는 곳 등) 적어 둔 것을 지우지 않는다
     next.proc = found ?? (stale && !fresh ? old!.proc : null);
+    // 시작 훅 없이 새 프로세스에서 이어진 대화: 옛 프로세스의 서브에이전트는 이제 없다. 끝을 알리지 못한 표시를 치운다
+    if (stale && found && !sameProc(found, old!.proc)) clearAgents(dir, key);
   }
   writeJson(sessionFile(dir, key), next);
   return next;

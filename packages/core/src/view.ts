@@ -157,8 +157,6 @@ export type SessionInfo = {
   status?: string;
   /** 이 세션에서 지금 도는 서브에이전트들 (훅이 뜬 것을 봤고 끝난 것은 보지 못했다. 표시 파일 이름) */
   agents?: string[];
-  /** 그중 노드를 직접 맡은 서브에이전트들 (어느 작업이든). 나머지는 세션의 일을 돕는다 */
-  owning?: string[];
 };
 
 export type WorkView = {
@@ -451,12 +449,12 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     // 터미널이 있어도 그 앱이 기다리는 세션을 멈춤으로 알려 줄 수 있다. 훅이 서브에이전트를 보지 못한 도구(--sub로 밝힌 것)는 알 수 없으니 그대로다.
     // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)도 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다.
     // 입력을 기다리는 것(권한 확인 등)은 사람이 필요한 일이라 그대로 보여 준다
-    // 세션이 직접 하는 노드도 같다: 노드를 직접 맡지 않은 서브에이전트가 아직 돌면 세션은 그것을 기다린다.
+    // 세션이 직접 하는 노드도 같다: 그 세션이 띄운 서브에이전트가 하나라도 아직 돌면 세션은 그것을 기다린다 (어느 작업의 노드를 맡았든).
     // 차례를 끝낸 세션에 남은 서브에이전트는 뒤에서 도는 것이고(앞에서 도는 서브에이전트가 있으면 차례가 끝나지 않는다), 끝나면 세션이 알아서 이어 간다.
-    // 어느 노드를 돕는지는 따지지 않는다: 뜰 때 하던 노드로 짐작한 것이 틀릴 수 있고(노드 여럿), 뜬 것을 알리지 않는 세션은 처음 본 때의 노드다
+    // 어느 노드를 돕는지는 따지지 않는다: 뜰 때 하던 노드로 짐작한 것이 틀릴 수 있다 (노드 여럿, 이어 시킨 서브에이전트)
     const by = doer?.session ? sessions[doer.session] : undefined;
     const ownLive = Boolean(doer?.agent && by?.agents?.includes(agentName(doer.agent)));
-    const helperLive = !doer?.agent && Boolean(by?.agents?.some(a => !by.owning?.includes(a)));
+    const helperLive = !doer?.agent && Boolean(by?.agents?.length);
     const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
     if (subLive) view.subLive = true;
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
@@ -629,11 +627,7 @@ export function sessionsOf(dir: string, events: Event[]): Record<string, Session
       ...(s?.work ? { work: s.work } : {}),
     };
     const running = runningAgents(dir, key);
-    if (running.length) {
-      out[key].agents = running;
-      const owning = Object.entries(s?.agents ?? {}).filter(([, a]) => a.own).map(([id]) => agentName(id)).filter(a => running.includes(a));
-      if (owning.length) out[key].owning = owning;
-    }
+    if (running.length) out[key].agents = running;
   }
   return out;
 }

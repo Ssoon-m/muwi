@@ -13,32 +13,40 @@ skip() {
   case "$tool" in antigravity-cli) printf '{}' ;; esac
   exit 0
 }
-# 입력에서 그 이름의 문자열 값 (JSON을 다 읽지 않고 글자로 찾는다. 틀리게 찾으면 node에 한 번 더 넘길 뿐이다)
-field() {
-  printf '%s' "$payload" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
-}
-# 파일·폴더 이름으로 쓸 때: muwi(session.ts의 fileName)와 같게 쓸 수 없는 글자는 _로, 점만으로 된 이름은 앞에 _
+# 파일·폴더 이름으로 쓸 때 (n에 둔다): muwi(session.ts의 fileName)와 같게 쓸 수 없는 글자는 _로, 점만으로 된 이름은 앞에 _
 name() {
-  n=$(printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_')
+  case "$1" in
+    *[!A-Za-z0-9_.-]*) n=$(printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_') ;;
+    *) n=$1 ;;
+  esac
   case "$n" in *[!.]*) ;; *) n="_$n" ;; esac
-  printf '%s' "$n"
 }
-# 서브에이전트를 처음 보는가: 그 세션에 이 서브에이전트가 돈다는 표시가 아직 없다.
-# 뜬 것을 알리지 않는 세션(Orca의 채팅 세션)은 이렇게 처음 볼 때 muwi가 뜬 것으로 적는다. 이미 본 서브에이전트는 node를 띄우지 않는다
+# 서브에이전트를 처음 보는가: 그 세션에 이 서브에이전트가 돈다는 표시가 아직 없다 (Claude Code만. 다른 도구는 처음 본 것을 적지 않는다).
+# 뜬 것을 놓친 서브에이전트(muwi를 업데이트하기 전에 떴다 등)는 이렇게 처음 볼 때 muwi가 뜬 것으로 적는다. 이미 본 서브에이전트는 node를 띄우지 않는다.
+# 세션과 서브에이전트 id는 입력을 한 번 읽어 찾는다 (JSON을 다 읽지 않고 글자로 찾는다. 틀리게 찾으면 node에 한 번 더 넘길 뿐이다)
 unseen() {
-  a=$(field agent_id)
-  s=$(field session_id)
-  [ -n "$a" ] && [ -n "$s" ] || return 1
-  [ ! -f "${MUWI_DIR:-$HOME/.muwi}/.subagents/$(name "$s")/$(name "$a")" ]
+  [ "$tool" = claude ] || return 1
+  set -f
+  # shellcheck disable=SC2046
+  set -- $(printf '%s\n' "$payload" | sed -n -e h -e 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' -e g -e 's/.*"agent_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  set +f
+  [ $# -eq 2 ] || return 1
+  name "$1"
+  s=$n
+  name "$2"
+  [ ! -f "${MUWI_DIR:-$HOME/.muwi}/.subagents/$s/$n" ]
 }
 case "${1:-}" in
   command | guard)
-    # 서브에이전트가 muwi 명령을 실행할 때만 넘긴다 (서브에이전트가 맡은 노드를 잇는다). 명령을 막지 않는다
+    # 서브에이전트가 muwi 명령을 실행할 때만 넘긴다 (서브에이전트가 맡은 노드를 잇는다). 명령을 막지 않는다.
+    # Claude Code는 명령을 tool_input 안에 준다. 그 앞의 폴더 이름(cwd, transcript_path)에 든 muwi는 보지 않는다
     case "$payload" in
       *'"agent_id"'*)
-        case "$payload" in
+        case "$tool:$payload" in
+          claude:*'"tool_input"'*muwi*) ;;
+          claude:*) unseen || skip ;;
           *muwi*) ;;
-          *) unseen || skip ;;
+          *) skip ;;
         esac
         ;;
       *) skip ;;
