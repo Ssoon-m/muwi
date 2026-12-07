@@ -27,7 +27,16 @@ const webView: View = {
     // 서버는 .web.json의 pid가 자기가 아니면 1분 안에 스스로 끝난다. 기다리지 않고 끝나게 하려고 pid만 지운다.
     // 적지 못해도(읽기 전용, 다른 프로그램이 파일을 잡았다) 나머지 제거는 이어 간다: 서버는 muwi 명령이 없어진 것을 보고 2분 안에 끝난다
     try {
-      if (releaseServer(o.dir)) o.log('  웹 보기 서버는 1분 안에 꺼져요.');
+      // 서버가 새 판으로 옮기거나 다시 뜨는 중이면 잠금을 쥐고 있다: 기다린다고 알린다. 끝내 잡지 못하면 새로 뜬 서버가 자기를 다시 적었을 수 있다
+      // (그 서버는 muwi 명령이 없어진 것을 보고 끝난다)
+      let unlocked = false;
+      const alive = releaseServer(o.dir, 30_000, {
+        busy: () => o.log('  웹 보기 서버가 새 판으로 옮기거나 다시 뜨는 중이라 끝나기를 기다려요 (30초까지).'),
+        unlocked: () => {
+          unlocked = true;
+        },
+      });
+      if (alive || unlocked) o.log(unlocked ? '  웹 보기 서버는 2~3분 안에 꺼져요.' : '  웹 보기 서버는 1분 안에 꺼져요.');
     } catch (e) {
       o.log(`  웹 보기 서버에 끝나라고 적지 못했어요 (${(e as Error)?.message ?? e}). 서버는 2분 안에 스스로 꺼져요.`);
     }

@@ -173,17 +173,25 @@ export function releaseLock(lock: string, mine: string) {
  * 적어 둔 pid를 지운다. 서버는 그것을 보고 1분 안에 스스로 끝난다 (기다리지 않고 끝내야 할 때: setup --remove).
  * 서버를 띄우거나 바꿔 띄우는 쪽(muwi web, 새 판으로 옮기는 서버)과 같은 잠금을 wait까지 기다려 잡고 한다: 그 사이에 지우면 새로 뜬 서버가 자기를 적어서 계속 돈다.
  * 잡지 못하면(오래 쥐고 있다, 잠금을 만들 수 없다) 잠금 없이 한다 (제거를 막지 않는다).
- * 그 pid가 살아 있었으면 true (재부팅 뒤처럼 서버 없이 pid만 남아 있었으면 false)
+ * 그 pid가 살아 있었으면 true (재부팅 뒤처럼 서버 없이 pid만 남아 있었으면 false).
+ * busy: 다른 쪽이 잠금을 쥐고 있어 기다리기 시작할 때 한 번. unlocked: 끝내 잡지 못해 잠금 없이 할 때 (그사이 새로 뜬 서버가 자기를 다시 적었을 수 있다)
  */
-export function releaseServer(dir: string, wait = 30_000): boolean {
+export function releaseServer(dir: string, wait = 30_000, o: { busy?: () => void; unlocked?: () => void } = {}): boolean {
   const lock = lockFile(dir);
   const mine = lockMark();
   let got = false;
   try {
-    for (const until = Date.now() + wait; !(got = grabLock(lock, mine)) && Date.now() < until; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    for (const until = Date.now() + wait; !(got = grabLock(lock, mine)) && Date.now() < until; ) {
+      if (o.busy) {
+        o.busy();
+        o = { ...o, busy: undefined };
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
   } catch {
     // 잠금을 만들 수 없다
   }
+  if (!got) o.unlocked?.();
   try {
     const s = readState(dir);
     return forget(dir) && Boolean(s && serverAlive(s));

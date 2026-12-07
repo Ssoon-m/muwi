@@ -133,14 +133,37 @@ export function withTerminals(args: string[]): string[] {
 type Ran = { code: number; stdout: string; stderr: string };
 type RunOptions = { timeout: number; cwd?: string };
 
+/** 프로세스와 그 아래 프로세스를 모두 끝낸다 (Windows). cmd.exe만 끝내면 muwi.cmd가 띄운 node가 남는다 */
+function killTree(pid: number, fallback: () => void) {
+  const taskkill = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+  try {
+    execFile(taskkill, ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, err => {
+      if (err) fallback();
+    });
+  } catch {
+    fallback();
+  }
+}
+
 function run(c: Call, o: RunOptions): Promise<Ran> {
   return new Promise(resolve => {
     try {
-      execFile(c.program, c.args, { timeout: o.timeout, cwd: o.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, windowsVerbatimArguments: c.verbatim, encoding: 'utf8' }, (err, stdout, stderr) => {
+      // Windows의 muwi.cmd는 cmd.exe가 띄운 node로 돈다: 시간이 지나 Node가 cmd.exe만 끝내면 그 node가 남아 돈다. 시간은 직접 재고 나무째 끝낸다
+      let late = false;
+      let timer: NodeJS.Timeout | undefined;
+      const child = execFile(c.program, c.args, { ...(WIN ? {} : { timeout: o.timeout }), cwd: o.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, windowsVerbatimArguments: c.verbatim, encoding: 'utf8' }, (err, stdout, stderr) => {
+        clearTimeout(timer);
         if (!err) return resolve({ code: 0, stdout, stderr });
         const code = typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1;
-        resolve({ code, stdout: stdout ?? '', stderr: stderr || err.message });
+        resolve({ code, stdout: stdout ?? '', stderr: late ? `muwi didn't finish within ${Math.round(o.timeout / 1000)} seconds and was stopped.` : stderr || err.message });
       });
+      if (WIN && typeof child.pid === 'number') {
+        const pid = child.pid;
+        timer = setTimeout(() => {
+          late = true;
+          killTree(pid, () => child.kill());
+        }, o.timeout);
+      }
     } catch (e) {
       // 띄우지도 못했다 (Node가 바로 던지는 것: 셸 없이 .cmd를 띄우려 했거나 인자가 잘못됐다). 페이지에는 같은 모양으로 알린다
       resolve({ code: 1, stdout: '', stderr: String((e as Error)?.message ?? e) });
@@ -675,6 +698,29 @@ export function answered(port: number, ms = 300): Promise<boolean> {
     };
     socket.setTimeout(ms, () => done(false));
     socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+/**
+ * 그 포트가 연결을 받는데 ms 안에 HTTP로 아무 답도 하지 않는가 (멈춘 서버: 커널이 연결을 받아 두지만 서버는 읽지 않는다).
+ * 연결을 받지 않거나, 무엇이든 답하거나(404, 다른 토큰의 서버) 연결을 닫으면 false: 그 포트는 다른 프로그램이 받았다
+ */
+export function stalled(port: number, ms = 1500): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = net.connect({ port, host: '127.0.0.1' });
+    let connected = false;
+    const done = (yes: boolean) => {
+      socket.destroy();
+      resolve(yes);
+    };
+    socket.setTimeout(ms, () => done(connected));
+    socket.once('connect', () => {
+      connected = true;
+      socket.write(`GET /api/hello HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`);
+    });
+    socket.once('data', () => done(false));
+    socket.once('end', () => done(false));
     socket.once('error', () => done(false));
   });
 }

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Fail, out, parseArgs, VALUED } from '@muwi/core/kit';
 import { olderThan, wrapperState } from '@muwi/core/setup';
 import {
-  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, answered, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, muwiPath, newToken, portUse, probeServer, refusedText, spawnServer, waitUp,
+  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, answered, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, muwiPath, newToken, portUse, probeServer, refusedText, spawnServer, stalled, waitUp,
 } from './server.ts';
 import { alive, appendLog, forget, logFile, readState, reasonOf, serverAlive, stateFile, stateText, type WebState, writeState } from './state.ts';
 
@@ -39,12 +39,13 @@ export async function running(dir: string): Promise<Found | null> {
 }
 
 /**
- * 적힌 서버가 살아 있는데 토큰으로 답하지 않는가 (멈춰 있다, 디버거, 심한 스왑): 그 번호가 살아 있고 그 포트가 연결을 받는다.
- * 포트가 연결을 받지 않으면 그 서버는 끝났고 그 번호는 다른 프로세스가 받은 것이다 (Windows의 빠른 시작은 재부팅 전의 번호를 살아 있는 것으로 보이게 한다)
+ * 적힌 서버가 살아 있는데 토큰으로 답하지 않는가 (멈춰 있다, 디버거, 심한 스왑): 그 번호가 살아 있고, 그 포트가 연결을 받는데 HTTP로 아무 답도 하지 않는다.
+ * 포트가 연결을 받지 않으면 그 서버는 끝났고 그 번호는 다른 프로세스가 받은 것이다 (Windows의 빠른 시작은 재부팅 전의 번호를 살아 있는 것으로 보이게 한다).
+ * 그 포트에서 무엇이든 답하면(404, 다른 토큰의 서버) 그 서버가 끝난 뒤 다른 프로그램이 그 포트를 받은 것이다: 멈춘 서버가 아니다 (새로 띄우면 빈 포트로 뜨고 알린다)
  */
 async function silent(s: Pick<WebState, 'port' | 'pid' | 'startedAt'> | null | undefined, pidOnly = false): Promise<boolean> {
   if (!s?.pid || !(pidOnly ? alive(s.pid) : serverAlive(s))) return false;
-  return answered(s.port);
+  return stalled(s.port);
 }
 
 /**

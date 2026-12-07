@@ -673,12 +673,11 @@ export default class Muwi extends View {
           this.oldBoard = Date.now();
           r = await runMuwi(args, { timeout: 20000 });
         }
-        // 흉내 모듈(웹 보기)은 실행 결과에 그 화면에 맞는 안내(hint)를 붙여 준다
-        const hint = typeof r.hint === "string" ? { hint: r.hint } : {};
-        if (r.code !== 0) throw Object.assign(new Error(r.stderr.trim() || `muwi exited with code ${r.code}`), hint);
+        // 흉내 모듈(웹 보기)은 실행 결과에 그 화면에 맞는 안내를 붙여 준다 (실패: hint, 더 새 형식: newerHint)
+        if (r.code !== 0) throw Object.assign(new Error(r.stderr.trim() || `muwi exited with code ${r.code}`), typeof r.hint === "string" ? { hint: r.hint } : {});
         const data = JSON.parse(r.stdout);
         if (typeof data.version === "number" && data.version > BOARD_FORMAT) {
-          throw Object.assign(new Error(`muwi is newer than this view (records format ${data.version}, this view reads up to ${BOARD_FORMAT}).`), hint);
+          throw Object.assign(new Error(`muwi is newer than this view (records format ${data.version}, this view reads up to ${BOARD_FORMAT}).`), typeof r.newerHint === "string" ? { hint: r.newerHint } : {});
         }
         // 고른 작업이 없어졌으면 보는 중으로, 보는 중인 작업이 없어졌으면 보는 중을 비운다.
         // 읽는 사이 사람이 다른 작업을 골랐으면(보는 중이 바뀜) 그 선택을 지우지 않는다

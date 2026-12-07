@@ -196,4 +196,6 @@ test('main.js가 읽을 수 있는 board 형식 판(BOARD_FORMAT)은 코어의 B
   assert.ok(format, 'main.js에 BOARD_FORMAT이 없다');
   assert.equal(format, /export const BOARD_VERSION = (\d+);/.exec(board)?.[1]);
   assert.match(main, /data\.version > BOARD_FORMAT/);
+  // 그 오류에는 흉내 모듈이 준 형식 안내(newerHint)를 붙인다 (실패 안내 hint가 아니다)
+  assert.match(main, /r\.newerHint/);
 });

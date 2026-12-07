@@ -157,12 +157,14 @@ export async function ready() {
 /**
  * 그래프 칸이 muwi 명령의 실패나 읽을 수 없는 출력을 보여 줄 때의 안내. 칸의 기본 안내는 Herdr 칸의 것이다 (setup으로 칸 배치를 다시 적는다)
  */
-const EXEC_HINT = "Run muwi status in a terminal to see the same error, and muwi setup if muwi itself doesn't run there. If muwi was just updated, run muwi web so this page catches up.";
+const EXEC_HINT = "Run muwi status in a terminal to see the same error, and muwi setup if muwi itself doesn't run there.";
+/** muwi가 이 페이지보다 새 기록 형식을 줄 때의 안내: muwi는 새 판인데 이 페이지의 서버는 옛 판에 남았다 */
+const NEWER_HINT = "muwi was updated, but this page's server still runs the previous version. Run muwi web in a terminal: it says when the server moves to the new version or why it can't, and this page reloads once it moves.";
 
 /** 프로그램을 실행한다. 서버는 muwi 명령만 실행한다 (~/.local/bin/muwi) */
 export async function exec(command, args = [], options = {}) {
   const timeout = Math.min(Math.max(Number(options.timeout) || 30_000, 1000), 600_000);
-  return { ...(await api("/api/exec", { command, args, timeout })), hint: EXEC_HINT };
+  return { ...(await api("/api/exec", { command, args, timeout })), hint: EXEC_HINT, newerHint: NEWER_HINT };
 }
 
 export const home = () => state.home;

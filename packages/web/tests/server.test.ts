@@ -17,7 +17,27 @@ import { alive, grabLock, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
 
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `muwi-web-${name}-`));
+// 시험이 띄운 서버가 이 컴퓨터의 ~/.local/bin/muwi를 보지 않게 홈을 시험 폴더로 둔다: 그 명령이 없으면 서버는 스스로 끝난다
+// (단언이 깨져 끄지 못한 서버가 계속 남아 진짜 muwi를 부르지 않게). 홈이 필요한 시험은 따로 준다
+const REAL_HOME = os.homedir();
+const TEST_HOME = tmp('home');
+process.env.HOME = TEST_HOME;
+process.env.USERPROFILE = TEST_HOME;
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+/**
+ * muwi가 stdout에 쓰는 글만 모으는 write. 시험 실행기가 같은 stdout으로 보내는 보고(바이너리)는 그대로 내보낸다:
+ * 그것까지 모으면 앞 시험의 결과가 보고에서 빠진다 (실패해도 보이지 않는다)
+ */
+function textOnly(write: typeof process.stdout.write, keep: (text: string) => void): typeof process.stdout.write {
+  return ((chunk: unknown, ...rest: unknown[]) => {
+    if (typeof chunk === 'string') {
+      keep(chunk);
+      return true;
+    }
+    return (write as (...a: unknown[]) => boolean).call(process.stdout, chunk, ...rest);
+  }) as typeof process.stdout.write;
+}
+
 /** 될 때까지 기다린다 (몇 초 안에) */
 async function until(ok: () => boolean, ms = 4000) {
   for (const end = Date.now() + ms; !ok(); ) {
@@ -175,7 +195,7 @@ test('muwi web stop: 적힌 서버가 살아 있는데 답하지 않으면 알�
     // --status도 떠 있지 않다고 하지 않는다
     const write = process.stdout.write;
     let printed = '';
-    process.stdout.write = ((chunk: string) => ((printed += chunk), true)) as typeof process.stdout.write;
+    process.stdout.write = textOnly(write, c => (printed += c));
     try {
       await cmdWeb(['--status'], dir);
     } finally {
@@ -188,6 +208,7 @@ test('muwi web stop: 적힌 서버가 살아 있는데 답하지 않으면 알�
   }
   // 끝난 뒤에는 남은 것을 치운다
   await until(() => stuck.exitCode !== null || stuck.signalCode !== null);
+  assert.notEqual(os.homedir(), REAL_HOME);
   assert.equal(await stopServer(dir), false);
   assert.equal(readState(dir)?.left, undefined);
 });
@@ -203,6 +224,37 @@ test('setup --remove가 답하지 않는 서버를 놓은 뒤에도 muwi web은 
     assert.equal(readState(dir)?.pid, undefined);
   } finally {
     stuck.kill();
+    // 단언이 깨져 서버를 띄웠으면 끈다
+    await until(() => stuck.exitCode !== null || stuck.signalCode !== null);
+    await stopServer(dir).catch(() => {});
+  }
+});
+
+test('적힌 pid가 살아 있어도 그 포트에서 다른 프로그램이 HTTP로 답하면 멈춘 서버가 아니다 (끝난 서버의 번호와 포트를 다른 것이 받았다)', async () => {
+  const dir = tmp('other-http');
+  const other = http.createServer((_q, r) => {
+    r.writeHead(404);
+    r.end('nope');
+  });
+  await new Promise<void>(r => other.listen(0, '127.0.0.1', r));
+  const port = (other.address() as AddressInfo).port;
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+  try {
+    writeState(dir, { port, token: TOKEN, pid: sleeper.pid, version: VERSION, startedAt: new Date().toISOString() });
+    const write = process.stdout.write;
+    let printed = '';
+    process.stdout.write = textOnly(write, c => (printed += c));
+    try {
+      await cmdWeb(['--status'], dir);
+    } finally {
+      process.stdout.write = write;
+    }
+    assert.doesNotMatch(printed, /답하지 않아요/);
+    assert.equal(await stopServer(dir), false);
+    assert.equal(readState(dir)?.left, undefined);
+  } finally {
+    sleeper.kill();
+    other.close();
   }
 });
 
@@ -276,6 +328,9 @@ test('페이지: muwi 명령의 실행 결과에 웹 보기에 맞는 안내를 
     assert.equal(r.code, 1);
     assert.match(r.hint, /muwi status in a terminal/);
     assert.doesNotMatch(r.hint, /pane/);
+    // 더 새 기록 형식에는 muwi status를 보라고 하지 않는다 (그 오류는 페이지 쪽 것이다)
+    assert.match(r.newerHint, /run muwi web/i);
+    assert.doesNotMatch(r.newerHint, /muwi status/);
   } finally {
     page.restore();
   }
@@ -837,7 +892,7 @@ test('새 판이 뜨지 않아 다시 해 볼 때를 기다리는 서버면 그�
   const write = process.stdout.write;
   let printed = '';
   process.env.HOME = home;
-  process.stdout.write = ((chunk: string) => ((printed += chunk), true)) as typeof process.stdout.write;
+  process.stdout.write = textOnly(write, c => (printed += c));
   try {
     await cmdWeb(['--no-open'], dir);
   } finally {
@@ -856,7 +911,7 @@ test('muwi web --status도 새 판으로 옮기는 형편(다시 해 볼 때, �
     writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
     const write = process.stdout.write;
     let printed = '';
-    process.stdout.write = ((chunk: string) => ((printed += chunk), true)) as typeof process.stdout.write;
+    process.stdout.write = textOnly(write, c => (printed += c));
     try {
       await cmdWeb(['--status'], dir);
     } finally {
@@ -881,7 +936,7 @@ test('muwi web --status는 다른 쪽이 서버를 띄우거나 옮기는 중이
   await sleep(50);
   const write = process.stdout.write;
   let printed = '';
-  process.stdout.write = ((chunk: string) => ((printed += chunk), true)) as typeof process.stdout.write;
+  process.stdout.write = textOnly(write, c => (printed += c));
   try {
     await cmdWeb(['--status'], dir);
   } finally {
@@ -1142,8 +1197,10 @@ test('setup --remove는 서버를 띄우는 쪽과 같은 잠금을 기다려 �
   writeState(dir, { port: 1, token: TOKEN, pid: 2 ** 22 + 12345, version: VERSION });
   fs.writeFileSync(path.join(dir, '.web.lock'), `${process.pid} other`);
   const from = Date.now();
-  assert.equal(releaseServer(dir, 300), false);
+  const told: string[] = [];
+  assert.equal(releaseServer(dir, 300, { busy: () => told.push('busy'), unlocked: () => told.push('unlocked') }), false);
   assert.ok(Date.now() - from >= 250);
+  assert.deepEqual(told, ['busy', 'unlocked']);
   assert.equal(readState(dir)?.pid, undefined);
   assert.equal(fs.readFileSync(path.join(dir, '.web.lock'), 'utf8'), `${process.pid} other`);
 });
