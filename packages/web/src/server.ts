@@ -153,29 +153,84 @@ function killTree(pid: number, fallback: () => void) {
   }
 }
 
+/** 페이지가 부른 muwi의 출력은 이만큼까지 받는다 (넘으면 끝낸다) */
+const MAX_OUTPUT = 16 * 1024 * 1024;
+
 function run(c: Call, o: RunOptions): Promise<Ran> {
   return new Promise(resolve => {
+    let child: ChildProcess;
     try {
-      // Windows의 muwi.cmd는 cmd.exe가 띄운 node로 돈다: 시간이 지나 Node가 cmd.exe만 끝내면 그 node가 남아 돈다. 시간은 직접 재고 나무째 끝낸다
-      let late = false;
-      let timer: NodeJS.Timeout | undefined;
-      const child = execFile(c.program, c.args, { ...(WIN ? {} : { timeout: o.timeout }), ...(c.env ? { env: { ...process.env, ...c.env } } : {}), cwd: o.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, windowsVerbatimArguments: c.verbatim, encoding: 'utf8' }, (err, stdout, stderr) => {
-        clearTimeout(timer);
-        if (!err) return resolve({ code: 0, stdout, stderr });
-        const code = typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1;
-        resolve({ code, stdout: stdout ?? '', stderr: late ? `muwi didn't finish within ${Math.round(o.timeout / 1000)} seconds and was stopped.` : stderr || err.message });
+      // 시간은 직접 재고, 시간이 지나면 muwi 아래에서 도는 프로세스까지 끝낸다. muwi는 셸(POSIX의 bin/muwi는 node를 exec 없이 띄운다)이나
+      // cmd.exe(muwi.cmd)가 띄운 node로 돈다: 앞의 것만 끝내면 node가 남아 돌고, 실패라고 알린 동작(보관, 지우기)이 나중에 이뤄진다.
+      // POSIX는 자기 프로세스 그룹으로 띄워 그룹째 끝낸다. Windows는 나무째 끝낸다 (taskkill /T)
+      child = spawn(c.program, c.args, {
+        ...(c.env ? { env: { ...process.env, ...c.env } } : {}),
+        cwd: o.cwd,
+        detached: !WIN,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        windowsVerbatimArguments: c.verbatim,
       });
-      if (WIN && typeof child.pid === 'number') {
-        const pid = child.pid;
-        timer = setTimeout(() => {
-          late = true;
-          killTree(pid, () => child.kill());
-        }, o.timeout);
-      }
     } catch (e) {
       // 띄우지도 못했다 (Node가 바로 던지는 것: 셸 없이 .cmd를 띄우려 했거나 인자가 잘못됐다). 페이지에는 같은 모양으로 알린다
       resolve({ code: 1, stdout: '', stderr: String((e as Error)?.message ?? e) });
+      return;
     }
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    let late = false;
+    let tooBig = false;
+    let settled = false;
+    const timers: NodeJS.Timeout[] = [];
+    const text = (b: Buffer[]) => Buffer.concat(b).toString('utf8');
+    const lateText = `muwi didn't finish within ${Math.round(o.timeout / 1000)} seconds and was stopped.`;
+    const finish = (r: Ran) => {
+      if (settled) return;
+      settled = true;
+      for (const t of timers) clearTimeout(t);
+      resolve(r);
+    };
+    // muwi와 그 아래 프로세스를 끝낸다. 띄우지 못한 자식(pid가 없다)에는 보내지 않는다 (pid 없이 보내면 kill(0)이 되어 이 서버의 그룹이 받는다)
+    const stop = (signal: NodeJS.Signals) => {
+      const pid = child.pid;
+      if (typeof pid !== 'number') return;
+      if (WIN) return killTree(pid, () => child.kill());
+      try {
+        process.kill(-pid, signal);
+      } catch {
+        // 이미 다 끝났다
+      }
+    };
+    const keep = (into: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= MAX_OUTPUT) return void into.push(chunk);
+      if (!tooBig) {
+        tooBig = true;
+        stop('SIGKILL');
+      }
+    };
+    child.stdout?.on('data', keep(out));
+    child.stderr?.on('data', keep(err));
+    // 띄우지 못했다 (프로그램이 없다, 권한, 프로세스 한도)
+    child.on('error', e => finish({ code: 1, stdout: text(out), stderr: String(e?.message ?? e) }));
+    child.on('close', (code, signal) => {
+      const stdout = text(out);
+      const stderr = text(err);
+      if (late) return finish({ code: 1, stdout, stderr: lateText });
+      if (tooBig) return finish({ code: 1, stdout: '', stderr: 'muwi printed more than 16 MB and was stopped.' });
+      if (code === 0) return finish({ code: 0, stdout, stderr });
+      finish({ code: code ?? 1, stdout, stderr: stderr || `Command failed: ${[c.program, ...c.args].join(' ')}${signal ? ` (${signal})` : ''}` });
+    });
+    timers.push(
+      setTimeout(() => {
+        late = true;
+        stop('SIGTERM');
+        // SIGTERM에 끝나지 않으면 2초 뒤에 강제로 끝낸다. 그래도 출력이 닫히지 않으면(그룹에서 떨어져 나간 프로세스가 쥐고 있다) 더 기다리지 않고 알린다
+        timers.push(setTimeout(() => stop('SIGKILL'), 2000));
+        timers.push(setTimeout(() => finish({ code: 1, stdout: text(out), stderr: lateText }), 4000));
+      }, o.timeout),
+    );
   });
 }
 
@@ -470,6 +525,8 @@ export function watchRecords(dir: string, onChange: () => void, mode: 'recursive
 export function createServer(o: ServeOptions): http.Server & { closeAll(): void } {
   const home = o.home ?? homeOf();
   const exec = o.exec ?? ((args: string[], r: RunOptions) => run(muwiCall(args, { home }), r));
+  /** 이때까지는 board에 --terminals를 붙이지 않는다 (그 자리의 muwi가 옛 판이라 모른다고 했다). 판을 올렸을 수 있어 10분 뒤에 다시 붙여 본다 */
+  let noTerminalsUntil = 0;
   const files = pageFiles();
   const clients = new Set<http.ServerResponse>();
   const tokenBytes = Buffer.from(o.token);
@@ -562,10 +619,14 @@ export function createServer(o: ServeOptions): http.Server & { closeAll(): void 
         const timeout = Math.min(Math.max(Number(input?.timeout) || 30_000, 1000), 600_000);
         // 실행할 폴더는 페이지가 정하지 않는다 (서버가 뜬 홈 폴더). 그래프 칸이 부르는 muwi 명령은 폴더를 보지 않고,
         // 폴더를 받으면 Windows의 muwi.cmd가 Node를 그 폴더에서 먼저 찾을 수 있다
-        const wanted = withTerminals(muwi);
+        const wanted = Date.now() < noTerminalsUntil ? muwi : withTerminals(muwi);
         let r = await exec(wanted, { timeout });
-        // 옛 판의 muwi는 --terminals를 모른다 (함께 깐 패키지의 판이 어긋났을 때). 빼고 다시 읽는다
-        if (wanted !== muwi && r.code === 2 && r.stderr.includes('--terminals')) r = await exec(muwi, { timeout });
+        // 옛 판의 muwi는 --terminals를 모른다 (함께 깐 패키지의 판이 어긋났을 때). 빼고 다시 읽고, 한동안은 붙이지 않는다
+        // (기록이 바뀌어 다시 읽을 때마다 muwi를 두 번 돌리지 않게)
+        if (wanted !== muwi && r.code === 2 && r.stderr.includes('--terminals')) {
+          noTerminalsUntil = Date.now() + 10 * 60_000;
+          r = await exec(muwi, { timeout });
+        }
         return json(res, 200, r);
       }
       if (url.pathname === '/api/events') {
@@ -880,10 +941,12 @@ export function spawnServer(dir: string, env: NodeJS.ProcessEnv, port?: number, 
   }
   const log = fs.openSync(logFile(dir), 'a');
   try {
-    const child = spawn(nodeBin(env), [script, dir], {
+    const bin = nodeBin(env);
+    const cwd = homeOf(env);
+    const child = spawn(bin, [script, dir], {
       detached: true,
       stdio: ['ignore', log, log],
-      cwd: homeOf(env),
+      cwd,
       env: {
         ...serverEnv(env, dir),
         ...(port === undefined ? {} : { MUWI_WEB_PORT: String(port) }),
@@ -891,12 +954,53 @@ export function spawnServer(dir: string, env: NodeJS.ProcessEnv, port?: number, 
       },
       windowsHide: true,
     });
+    // 띄우지 못하면(Node나 홈 폴더가 없다, 권한, 프로세스·파일 한도) Node는 던지지 않고 pid 없이 돌려준다. 까닭은 다음 차례에 오류로 온다
+    if (typeof child.pid !== 'number') {
+      notSpawned.set(
+        child,
+        new Promise(resolve => {
+          const t = setTimeout(() => resolve('서버 프로세스를 띄우지 못했어요'), 1000);
+          t.unref();
+          child.once('error', e => {
+            clearTimeout(t);
+            resolve(spawnWhy(e as NodeJS.ErrnoException, bin, cwd));
+          });
+        }),
+      );
+    }
     child.on('error', () => {});
     child.unref();
     return child;
   } finally {
     fs.closeSync(log);
   }
+}
+
+/** 띄우지 못한 서버 프로세스의 까닭 (spawnServer) */
+const notSpawned = new WeakMap<ChildProcess, Promise<string>>();
+
+function spawnWhy(e: NodeJS.ErrnoException, bin: string, cwd: string): string {
+  const code = e?.code ?? '';
+  // 홈 폴더가 없어도 Node는 ENOENT를 낸다
+  if (code === 'ENOENT') return fs.existsSync(cwd) ? `Node(${bin})를 찾지 못했어요` : `홈 폴더(${cwd})가 없어요`;
+  if (code === 'EACCES') return `Node(${bin})나 홈 폴더(${cwd})에 권한이 없어요`;
+  if (code === 'EAGAIN' || code === 'EMFILE' || code === 'ENFILE') return `프로세스나 열린 파일이 너무 많아서 서버 프로세스를 띄우지 못했어요 (${code})`;
+  return `서버 프로세스를 띄우지 못했어요 (${code || e?.message || e})`;
+}
+
+/** 띄운 서버 프로세스를 띄우지 못했으면 그 까닭, 띄웠으면 undefined */
+export async function spawnFailure(child: ChildProcess): Promise<string | undefined> {
+  if (typeof child.pid === 'number') return undefined;
+  return (await notSpawned.get(child)) ?? '서버 프로세스를 띄우지 못했어요';
+}
+
+/**
+ * 띄운 서버가 아직 돌고 있으면 끈다. 띄우지 못한 자식(pid가 없다)에는 보내지 않는다: Node는 pid 없이 kill(0)을 불러
+ * 부른 쪽의 프로세스 그룹 전체(muwi web을 친 셸, 파이프로 이은 프로그램)가 신호를 받는다.
+ * 이미 끝난 자식에도 보내지 않는다 (그 번호는 Windows가 금방 다른 프로세스에 준다)
+ */
+export function stopChild(child: ChildProcess) {
+  if (typeof child.pid === 'number' && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
 }
 
 /**
@@ -1240,10 +1344,11 @@ async function main(dir: string, probe = false) {
         } catch (e) {
           say(`muwi web: ${latest} 판의 서버를 띄우지 못했어요 (${(e as Error)?.message ?? e})`);
         }
-        // 뜨는 것을 봤는데도 새 판의 서버가 뜨지 못했다. 이 서버가 같은 포트로 다시 듣는다.
-        // 아직 돌고 있을 때만 끈다 (이미 끝난 자식의 번호는 Windows가 금방 다른 프로세스에 준다)
-        if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-        failed();
+        // 뜨는 것을 봤는데도 새 판의 서버가 뜨지 못했다 (띄우지도 못했으면 그 까닭을 적는다: 프로세스·파일 한도). 이 서버가 같은 포트로 다시 듣는다.
+        // 아직 돌고 있을 때만 끈다 (stopChild)
+        const why = child ? await spawnFailure(child) : undefined;
+        if (child) stopChild(child);
+        failed(why);
         now = await listenAgain(port);
         if (now.port !== port) say(`muwi web: ${port}번 포트로 다시 듣지 못해서 ${now.port}번 포트로 다시 들어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
         return 'stay';

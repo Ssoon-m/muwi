@@ -11,8 +11,8 @@ import { test } from 'node:test';
 import net from 'node:net';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, inlineHashes, localHost, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
-import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, stopServer, waitLock } from '../src/web.ts';
+import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, inlineHashes, localHost, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnFailure, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
+import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, serverIn, stopServer, waitLock } from '../src/web.ts';
 import { alive, grabLock, lockFile, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
 
@@ -495,6 +495,9 @@ test('muwi만 실행하고, board에는 --terminals를 붙인다. 옛 판이 --t
     const old = JSON.parse((await exec({ command: muwi, args: ['board'] })).text);
     assert.deepEqual([old.code, old.stdout], [0, 'ok']);
     assert.deepEqual(b.ran.slice(-2), [['board', '--terminals'], ['board']]);
+    // 한 번 모른다고 하면 한동안 붙이지 않는다 (기록이 바뀌어 다시 읽을 때마다 muwi를 두 번 돌리지 않게)
+    await exec({ command: muwi, args: ['board'] });
+    assert.deepEqual(b.ran.slice(-3), [['board', '--terminals'], ['board'], ['board']]);
   } finally {
     b.server.closeAll();
   }
@@ -710,6 +713,99 @@ test('페이지가 부른 muwi를 실제로 실행해 결과를 JSON으로 돌�
     assert.equal(fs.realpathSync(inDir.stdout.split('|').at(-1).trim()), fs.realpathSync(process.cwd()));
   } finally {
     server.closeAll();
+  }
+});
+
+test('페이지가 부른 muwi가 시간 안에 끝나지 않으면 그 아래에서 도는 node까지 끝낸다 (실패라고 알린 동작이 나중에 이뤄지지 않게)', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp('late');
+  const home = tmp('late-home');
+  const muwi = muwiPath(home);
+  fs.mkdirSync(path.dirname(muwi), { recursive: true });
+  const pidFile = path.join(home, 'pid');
+  const done = path.join(home, 'done');
+  // core의 bin/muwi처럼 셸이 node를 exec 없이 띄운다
+  const js = 'const fs = require("fs"); fs.writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => fs.writeFileSync(process.argv[2], "late"), 3000)';
+  fs.writeFileSync(muwi, `#!/bin/sh\n# muwi setup이 만든 파일\n"${process.execPath}" -e '${js}' "${pidFile}" "${done}"\n`, { mode: 0o755 });
+  const server = createServer({ dir, token: TOKEN, home });
+  const port = await listen(server, [0]);
+  try {
+    const from = Date.now();
+    const r = JSON.parse((await call(port, '/api/exec', { headers: { 'x-muwi-token': TOKEN }, body: { command: muwi, args: ['archive', 'w'], timeout: 1000 } })).text);
+    assert.ok(Date.now() - from < 2800, `${Date.now() - from}ms`);
+    assert.notEqual(r.code, 0);
+    assert.match(r.stderr, /didn't finish within 1 seconds/);
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    await until(() => !alive(pid), 3000);
+    await sleep(2500);
+    assert.equal(fs.existsSync(done), false);
+  } finally {
+    server.closeAll();
+  }
+});
+
+test('서버 프로세스를 띄우지 못하면(없는 홈 폴더) 그 까닭을 알리고, 부른 쪽의 프로세스 그룹에 신호를 보내지 않는다', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp('spawn-fail');
+  const home = '/nonexistent-muwi-test-home';
+  const code = `
+    import { spawn } from 'node:child_process';
+    const { ensureServer } = await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'web.ts')).href)});
+    const sibling = spawn('sleep', ['30'], { stdio: 'ignore' });
+    let message = '';
+    try {
+      await ensureServer(${JSON.stringify(tmp('spawn-fail-dir'))}, { HOME: ${JSON.stringify(home)}, MUWI_WEB_PORT: '0' });
+    } catch (e) {
+      message = String(e?.message ?? e);
+    }
+    await new Promise(r => setTimeout(r, 300));
+    const live = sibling.exitCode === null && sibling.signalCode === null;
+    sibling.kill();
+    process.stdout.write(JSON.stringify({ message, live }));
+  `;
+  // 자기 프로세스 그룹에서 돌린다 (이 시험을 돌리는 쪽은 그 그룹에 들지 않는다)
+  const run = spawn(process.execPath, ['--input-type=module', '-e', code], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  run.stdout.on('data', c => (stdout += c));
+  run.stderr.on('data', c => (stderr += c));
+  const ended = await new Promise<[number | null, string | null]>(r => run.on('close', (c, s) => r([c, s])));
+  assert.deepEqual(ended, [0, null], stderr);
+  const r = JSON.parse(stdout);
+  assert.equal(r.live, true);
+  assert.match(r.message, /웹 보기 서버를 띄우지 못했어요 \(홈 폴더\(\/nonexistent-muwi-test-home\)가 없어요\)/);
+  // 띄우지 못한 자식은 pid가 없다 (그 자식에 보내면 kill(0)이 되어 그 그룹 전체가 받는다). 까닭은 다음 차례에 온다
+  const child = spawnServer(dir, { HOME: home });
+  assert.equal(child.pid, undefined);
+  assert.equal(await spawnFailure(child), `홈 폴더(${home})가 없어요`);
+});
+
+test('다른 패키지의 서버 파일은 .js와 .ts를 다 찾아본다 (소스로 돌린 muwi web이 npm 패키지의 서버를 되살릴 때)', () => {
+  const root = tmp('pkg-root');
+  const rel = path.relative(ROOT, SELF);
+  assert.equal(serverIn(root), undefined);
+  fs.mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+  const js = path.join(root, rel.replace(/\.ts$/, '.js'));
+  fs.writeFileSync(js, '');
+  assert.equal(serverIn(root), js);
+});
+
+test('기록 폴더에 쓸 수 없으면 --status는 잠그지 않고 형편을 보여 주고, muwi web과 stop은 한국어로 알린다', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const dir = tmp('readonly');
+  fs.writeFileSync(path.join(dir, 'setup.json'), '{}');
+  fs.chmodSync(dir, 0o555);
+  try {
+    const write = process.stdout.write;
+    let printed = '';
+    process.stdout.write = textOnly(write, c => (printed += c));
+    try {
+      await cmdWeb(['--status'], dir);
+    } finally {
+      process.stdout.write = write;
+    }
+    assert.match(printed, /떠 있지 않아요/);
+    await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: '0' }), /기록 폴더\(.+\)에 쓸 수 없어요/);
+    await assert.rejects(stopServer(dir), /기록 폴더\(.+\)에 쓸 수 없어요/);
+  } finally {
+    fs.chmodSync(dir, 0o755);
   }
 });
 

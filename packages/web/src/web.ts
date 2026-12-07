@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Fail, out, parseArgs, VALUED } from '@muwi/core/kit';
 import { olderThan, wrapperState } from '@muwi/core/setup';
 import {
-  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, answered, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, muwiPath, newToken, portUse, probeServer, refusedText, spawnServer, stalled, waitUp,
+  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, answered, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, muwiPath, newToken, portUse, probeServer, refusedText, spawnFailure, spawnServer, stalled, stopChild, waitUp,
 } from './server.ts';
 import { alive, appendLog, forget, lockFile, logFile, readLock, readState, reasonOf, serverAlive, stateFile, stateText, type WebState, writeState } from './state.ts';
 
@@ -107,12 +107,20 @@ export async function waitLock<T>(dir: string, fn: () => Promise<T>, o: { wait?:
   const { wait = 30_000, moving = 75_000, say = out } = o;
   const from = Date.now();
   let told = false;
+  let started = false;
+  const run = () => {
+    started = true;
+    return fn();
+  };
   for (;;) {
     const limit = told ? moving : wait;
     try {
       // 조금씩 나눠 기다리며 누가 쥐고 있는지 본다
-      return await lockedOr(dir, fn, Math.max(0, Math.min(1000, from + limit - Date.now())));
+      return await lockedOr(dir, run, Math.max(0, Math.min(1000, from + limit - Date.now())));
     } catch (e) {
+      // 잠금 파일을 만들지 못했다 (읽기만 되는 폴더, 권한)
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (!started && (code === 'EACCES' || code === 'EPERM' || code === 'EROFS')) throw new Unwritable(`기록 폴더(${dir})에 쓸 수 없어요 (${code}). 그 폴더의 권한을 봐요.`);
       if (!(e instanceof Busy)) throw e;
     }
     const holder = lockHolder(dir);
@@ -132,6 +140,9 @@ export async function waitLock<T>(dir: string, fn: () => Promise<T>, o: { wait?:
 }
 
 const locked = <T>(dir: string, fn: () => Promise<T>) => waitLock(dir, fn);
+
+/** 기록 폴더에 잠금 파일을 만들 수 없다 (waitLock) */
+export class Unwritable extends Fail {}
 
 /**
  * .web.json을 읽을 수 있을 때까지 잠깐(2초) 기다린다. 그래도 읽지 못하면(Windows에서 백신이나 색인이 잡았다) 알린다:
@@ -273,7 +284,7 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     }
     // 다른 패키지가 띄운 서버를 바꿔 띄운다: 새 서버가 뜨지 못하면 그 서버를 다시 띄운다 (그 패키지의 파일이 아직 그 서버의 판일 때.
     // 같은 패키지거나, 그 패키지도 올렸으면(muwi update는 Herdr·Orca 패키지를 함께 올린다) 그 파일이 이미 새 판이라 다시 띄울 옛 서버가 없다)
-    const back = now?.current && now.ok && now.root && !samePackage(now.root) && versionAt(now.root) === now.version ? path.join(now.root, path.relative(ROOT, SELF)) : undefined;
+    const back = now?.current && now.ok && now.root && !samePackage(now.root) && versionAt(now.root) === now.version ? serverIn(now.root) : undefined;
     // 듣고 있는 서버를 끄면 되살릴 것이 없으면(같은 패키지: 그 서버의 파일은 이미 이 판이다) 이 판이 뜨는지 먼저 본다.
     // 뜨지 않으면(새 판이 더 높은 Node를 바란다, 새 판에 버그가 있다) 떠 있는 서버를 그대로 쓴다
     if (now?.current && now.ok && !back) {
@@ -314,9 +325,11 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const ms = back ? 10_000 : 30_000;
     const up = await waitUp(dir, child, ms);
     if (up) return { ...up, started: true, ...(fresh ? { fresh: true } : {}) };
-    // 기다린 동안 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    const why = lastLog(dir, from) || `${ms / 1000}초 안에 뜨지 않았어요`;
+    // 띄우지도 못했으면(Node나 홈 폴더가 없다, 권한, 프로세스·파일 한도) 그 까닭을 알린다 (기다린 시간 탓이 아니다)
+    const failed = await spawnFailure(child);
+    // 기다린 동안 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게). 띄우지 못한 자식에는 보내지 않는다 (stopChild)
+    stopChild(child);
+    const why = failed ?? (lastLog(dir, from) || `${ms / 1000}초 안에 뜨지 않았어요`);
     let backFailed = false;
     if (back && fs.existsSync(back)) {
       const again = await waitUp(dir, spawnServer(dir, env, chosen, keep, back));
@@ -325,6 +338,16 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     }
     throw new Fail(`웹 보기 서버를 띄우지 못했어요 (${why}).${backFailed ? ` 떠 있던 ${now!.version} 판의 서버도 다시 띄우지 못했어요.` : ''} ${logFile(dir)}를 보세요.`);
   });
+}
+
+/**
+ * 그 패키지 폴더에 든 서버 파일 (이 파일과 같은 자리). 없으면 undefined.
+ * 소스(.ts)로 돈 muwi web이 npm 패키지(.js)의 서버를 볼 때도 찾게 둘 다 찾아본다 (그 반대도)
+ */
+export function serverIn(root: string): string | undefined {
+  const base = path.join(root, path.relative(ROOT, SELF)).replace(/\.[jt]s$/, '');
+  const ext = path.extname(SELF);
+  return [ext, ext === '.ts' ? '.js' : '.ts'].map(x => `${base}${x}`).find(f => fs.existsSync(f));
 }
 
 /** 그 패키지 폴더에 깔린 판. 읽지 못하면 undefined */
@@ -413,8 +436,15 @@ export async function cmdWeb(argv: string[], given: string) {
     };
     // 다른 muwi web이 서버를 띄우거나 끄는 중이거나 서버가 새 판으로 옮기는 중이면 끝날 때까지 기다린다 (그 틈에는 답하는 서버가 없다).
     // 기록 폴더가 아직 없으면 잠글 곳도 없다 (띄운 적이 없다)
-    if (fs.existsSync(dir)) await locked(dir, show);
-    else await show();
+    if (fs.existsSync(dir)) {
+      try {
+        await locked(dir, show);
+      } catch (e) {
+        // 기록 폴더에 쓸 수 없으면(읽기만 되는 폴더) 잠그지 않고 본다 (보기만 한다)
+        if (!(e instanceof Unwritable)) throw e;
+        await show();
+      }
+    } else await show();
     return;
   }
   // 페이지는 muwi setup이 넣은 명령으로 기록을 읽는다. 없으면 서버를 띄워도 목록이 비므로 먼저 알린다.
