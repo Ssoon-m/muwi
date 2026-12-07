@@ -77,6 +77,20 @@ export function interruptedAgent(transcript: string, agent: string): boolean {
   }
 }
 
+/**
+ * 그 서브에이전트가 다른 서브에이전트 안에서 떴고 아직 끝나지 않았으면 그 부모의 id. Claude Code는 서브에이전트마다 대화 기록 옆에
+ * <세션>/subagents/agent-<id>.meta.json을 둔다: 서브에이전트 안에서 뜬 것은 parentAgentId가 있고, 끝난 것은 finished가 true다.
+ * 파일이 없거나 읽지 못하면(이 파일이 없는 판) 모른다
+ */
+export function runningParent(transcript: string, agent: string): string | undefined {
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${agent}.meta.json`), 'utf8'));
+    return typeof meta?.parentAgentId === 'string' && meta.parentAgentId && meta.finished !== true ? meta.parentAgentId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Claude Code 훅 입력 → 공통 사건. 코어가 볼 일이 아니면 null */
 export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv = process.env): Happened | null {
   if (payload == null || typeof payload !== 'object') return null;
@@ -116,12 +130,13 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
   // 세션이 말을 시작하거나 마칠 때 끊겨 끝난 서브에이전트를 대화 기록으로 알아본다
   const transcript = !agent && typeof payload.transcript_path === 'string' && payload.transcript_path.endsWith('.jsonl') ? payload.transcript_path : undefined;
   const ended = transcript ? { endedAgent: (id: string) => interruptedAgent(transcript, id) } : {};
+  const nested = transcript ? { parentOf: (id: string) => runningParent(transcript, id) } : {};
   if (event === 'UserPromptSubmit') return { ...who, ...ended, kind: 'prompt' };
   if (event === 'Stop') {
     // 그때 뒤에서 도는 일 (서브에이전트는 그 id가 훅의 agent_id다). 알려 주지 않는 판이면 모른다
     const tasks: any[] | undefined = Array.isArray(payload.background_tasks) ? payload.background_tasks : undefined;
     const background = tasks?.map(t => t?.id).filter((id): id is string => typeof id === 'string' && id.length > 0);
-    return { ...who, ...ended, kind: 'turn-end', ...(background ? { background } : {}) };
+    return { ...who, ...ended, ...nested, kind: 'turn-end', ...(background ? { background } : {}) };
   }
   if (event === 'SessionEnd') return { ...who, kind: 'session-end' };
   if (event === 'SubagentStart' || event === 'SubagentStop') {
@@ -130,10 +145,12 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
   }
   if (event !== 'PostToolUse') return null;
   if (tool === 'TaskStop') {
-    // 세션이 뒤에서 도는 일을 멈췄다. 서브에이전트면(task_id가 그 id) SubagentStop 없이 끝난다. 그 끝으로 적는다.
-    // 뒤에서 도는 셸도 TaskStop으로 멈춘다. 코어는 이 세션에 돈다고 적힌 서브에이전트일 때만 끝으로 본다 (stopped)
-    const id = payload.tool_input?.task_id ?? payload.tool_input?.shell_id;
-    return !agent && typeof id === 'string' && id ? { ...who, agent: id, kind: 'subagent-end', stopped: true } : null;
+    // 세션(또는 서브에이전트)이 뒤에서 도는 일을 멈췄다. 서브에이전트면(task_id가 그 id) SubagentStop 없이 끝난다. 그 끝으로 적는다.
+    // 이름으로 멈춰도(이름 붙인 서브에이전트) 결과에는 그 id가 온다. 뒤에서 도는 셸도 TaskStop으로 멈춘다.
+    // 코어는 이 세션에 돈다고 적힌 서브에이전트일 때만 끝으로 본다 (stopped)
+    const given = [payload.tool_response?.task_id, payload.tool_input?.task_id, payload.tool_input?.shell_id];
+    const id = given.find((v): v is string => typeof v === 'string' && v.length > 0);
+    return id ? { ...who, agent: id, kind: 'subagent-end', stopped: true } : null;
   }
   if (tool === 'Skill') {
     const skill = payload.tool_input?.skill;

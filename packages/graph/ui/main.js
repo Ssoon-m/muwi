@@ -1785,21 +1785,21 @@ export default class Muwi extends View {
   /**
    * 하는 노드가 없는 작업(between)을 그 작업에 지금 붙어 있는 세션이 하는 일로 다시 본다.
    * muwi가 읽어 올 때도 나눠 오지만, 세션 상태는 그 사이에도 바뀌므로 Herdr가 알려 주는 지금 상태를 쓴다.
-   * 세션이 무얼 하는지 모르던 작업(Herdr 밖)은 그대로 둔다
+   * 이 앱의 터미널에서 그 작업의 세션을 찾지 못하면(Herdr 밖에서 도는 세션, T3 Code 스레드, 터미널이 없는 웹 보기) muwi가 기록으로 정한 것을 그대로 쓴다
    */
   shownView(w, links, live) {
     if (!w) return w;
     if (!w.between) return this.shownQuiet(w);
     const mine = live.filter((a) => links.get(a.address) === w.work);
+    if (!mine.length) return w;
     // 세션이 말을 멈췄어도 뒤에서 도는 서브에이전트를 기다리면(subLive) 작업 중이다
     const between = mine.some((a) => a.status === "working") ? "working"
       : mine.some((a) => a.status === "blocked") ? "asking"
-      : mine.length && w.subLive ? "working"
-      : mine.length ? "stopped"
-      : w.between === "unknown" ? "unknown" : "gone";
+      : w.subLive ? "working"
+      : "stopped";
     const state = BETWEEN_STATE[between];
     // 맡은 세션이 생겼으면 다른 작업으로 갔다는 표시(movedTo)는 지난 것이다
-    return between === w.between && state === w.state ? w : { ...w, between, state, ...(between === "gone" ? {} : { movedTo: undefined }) };
+    return between === w.between && state === w.state ? w : { ...w, between, state, movedTo: undefined };
   }
 
   /**

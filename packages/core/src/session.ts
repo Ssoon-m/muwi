@@ -186,6 +186,7 @@ export type PendingStart = Starting & { file: string };
 export const ANY_WORK = '*';
 /**
  * 세션 자신의 "곧 시작한다"를 얼마 동안 믿는가. 실행되지 않은 명령(권한 확인에서 거절, 앞 명령이 실패)이 남긴 것은 이만큼 지나면 버린다.
+ * 명령의 끝을 알려 주는 도구의 것(use가 있다)은 끝에 치우므로 서브에이전트의 것처럼 오래 믿는다.
  * 서브에이전트의 것은 그 서브에이전트가 도는 동안 믿는다 (끝나면 버린다): 권한 확인을 오래 기다리거나 반복문이 오래 돌아도 놓치지 않게
  */
 export const SELF_MS = 10 * 60_000;
@@ -237,7 +238,9 @@ export function pendingStarts(dir: string, key: string): PendingStart[] {
       // 읽지 못한 것은 버린다
     }
     const age = s ? now - Date.parse(s.at) : NaN;
-    const valid = s?.work && s.node && (s.agent ? running.has(agentName(s.agent)) && age < AGENT_TTL_MS : age < SELF_MS);
+    // 세션 자신의 것도 명령의 끝을 알려 주는 도구(use가 있다)면 시간으로 버리지 않는다: 끝(실패·거절 포함)과 차례 끝에 치운다.
+    // 권한 확인을 오래 기다린 세션의 시작이 서브에이전트의 것으로 적히지 않게
+    const valid = s?.work && s.node && (s.agent ? running.has(agentName(s.agent)) && age < AGENT_TTL_MS : age < (s.use ? AGENT_TTL_MS : SELF_MS));
     if (valid) out.push({ ...s!, file });
     else fs.rmSync(file, { force: true });
   }

@@ -408,7 +408,15 @@ export type Happened = {
    * 에이전트가 말을 끝내고 다음 말을 기다린다. background: 그때 뒤에서 도는 일(서브에이전트, 뒤로 간 셸 명령)의 id들 (도구가 알려 줄 때).
    * 여기 없는 서브에이전트는 끝났다 (끝을 알리지 않고 끝났어도)
    */
-  | { kind: 'turn-end'; background?: string[] }
+  | {
+      kind: 'turn-end';
+      background?: string[];
+      /**
+       * 그 서브에이전트가 다른 서브에이전트 안에서 앞에서 떴고 아직 끝나지 않았으면 그 부모의 id (도구가 알아볼 수 있을 때).
+       * 뒤에서 도는 서브에이전트가 앞에서 띄운 서브에이전트는 background에 없다. 부모가 돌면 그 서브에이전트도 돈다
+       */
+      parentOf?: (agent: string) => string | undefined;
+    }
   /** 세션이 끝났다 (도구를 닫았거나 /clear) */
   | { kind: 'session-end' }
   /** 셸 명령을 실행하려 한다. use: 그 명령의 도구 호출 id (끝난 뒤의 훅에도 같은 id가 온다), background: 뒤에서 돌게 띄운다 */
@@ -541,10 +549,19 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
       for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, patch, env);
     }
     // 차례를 마칠 때 도구가 뒤에서 도는 일을 알려 주면: 거기 없는 서브에이전트는 끝났다 (API 오류, 사람이 작업 창에서 멈췄다 등 끝을 알리지 않았어도).
-    // 앞에서 돌던 서브에이전트는 차례가 끝나기 전에 끝난다. 끝난 뒤로 간 명령이 남긴 시작도 버린다
+    // 세션이 앞에서 띄운 서브에이전트는 차례가 끝나기 전에 끝난다. 뒤에서 도는 서브에이전트가 앞에서 띄운 것(중첩)은 목록에 없다: 부모가 돌고 그 자신이 끝나지 않았으면 돈다.
+    // 도는 서브에이전트는 표시 시각을 새로 한다 (셸·읽기 없이 오래 도는 서브에이전트를 12시간 뒤에 끝난 것으로 보지 않게). 끝난 뒤로 간 명령이 남긴 시작도 버린다
     if (h.kind === 'turn-end' && h.background) {
-      const running = new Set(h.background.map(agentName));
-      for (const a of runningAgents(dir, key)) if (!running.has(a)) agentEnded(dir, key, a, undefined, patch, env);
+      const listed = new Set(h.background.map(agentName));
+      const alive = (a: string, depth = 0): boolean => {
+        if (listed.has(a)) return true;
+        const parent = depth < 8 ? h.parentOf?.(a) : undefined;
+        return parent !== undefined && alive(agentName(parent), depth + 1);
+      };
+      for (const a of runningAgents(dir, key)) {
+        if (alive(a)) markAgent(dir, key, a, true);
+        else agentEnded(dir, key, a, undefined, patch, env);
+      }
       settleBackground(dir, key, new Set(h.background));
     }
     // 세션 중에 새 판이 나왔으면 사람이 말할 때 한 번 알린다

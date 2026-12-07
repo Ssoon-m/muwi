@@ -26,7 +26,10 @@ function startingFor(list: PendingStart[], work: string, id: string, sub: boolea
  * 서브에이전트의 명령은 부모 세션이 붙은 작업을 바꾸지 않고, 부모에게 갈 말(바뀐 지침)을 받지 않는다
  */
 export function fromSubagent(dir: string, work: string, id: string, key: string | null, sub = false): boolean {
-  if (sub || (key && startingFor(pendingStarts(dir, key), work, id, false)[0]?.agent)) return true;
+  if (sub) return true;
+  // 이 시작을 훅이 적어 뒀으면 그것이 누구의 명령인지 안다 (세션 자신의 것이면, 앞 회차를 서브에이전트가 시작했어도 세션이 이어받는 것이다)
+  const pending = key ? startingFor(pendingStarts(dir, key), work, id, false)[0] : undefined;
+  if (pending) return Boolean(pending.agent);
   const by = readPlan(dir, work)?.nodes.find(n => n.id === id)?.by;
   return Boolean(by?.agent && by.session === key);
 }

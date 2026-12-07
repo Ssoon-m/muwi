@@ -97,6 +97,8 @@ pending() {
     *) ids ;;
   esac
   [ -n "$s" ] || return 0
+  # JSON으로 이스케이프된 글자(\", \u…)가 든 id는 글자로 읽은 것이 틀릴 수 있다: muwi가 JSON으로 다시 읽는다
+  case "$s" in *'\'*) return 0 ;; esac
   name "$s"
   for f in "${MUWI_DIR:-$HOME/.muwi}/.subagents/$n/.starting/"*; do
     [ -e "$f" ] && return 0

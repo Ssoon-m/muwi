@@ -457,9 +457,10 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     // 차례를 끝낸 세션에 남은 서브에이전트는 뒤에서 도는 것이고(앞에서 도는 서브에이전트가 있으면 차례가 끝나지 않는다), 끝나면 세션이 알아서 이어 간다.
     // 어느 노드를 돕는지는 따지지 않는다: 뜰 때 하던 노드로 짐작한 것이 틀릴 수 있다 (노드 여럿, 이어 시킨 서브에이전트)
     // 서브에이전트 여럿이 같은 회차를 시작했으면(같은 노드를 나눠 맡은 리뷰어들) 그중 하나라도 돌면 멈춘 것이 아니다
-    const by = doer?.session ? sessions[doer.session] : undefined;
-    const ownLive = (list[list.length - 1]?.doers ?? []).some(x => x.agent && x.session && sessions[x.session]?.agents?.includes(agentName(x.agent)));
-    const helperLive = !doer?.agent && Boolean(by?.agents?.length);
+    // 세션이 직접 시작한 회차는 서브에이전트가 같은 회차를 이어 시작했어도 그 세션의 것이기도 하다: 그 세션이 띄운 서브에이전트가 하나라도 돌면 멈춘 것이 아니다
+    const doers = list[list.length - 1]?.doers ?? [];
+    const ownLive = doers.some(x => x.agent && x.session && sessions[x.session]?.agents?.includes(agentName(x.agent)));
+    const helperLive = doers.some(x => !x.agent && x.session && Boolean(sessions[x.session]?.agents?.length));
     const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
     if (subLive) view.subLive = true;
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
