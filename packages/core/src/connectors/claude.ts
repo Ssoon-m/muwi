@@ -3,6 +3,7 @@
 //   훅은 ~/.claude/settings.json에 다른 도구와 같은 입구(hooks/tool.sh claude)로 두 갈래로 건다:
 //     record: SessionStart·SessionEnd, UserPromptSubmit·Stop(세션이 일하는지 기다리는지), SubagentStart/Stop, PostToolUse(Skill|Read|TaskStop)
 //     command: PreToolUse(Bash)
+//     after: PostToolUse·PostToolUseFailure·PermissionDenied(Bash): 셸 명령이 끝났거나 실패했거나 거절됐다 (그 명령이 쓰지 않은 시작을 버린다)
 import fs from 'node:fs';
 import path from 'node:path';
 import { skillFromPath, type Happened, type Reply } from '../events.ts';
@@ -19,6 +20,10 @@ function entries(hookCommand: string): HookEntry[] {
     // TaskStop: 세션이 뒤에서 돌던 서브에이전트를 멈췄다. 그렇게 끝난 서브에이전트는 SubagentStop이 오지 않는다
     on('PostToolUse', 'Skill|Read|TaskStop'),
     on('PreToolUse', 'Bash', ' command'),
+    // 셸 명령이 끝났다 (실패했거나 권한 확인에서 거절돼 실행되지 않은 것도). 그 명령이 남긴 "곧 시작한다" 중 쓰지 않은 것을 버린다
+    on('PostToolUse', 'Bash', ' after'),
+    on('PostToolUseFailure', 'Bash', ' after'),
+    on('PermissionDenied', 'Bash', ' after'),
   ];
 }
 
@@ -82,8 +87,16 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
   const model = typeof payload.model === 'string' && payload.model ? payload.model : undefined;
   const who = { tool: 'claude' as const, session, ...(agent ? { agent } : {}), ...(cwd ? { cwd } : {}), ...(model ? { model } : {}) };
 
+  // 그 셸 명령의 도구 호출 id (명령 앞과 뒤의 훅에 같은 id가 온다), 뒤에서 돌게 띄운 명령인가
+  const use = typeof payload.tool_use_id === 'string' && payload.tool_use_id ? payload.tool_use_id : undefined;
+  const bg = payload.tool_input?.run_in_background === true;
   if (mode === 'command') {
-    return event === 'PreToolUse' && tool === 'Bash' ? { ...who, kind: 'before-command', command: payload.tool_input?.command } : null;
+    return event === 'PreToolUse' && tool === 'Bash' ? { ...who, kind: 'before-command', command: payload.tool_input?.command, ...(use ? { use } : {}), ...(bg ? { background: true as const } : {}) } : null;
+  }
+  if (mode === 'after') {
+    if (tool !== 'Bash' || !['PostToolUse', 'PostToolUseFailure', 'PermissionDenied'].includes(event)) return null;
+    // 뒤에서 돌게 띄운 명령은 띄우자마자 PostToolUse가 온다 (명령은 아직 돈다). 띄우지 못했으면(실패, 거절) 끝난 것이다
+    return { ...who, kind: 'after-command', ...(use ? { use } : {}), ...(bg && event === 'PostToolUse' ? { background: true as const } : {}) };
   }
 
   if (event === 'SessionStart') return { ...who, kind: 'session-start', ...(payload.source === 'compact' ? { resumed: 'compact' as const } : {}) };

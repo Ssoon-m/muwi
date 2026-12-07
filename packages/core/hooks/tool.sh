@@ -48,6 +48,8 @@ nl='
 # 도구를 쓸 때마다 고치면 기록 폴더를 지켜보는 보기가 그때마다 다시 읽는다). 서브에이전트가 아니면(메인 스레드) 처음 볼 것이 없다
 unseen() {
   [ "$tool" = claude ] || return 1
+  # 메인 스레드의 일은 sed를 띄우지 않고 거른다
+  case "$payload" in *'"agent_id"'*) ;; *) return 1 ;; esac
   ids
   [ -n "$a" ] || return 1
   # 세션 id를 읽지 못했으면 처음 본 것으로 보고 넘긴다 (muwi가 JSON으로 다시 읽는다)
@@ -69,10 +71,14 @@ command_text() {
   c=${c%%'","'*}
   c=${c%%'"},"'*}
 }
-# 노드를 시작할 수 있는 명령인가: muwi와 낱말 start가 함께 든다 (restart, startingKey, pnpm start의 앞 낱말처럼 글자에 붙은 start는 아니다)
+# 노드를 시작할 수 있는 명령인가: 명령 낱말 muwi 뒤에 node와 낱말 start가 있다 (muwi node <id> start), 또는 옛 꼴 muwi start.
+# 경로의 muwi(cd ~/work/muwi && pnpm start)는 아니다: muwi 바로 뒤에 빈칸이 와야 한다. 글자에 붙은 start(restart, startingKey)도 아니다.
+# 명령은 JSON 그대로라 줄 이음이나 탭 뒤의 start는 앞이 \n, \t다
 starts() {
   case "$1" in
-    *muwi*[!A-Za-z0-9_]start | *muwi*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
+    *muwi[' 	']*node*[!A-Za-z0-9_]start | *muwi[' 	']*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
+    *muwi[' 	']*node*'\'[nt]start | *muwi[' 	']*node*'\'[nt]start[!A-Za-z0-9_]*) return 0 ;;
+    *muwi[' 	']start[' 	']*) return 0 ;;
   esac
   return 1
 }
@@ -89,6 +95,13 @@ case "${1:-}" in
     else
       starts "$payload" || skip
     fi
+    ;;
+  after)
+    # 셸 명령이 끝났다 (실패했거나 거절된 것도. Claude Code만 건다). 노드를 시작할 수 있는 명령이었으면 넘긴다: 그 명령이 쓰지 않은 시작을 muwi가 버린다.
+    # 그 밖에는 처음 보는 서브에이전트의 명령만 넘긴다
+    case "$payload" in *'"cursor_version"'*) skip ;; esac
+    command_text
+    starts "$c" || unseen || skip
     ;;
   nudge)
     # 0.5.x의 훅 설정이 부르던 갈래 (계획 없이 고칠 때 알림). 0.6.0에서 뺐다. 조용히 지나간다

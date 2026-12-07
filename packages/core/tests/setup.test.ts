@@ -25,7 +25,10 @@ test('훅 넣기: 남의 훅은 그대로 두고 우리 것만 한 벌 넣는다
   assert.deepEqual(mergeHooks(once, HOOK), once);
   assert.equal(once.model, 'opus');
   assert.deepEqual(once.hooks!.SessionStart, [{ hooks: [ours()] }]);
-  assert.deepEqual(once.hooks!.PostToolUse, [{ matcher: 'Skill|Read|TaskStop', hooks: [ours()] }]);
+  assert.deepEqual(once.hooks!.PostToolUse, [{ matcher: 'Skill|Read|TaskStop', hooks: [ours()] }, { matcher: 'Bash', hooks: [ours(' after')] }]);
+  // 셸 명령이 끝났거나 실패했거나 거절됐다 (그 명령이 쓰지 않은 시작을 버린다)
+  assert.deepEqual(once.hooks!.PostToolUseFailure, [{ matcher: 'Bash', hooks: [ours(' after')] }]);
+  assert.deepEqual(once.hooks!.PermissionDenied, [{ matcher: 'Bash', hooks: [ours(' after')] }]);
   assert.deepEqual(once.hooks!.PreToolUse, [
     theirs,
     { matcher: 'Bash', hooks: [ours(' command')] },

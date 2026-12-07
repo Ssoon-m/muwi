@@ -2,8 +2,11 @@
 import type { Happened, Reply } from '../events.ts';
 
 /** 훅이 불린 갈래. 도구가 사건을 나눠 걸 수 있으면 갈래마다 따로 건다 (볼 필요 없는 호출을 줄인다) */
-/** record: 기록, command: 셸 명령 앞 (서브에이전트가 시작한 노드를 잇는다). 0.5.x의 훅 설정이 부르는 nudge와 guard는 받아서 조용히 지나간다 */
-export type HookMode = 'record' | 'command';
+/**
+ * record: 기록, command: 셸 명령 앞 (서브에이전트가 시작한 노드를 잇는다), after: 셸 명령이 끝난 뒤 (그 명령이 쓰지 않은 시작을 버린다).
+ * 0.5.x의 훅 설정이 부르는 nudge와 guard는 받아서 조용히 지나간다
+ */
+export type HookMode = 'record' | 'command' | 'after';
 /** 훅이 도구에 돌려주는 것: 표준 출력, 표준 오류, 종료 코드 */
 export type HookResult = { stdout?: string; stderr?: string; code?: number };
 

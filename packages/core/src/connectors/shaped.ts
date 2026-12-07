@@ -80,6 +80,8 @@ export function fromShaped(shape: Shape, raw: any, mode: HookMode, env: NodeJS.P
   const { on, tools } = shape;
 
   if (mode === 'command') return event === on.before && is(tools.shell) ? { ...who, kind: 'before-command', command: input.command ?? input.cmd } : null;
+  // 셸 명령이 끝난 뒤의 훅은 Claude Code에만 건다 (도구 호출 id를 주는 도구)
+  if (mode === 'after') return null;
   if (event && event === on.start) return { ...who, kind: 'session-start', ...(payload.source === 'compact' ? { resumed: 'compact' as const } : {}) };
   if (event && event === on.prompt) return { ...who, kind: 'prompt' };
   if (event && (event === on.subStart || event === on.subStop)) {

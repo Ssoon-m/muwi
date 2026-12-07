@@ -819,7 +819,7 @@ function cmdHook(a: Args, dir: string) {
   // 훅이 실패해도 세션은 계속돼야 한다. 문제는 파일에만 남긴다
   try {
     const text = fs.readFileSync(0, 'utf8');
-    const mode = a.pos[0] === 'command' ? 'command' : 'record';
+    const mode = a.pos[0] === 'command' || a.pos[0] === 'after' ? a.pos[0] : 'record';
     const payload = JSON.parse(text);
     // 입력에 사건 이름을 넣지 않는 도구는 훅 명령이 알려 준다 (--event)
     const named = str(a, 'event');

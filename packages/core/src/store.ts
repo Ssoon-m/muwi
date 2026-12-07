@@ -147,7 +147,7 @@ const statOf = (p: string): fs.Stats | null => {
 const sameDir = (a: fs.Stats | null, b: fs.Stats) => Boolean(a && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs);
 
 /**
- * 잠금을 쥔 프로세스를 적는 파일: 잠금 폴더 옆의 <잠금>.pid에 "번호 잠금 폴더의 ino"를 적는다.
+ * 잠금을 쥔 프로세스를 적는 파일: 잠금 폴더 옆의 <잠금>.pid에 "번호 잠금 폴더의 ino 만든 시각"을 적는다.
  * 폴더 안에 두지 않는다: 옛 판(0.18.0 이하)은 오래된 잠금을 빈 폴더로 보고 rmdir로 넘겨받는데, 안에 파일이 있으면 넘겨받지 못하고 돈다
  */
 const pidFile = (lock: string) => `${lock}.pid`;
@@ -155,8 +155,9 @@ const pidFile = (lock: string) => `${lock}.pid`;
 /** 잠금을 쥔 프로세스. 적혀 있지 않거나(막 잡았다, 옛 판이 잡았다) 지금 잠금 폴더의 것이 아니면(앞서 쥔 쪽이 남긴 것) null */
 function lockHolder(lock: string, now: fs.Stats): number | null {
   try {
-    const [pid, ino] = fs.readFileSync(pidFile(lock), 'utf8').trim().split(' ').map(Number);
-    return Number.isInteger(pid) && pid > 0 && ino === now.ino ? pid : null;
+    const [pid, ino, born] = fs.readFileSync(pidFile(lock), 'utf8').trim().split(' ').map(Number);
+    // ino만으로는 모자란다: 지우고 새로 만든 폴더가 같은 ino를 받을 수 있다 (Linux ext4). 만든 시각도 같아야 지금 잠금의 번호다
+    return Number.isInteger(pid) && pid > 0 && ino === now.ino && born === now.birthtimeMs ? pid : null;
   } catch {
     return null;
   }
@@ -227,7 +228,7 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
       mine = statOf(lock);
       // 쥔 프로세스를 적는다: 그 프로세스가 죽었으면(훅이 시간 제한에 잘렸다) 기다리지 않고 넘겨받는다
       try {
-        if (mine) fs.writeFileSync(pidFile(lock), `${process.pid} ${mine.ino}\n`);
+        if (mine) fs.writeFileSync(pidFile(lock), `${process.pid} ${mine.ino} ${mine.birthtimeMs}\n`);
       } catch {
         // 적지 못해도 잠금은 잡았다 (오래되면 넘겨받는다)
       }

@@ -174,8 +174,11 @@ export function runningAgents(dir: string, key: string): string[] {
  * 가져갈 때는 지운 쪽만 가진다 (같은 노드를 둘이 동시에 시작해도 하나씩 가진다). 세션이 끝나거나 다시 열리면 표시와 함께 지워진다.
  *   - agent가 없으면 세션 자신의 시작이다. 같은 노드의 서브에이전트 항목이 남아 있어도 세션 자신의 명령은 세션의 것으로 적는다.
  *   - work가 `*`(ANY_WORK)면 작업을 명령으로 알 수 없다 (작업을 변수로 준 반복문). 어느 작업의 그 노드든 쓰고, 가져가지 않는다 (반복문이 여러 작업에서 시작한다)
+ *   - use: 그 명령의 도구 호출 id (도구가 알려 줄 때). 명령이 끝나면(실패했거나 권한 확인에서 거절돼 실행되지 않았어도) 그 명령이 남긴 것을 버린다 (dropStarting).
+ *     남겨 두면 실행되지 않은 시작(pnpm lint && muwi node x start에서 lint 실패)이 뒤에 다른 쪽이 시작한 같은 노드를 가져간다
+ *   - bg: 뒤에서 돌게 띄운 명령의 것. 띄우자마자 끝났다고 알려 오므로 그때 버리지 않고, 세션이 차례를 마쳐도 두고 쓴다
  */
-export type Starting = { agent?: string; work: string; node: string; at: string };
+export type Starting = { agent?: string; work: string; node: string; at: string; use?: string; bg?: true };
 export type PendingStart = Starting & { file: string };
 
 /** 작업을 알 수 없는 "곧 시작한다"의 작업 자리 (작업 이름에는 쓸 수 없는 글자다) */
@@ -200,7 +203,7 @@ export function addStarting(dir: string, key: string, list: Omit<Starting, 'at'>
     for (let tries = 0; tries < 2; tries++) {
       try {
         fs.mkdirSync(folder, { recursive: true });
-        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at }) + '\n');
+        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at, ...(s.use ? { use: s.use } : {}), ...(s.bg ? { bg: true } : {}) }) + '\n');
         fs.renameSync(tmp, path.join(folder, name));
         break;
       } catch {
@@ -250,8 +253,13 @@ export function takeStarting(file: string): boolean {
   }
 }
 
-/** 끝난 서브에이전트가 남긴 "곧 시작한다"(실행되지 않은 muwi node … start)를 버린다. 남겨 두면 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다 */
-export function dropStarting(dir: string, key: string, agent: string) {
+/**
+ * 쓰지 않은 "곧 시작한다"를 버린다. 남겨 두면 같은 id의 노드를 다른 쪽이 시작할 때 그 쪽의 것으로 적힌다.
+ *   agent: 끝난 서브에이전트가 남긴 것 (실행되지 않은 muwi node … start)
+ *   use: 끝난 명령이 남긴 것 (그 명령의 도구 호출 id. 시작이 실행되지 않았거나, 반복문이 남긴 *)
+ *   self: 세션 자신이 남긴 것 중 뒤에서 도는 명령의 것이 아닌 것 (세션이 차례를 마쳤으면 그 명령들은 끝났다. 끝을 알려 주지 않는 도구와 거절을 위해)
+ */
+export function dropStarting(dir: string, key: string, which: { agent?: string; use?: string; self?: true }) {
   const folder = startingDir(dir, key);
   let names: string[];
   try {
@@ -261,9 +269,12 @@ export function dropStarting(dir: string, key: string, agent: string) {
   }
   for (const name of names) {
     try {
-      if (readJson<Starting>(path.join(folder, name))?.agent === agent) fs.rmSync(path.join(folder, name), { force: true });
+      const s = readJson<Starting>(path.join(folder, name));
+      if (!s) continue;
+      const drop = which.agent !== undefined ? s.agent === which.agent : which.use !== undefined ? s.use === which.use : Boolean(which.self && !s.agent && !s.bg);
+      if (drop) fs.rmSync(path.join(folder, name), { force: true });
     } catch {
-      // 다음에 다시 본다 (pendingStarts가 끝난 서브에이전트의 것을 치운다)
+      // 다음에 다시 본다 (pendingStarts가 끝난 서브에이전트와 오래된 세션 자신의 것을 치운다)
     }
   }
 }
