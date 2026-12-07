@@ -1,27 +1,22 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { markAgent, readSession, startingKey, touchSession, type Session } from './session.ts';
+import { ANY_WORK, STARTING_MS, markAgent, readSession, startingKey, touchSession, type Session } from './session.ts';
 import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
-
-/** 서브에이전트가 "곧 시작한다"고 훅이 적어 둔 것을 얼마 동안 믿을지 */
-const STARTING_MS = 120_000;
 
 /**
  * 훅이 적어 둔, 이 노드를 "곧 시작한다"는 항목의 이름과 그 서브에이전트 (도구의 훅이 서브에이전트를 알려 줄 때만 있다).
  * 오래된 항목은 서브에이전트를 믿지 않는다 (이름은 돌려준다: 시작하면서 치운다).
- * 훅은 명령을 보고 작업을 짐작한다 (--work를 변수로 줬다 등은 알 수 없다). 이 작업의 것이 없으면 같은 노드 id로 적힌 새 항목이 하나뿐일 때 그것으로 본다
+ * 이 작업의 것이 없으면 작업을 모르고 적은 항목(*\/<노드>: 반복문으로 여러 작업의 노드를 시작한다)을 쓴다. 그 항목은 치우지 않는다 (keep: 다음 시작도 쓴다)
  */
-function startingFor(session: Session | null | undefined, work: string, id: string): { name: string; agent?: string } | undefined {
+function startingFor(session: Session | null | undefined, work: string, id: string): { name: string; agent?: string; keep?: true } | undefined {
   const all = session?.starting ?? {};
   const fresh = (name: string) => clock.now().getTime() - Date.parse(all[name].at) < STARTING_MS;
-  let name: string | undefined = startingKey(work, id);
-  if (!all[name]) {
-    const same = Object.keys(all).filter(k => k.endsWith(`/${id}`) && fresh(k));
-    name = same.length === 1 ? same[0] : undefined;
-  }
-  return name ? { name, ...(fresh(name) ? { agent: all[name].agent } : {}) } : undefined;
+  const exact = startingKey(work, id);
+  if (all[exact]) return { name: exact, ...(fresh(exact) ? { agent: all[exact].agent } : {}) };
+  const any = startingKey(ANY_WORK, id);
+  return all[any] && fresh(any) ? { name: any, agent: all[any].agent, keep: true } : undefined;
 }
 
 const startingAgent = (dir: string, key: string | null, work: string, id: string) => (key ? startingFor(readSession(dir, key), work, id)?.agent : undefined);
@@ -113,7 +108,7 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     // 지금 값에서 이 노드의 것만 지운다 (그사이 다른 서브에이전트가 적은 것을 덮지 않게)
     touchSession(dir, key, old => {
       const starting = { ...(old?.starting ?? {}) };
-      delete starting[pending.name];
+      if (!pending.keep) delete starting[pending.name];
       const agents = hooked && node ? { ...(old?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } : undefined;
       return { starting, ...(agents ? { agents } : {}) };
     }, env);

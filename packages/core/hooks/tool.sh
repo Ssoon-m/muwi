@@ -13,12 +13,13 @@ skip() {
   case "$tool" in antigravity-cli) printf '{}' ;; esac
   exit 0
 }
-# 파일·폴더 이름으로 쓸 때 (n에 둔다): muwi(session.ts의 fileName)와 같게 쓸 수 없는 글자는 바이트마다 _로, 점으로 시작하는 이름은 앞에 _
+# 파일·폴더 이름으로 쓸 때 (n에 둔다): muwi(session.ts의 fileName)와 같게 쓸 수 없는 글자는 바이트마다 _로, 200자까지, 점으로 시작하는 이름은 앞에 _
 name() {
   case "$1" in
     *[!A-Za-z0-9_.-]*) n=$(printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_') ;;
     *) n=$1 ;;
   esac
+  [ ${#n} -le 200 ] || n=$(printf '%s' "$n" | cut -c1-200)
   case "$n" in .*) n="_$n" ;; esac
 }
 # 서브에이전트를 처음 보는가: 그 세션에 이 서브에이전트가 돈다는 표시가 아직 없다 (Claude Code만. 다른 도구는 처음 본 것을 적지 않는다).
@@ -30,7 +31,8 @@ unseen() {
   # shellcheck disable=SC2046
   set -- $(printf '%s\n' "$payload" | sed -n -e h -e 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' -e g -e 's/.*"agent_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
   set +f
-  [ $# -eq 2 ] || return 1
+  # id를 읽지 못했으면 처음 본 것으로 보고 넘긴다 (muwi가 JSON으로 다시 읽는다)
+  [ $# -eq 2 ] || return 0
   name "$1"
   s=$n
   name "$2"
@@ -38,14 +40,16 @@ unseen() {
 }
 case "${1:-}" in
   command | guard)
-    # 서브에이전트가 muwi 명령을 실행할 때만 넘긴다 (서브에이전트가 맡은 노드를 잇는다). 명령을 막지 않는다.
-    # Claude Code는 명령을 tool_input 안에 준다. 그 앞의 폴더 이름(cwd, transcript_path)에 든 muwi는 보지 않는다
+    # 서브에이전트가 노드를 시작할 수 있는 명령(muwi와 start가 함께 든 명령)을 실행할 때만 넘긴다 (서브에이전트가 맡은 노드를 잇는다). 명령을 막지 않는다.
+    # 정말 시작하는 명령인지는 muwi가 명령을 읽고 가린다. 여기서는 muwi를 띄울지만 거른다.
+    # Claude Code는 명령을 tool_input 안에 준다. 그 앞의 폴더 이름(cwd, transcript_path)에 든 muwi는 보지 않는다.
+    # 서브에이전트 id는 도구마다 이름이 다르다 (agent_id, subagent_id, subagentId)
     case "$payload" in
-      *'"agent_id"'*)
+      *'"agent_id"'* | *'"subagent_id"'* | *'"subagentId"'*)
         case "$tool:$payload" in
-          claude:*'"tool_input"'*muwi*) ;;
+          claude:*'"tool_input"'*muwi*start*) ;;
           claude:*) unseen || skip ;;
-          *muwi*) ;;
+          *muwi*start*) ;;
           *) skip ;;
         esac
         ;;

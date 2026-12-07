@@ -321,7 +321,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     } else if (e.type === 'agent') {
       seenAgents.add(e.agent);
       if (e.kind) kinds.set(e.agent, e.kind);
-      if (e.what === 'start') find(e.node, e.attempt)?.helpers.add(e.agent);
+      // 늦게 본 서브에이전트(guess)는 언제 떴는지 몰라서 그 노드를 도왔다고 하지 않는다 (그 서브에이전트가 읽은 skill은 확실하지 않다고 붙는다)
+      if (e.what === 'start' && !e.guess) find(e.node, e.attempt)?.helpers.add(e.agent);
     } else if (e.type === 'join') {
       if (e.session) joined.add(e.session);
     } else if (e.type === 'spawn') {

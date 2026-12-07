@@ -3,6 +3,7 @@
 //   훅은 ~/.claude/settings.json에 다른 도구와 같은 입구(hooks/tool.sh claude)로 두 갈래로 건다:
 //     record: SessionStart·SessionEnd, UserPromptSubmit·Stop(세션이 일하는지 기다리는지), SubagentStart/Stop, PostToolUse(Skill|Read|TaskStop)
 //     command: PreToolUse(Bash)
+import fs from 'node:fs';
 import path from 'node:path';
 import { skillFromPath, type Happened, type Reply } from '../events.ts';
 import { sessionKey } from '../session.ts';
@@ -26,6 +27,33 @@ export const mergeHooks = (settings: Settings, hookCommand: string): Settings =>
 export const installHooks = (settingsFile: string, hookCommand: string) => installEntries(settingsFile, entries(hookCommand));
 export const uninstallHooks = (settingsFile: string) => uninstallEntries(settingsFile);
 
+/**
+ * 그 서브에이전트가 끊겨 끝났는가: 대화 기록의 마지막 줄이 "[Request interrupted by user]"다 (사람이 Esc로 끊었거나 세션이 TaskStop으로 멈췄다.
+ * 이때는 SubagentStop이 오지 않는다). 서브에이전트의 대화 기록은 세션의 기록(<세션>.jsonl) 옆 <세션>/subagents/agent-<id>.jsonl에 있다.
+ * 이어 시키면 그 뒤에 줄이 붙는다. 기록이 없거나 읽지 못하면 모른다(false). 서브에이전트가 그 글을 인용한 답은 끊긴 것이 아니다 (사람 쪽 줄만 본다)
+ */
+const INTERRUPTED = '[Request interrupted by user';
+export function interruptedAgent(transcript: string, agent: string): boolean {
+  const file = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${agent}.jsonl`);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const length = Math.min(size, 16_384);
+    const buf = Buffer.alloc(length);
+    fs.readSync(fd, buf, 0, length, size - length);
+    const last = JSON.parse(buf.toString('utf8').split('\n').map(l => l.trim()).filter(Boolean).at(-1) ?? 'null');
+    if (last?.type !== 'user') return false;
+    const content: unknown = last.message?.content;
+    const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.map(c => (c?.type === 'text' ? c.text : undefined)) : [];
+    return texts.some(t => typeof t === 'string' && t.startsWith(INTERRUPTED));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 /** Claude Code 훅 입력 → 공통 사건. 코어가 볼 일이 아니면 null */
 export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv = process.env): Happened | null {
   if (payload == null || typeof payload !== 'object') return null;
@@ -45,8 +73,11 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
   }
 
   if (event === 'SessionStart') return { ...who, kind: 'session-start', ...(payload.source === 'compact' ? { resumed: 'compact' as const } : {}) };
-  if (event === 'UserPromptSubmit') return { ...who, kind: 'prompt' };
-  if (event === 'Stop') return { ...who, kind: 'turn-end' };
+  // 세션이 말을 시작하거나 마칠 때 끊겨 끝난 서브에이전트를 대화 기록으로 알아본다
+  const transcript = !agent && typeof payload.transcript_path === 'string' && payload.transcript_path.endsWith('.jsonl') ? payload.transcript_path : undefined;
+  const ended = transcript ? { endedAgent: (id: string) => interruptedAgent(transcript, id) } : {};
+  if (event === 'UserPromptSubmit') return { ...who, ...ended, kind: 'prompt' };
+  if (event === 'Stop') return { ...who, ...ended, kind: 'turn-end' };
   if (event === 'SessionEnd') return { ...who, kind: 'session-end' };
   if (event === 'SubagentStart' || event === 'SubagentStop') {
     const agentKind = typeof payload.agent_type === 'string' && payload.agent_type ? payload.agent_type : undefined;

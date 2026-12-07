@@ -44,7 +44,8 @@ export type Session = {
   toldUpdate?: string;
   /**
    * 서브에이전트가 곧 시작할 노드. 명령만 봐서는 누가 실행하는지 알 수 없어서(세션 id가 같다)
-   * 훅이 명령을 보고 적어 두고, muwi node … start가 읽어서 그 서브에이전트가 시작한 것으로 적는다. 이름은 <작업>/<노드> (startingKey)
+   * 훅이 명령을 보고 적어 두고, muwi node … start가 읽어서 그 서브에이전트가 시작한 것으로 적는다. 이름은 <작업>/<노드> (startingKey).
+   * 작업을 변수로 줘서(반복문) 명령으로 알 수 없으면 `*` 작업의 <노드> (ANY_WORK, 키는 별표·빗금·노드): 어느 작업의 그 노드든 그 서브에이전트의 것이고, 여러 번 쓴다
    */
   starting?: Record<string, { agent: string; at: string }>;
   /** 이 세션의 서브에이전트가 하는 노드(own) 또는 뜰 때 세션이 하고 있던 노드(도운 노드) */
@@ -55,6 +56,10 @@ export type Session = {
 
 /** 서브에이전트가 곧 시작할 노드를 적어 두는 이름 (Session.starting). 작업마다 같은 id의 노드가 있을 수 있다 */
 export const startingKey = (work: string, node: string) => `${work}/${node}`;
+/** 작업을 알 수 없는 "곧 시작한다"의 작업 자리 (작업 이름에는 쓸 수 없는 글자다) */
+export const ANY_WORK = '*';
+/** 훅이 적어 둔 "곧 시작한다"를 얼마 동안 믿을지 (명령이 실행되지 않았으면 남는다) */
+export const STARTING_MS = 120_000;
 
 /** muwi 명령을 실행한 세션. 알 수 없으면 null (세션 없이도 기록은 된다) */
 export function sessionKey(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -75,12 +80,14 @@ export function terminalKey(env: NodeJS.ProcessEnv = process.env): string | null
 export const toolOf = (env: NodeJS.ProcessEnv = process.env): Session['tool'] => detectTool(env);
 
 const safe = (key: string) => key.replace(/[^A-Za-z0-9_.-]/g, '_');
+/** 파일 이름의 길이 (파일 시스템은 255바이트까지 받는다. 잠금 이름은 앞뒤에 글자를 더 붙인다) */
+const NAME_MAX = 200;
 /**
- * 폴더나 파일 이름으로 쓸 때 (서브에이전트 표시, 세션 잠금). hooks/tool.sh의 name과 같은 이름이 나와야 한다 (tool.sh가 표시를 찾는다):
+ * 폴더나 파일 이름으로 쓸 때 (서브에이전트 표시, 세션 잠금). 200자까지만 쓴다. hooks/tool.sh의 name과 같은 이름이 나와야 한다 (tool.sh가 표시를 찾는다):
  * 쓸 수 없는 글자는 UTF-8 바이트마다 _로, 점으로 시작하는 이름은 앞에 _ (., ..은 위 폴더를 가리키고, 점으로 시작하는 파일은 서브에이전트로 보지 않는다)
  */
 const fileName = (key: string) => {
-  const n = Buffer.from(key, 'utf8').toString('latin1').replace(/[^A-Za-z0-9_.-]/g, '_');
+  const n = Buffer.from(key, 'utf8').toString('latin1').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, NAME_MAX);
   return n.startsWith('.') ? `_${n}` : n;
 };
 const sessionFile = (dir: string, key: string) => path.join(dir, '.sessions', `${safe(key)}.json`);
@@ -107,22 +114,29 @@ const recent = (file: string, now = Date.now()) => now - fs.statSync(file).mtime
 
 /**
  * 그 세션의 서브에이전트가 떴다(up) 또는 끝났다. 뜬 것을 새로 적었으면 true다. 이미 돌고 있다고 적혀 있었으면 시각만 새로 하고 false
- * (같은 서브에이전트의 첫 훅이 동시에 와도 뜬 것을 한 번만 적게). 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다)
+ * (같은 서브에이전트의 첫 훅이 동시에 와도 뜬 것을 한 번만 적게). 끝난 것은 표시가 있었으면 true (끝을 두 번 알려도 한 번만 적게).
+ * 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다)
  */
 export function markAgent(dir: string, key: string, agent: string, up: boolean): boolean {
   const file = path.join(agentsDir(dir, key), fileName(agent));
   try {
     if (!up) {
+      const had = fs.existsSync(file);
       fs.rmSync(file, { force: true });
       // 빈 세션 폴더는 여기서 지우지 않는다: 다른 서브에이전트가 막 폴더를 만들고 파일을 쓰려는 참일 수 있다. 세션이 끝날 때와 board가 치운다
-      return false;
+      return had;
     }
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    try {
-      fs.writeFileSync(file, nowIso() + '\n', { flag: 'wx' });
-      return true;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    // 폴더를 만든 순간 board가 오래된 빈 폴더로 보고 지웠을 수 있다: 한 번 더 만든다
+    for (let tries = 0; ; tries++) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      try {
+        fs.writeFileSync(file, nowIso() + '\n', { flag: 'wx' });
+        return true;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') break;
+        if (code !== 'ENOENT' || tries > 0) throw e;
+      }
     }
     if (recent(file)) {
       const now = new Date();
