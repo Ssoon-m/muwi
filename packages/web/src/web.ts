@@ -45,6 +45,9 @@ export async function running(dir: string): Promise<Found | null> {
  */
 async function kill(f: Found): Promise<boolean> {
   if (!(f.current || f.left?.pid === f.pid) || !alive(f.pid)) return false;
+  // 찾은 뒤에 그 서버가 스스로 끝나고 그 번호를 다른 프로세스가 받았을 수 있다: 신호를 보내기 바로 전에 그 서버가 그 pid로 답하는지 다시 본다.
+  // 답하지 않으면 끄지 않는다 (번호도 없어졌으면 이미 끝난 것이다)
+  if ((await hello(f.port, f.token, 1000))?.pid !== f.pid) return !alive(f.pid);
   try {
     process.kill(f.pid, 'SIGTERM');
   } catch {
@@ -173,7 +176,7 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
       const why = await probeServer(dir, env, script);
       if (why) {
         appendLog(dir, `muwi web: ${VERSION} 판의 서버가 뜨지 않아서 떠 있는 ${now.version} 판의 서버를 그대로 둬요 (${why})`);
-        if (!fits) throw new Fail(`${VERSION} 판의 서버가 뜨지 않아서 포트 ${chosen}로 바꿔 띄우지 못했어요 (${why}). 떠 있는 서버(포트 ${now.port})는 그대로 둬요. ${logFile(dir)}를 보세요.`);
+        if (!fits) throw new Fail(`${VERSION} 판의 서버가 뜨지 않아서 ${chosen}번 포트로 바꿔 띄우지 못했어요 (${why}). 떠 있는 서버(포트 ${now.port})는 그대로 둬요. ${logFile(dir)}를 보세요.`);
         return { ...now, started: false, stuck: why };
       }
     }
@@ -234,7 +237,7 @@ function movingText(s: Found, dir: string): string | null {
 /** 원하던 포트를 다른 프로그램이 써서 다른 포트로 떴으면 알린다 (북마크한 주소와 다르다) */
 const movedText = (s: WebState) =>
   s.preferredPort && s.preferredPort !== s.port
-    ? `포트 ${s.preferredPort}을 쓸 수 없어서 ${s.port}로 띄웠어요. 북마크한 주소와 달라요. 그 포트를 쓰는 프로그램을 끈 뒤 muwi web stop, muwi web으로 원래 주소로 돌아가요.`
+    ? `${s.preferredPort}번 포트를 쓸 수 없어서 ${s.port}번 포트로 띄웠어요. 북마크한 주소와 달라요. 그 포트를 쓰는 프로그램을 끈 뒤 muwi web stop, muwi web으로 원래 주소로 돌아가요.`
     : null;
 
 export async function cmdWeb(argv: string[], given: string) {

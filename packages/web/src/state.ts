@@ -1,5 +1,6 @@
 // 웹 보기 서버의 상태 파일(.web.json)과 기록(.web.log). 서버, muwi web, setup --remove가 함께 쓴다.
 //   setup --remove는 모든 muwi 명령(훅 포함)이 불러오는 보기 모듈에서 부르므로, 이 파일은 node 기본 모듈만 쓴다 (서버 모듈은 muwi web을 칠 때만 불러온다)
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,7 @@ export type WebState = { port: number; token: string; preferredPort?: number; pi
 
 export const stateFile = (dir: string) => path.join(dir, '.web.json');
 export const logFile = (dir: string) => path.join(dir, '.web.log');
+export const lockFile = (dir: string) => path.join(dir, '.web.lock');
 
 export function readState(dir: string): WebState | null {
   return parseState(stateText(dir));
@@ -95,13 +97,80 @@ export function forget(dir: string) {
   return true;
 }
 
+/** 잡고 있는 동안 잠금의 시각을 이만큼마다 새로 한다. 이보다 훨씬 오래(LOCK_STALE) 그대로인 잠금은 잡은 쪽이 멈춘 것이다 */
+export const LOCK_BEAT = 5_000;
+export const LOCK_STALE = 30_000;
+
+/** 잠금에 적는 것: 잡은 프로세스와, 한 프로세스 안에서도 잡을 때마다 다른 값 */
+export const lockMark = () => `${process.pid} ${crypto.randomBytes(6).toString('hex')}`;
+
+/** 잠금 파일의 내용. 없으면 null */
+export const readLock = (lock: string): string | null => {
+  try {
+    return fs.readFileSync(lock, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * 서버를 띄우거나 끄는 일의 잠금(.web.lock)을 한 번 잡아 본다. 잡았으면 true, 다른 쪽이 쥐고 있으면 false.
+ * 잡은 쪽이 끝났거나 멈춰서 남은 잠금(그 pid가 없거나 30초 넘게 그대로)은 치우고 다시 해 본다.
+ * 치울 때는 읽은 그대로일 때만 지운다 (그사이 다른 쪽이 새로 잡은 것을 지우지 않게). 잠금을 만들 수 없으면(폴더가 없다, 읽기 전용) 던진다
+ */
+export function grabLock(lock: string, mine: string): boolean {
+  for (let i = 0; i < 10; i++) {
+    try {
+      fs.writeFileSync(lock, mine, { flag: 'wx' });
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    const held = readLock(lock);
+    if (held === null) continue; // 방금 풀렸다
+    let stale: boolean;
+    try {
+      const pid = Number(held.split(' ')[0]);
+      stale = (pid > 0 && !alive(pid)) || Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE;
+    } catch {
+      continue; // 방금 풀렸다
+    }
+    if (!stale) return false;
+    if (readLock(lock) === held) fs.rmSync(lock, { force: true });
+  }
+  return false;
+}
+
+/** 잡은 잠금을 푼다. 내가 적은 그대로일 때만 지운다 */
+export function releaseLock(lock: string, mine: string) {
+  try {
+    if (readLock(lock) === mine) fs.rmSync(lock, { force: true });
+  } catch {
+    // 남은 잠금은 30초 뒤 치워진다
+  }
+}
+
 /**
  * 적어 둔 pid를 지운다. 서버는 그것을 보고 1분 안에 스스로 끝난다 (기다리지 않고 끝내야 할 때: setup --remove).
+ * 서버를 띄우거나 바꿔 띄우는 쪽(muwi web, 새 판으로 옮기는 서버)과 같은 잠금을 wait까지 기다려 잡고 한다: 그 사이에 지우면 새로 뜬 서버가 자기를 적어서 계속 돈다.
+ * 잡지 못하면(오래 쥐고 있다, 잠금을 만들 수 없다) 잠금 없이 한다 (제거를 막지 않는다).
  * 그 pid가 살아 있었으면 true (재부팅 뒤처럼 서버 없이 pid만 남아 있었으면 false)
  */
-export function releaseServer(dir: string): boolean {
-  const s = readState(dir);
-  return forget(dir) && Boolean(s && serverAlive(s));
+export function releaseServer(dir: string, wait = 15_000): boolean {
+  const lock = lockFile(dir);
+  const mine = lockMark();
+  let got = false;
+  try {
+    for (const until = Date.now() + wait; !(got = grabLock(lock, mine)) && Date.now() < until; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  } catch {
+    // 잠금을 만들 수 없다
+  }
+  try {
+    const s = readState(dir);
+    return forget(dir) && Boolean(s && serverAlive(s));
+  } finally {
+    if (got) releaseLock(lock, mine);
+  }
 }
 
 /** 서버 기록(.web.log)에 한 줄 더한다. 적지 못해도 넘어간다 */

@@ -220,7 +220,7 @@ muwi update            # 최신판으로 올리고 훅·그래프 칸·커넥터
 muwi update --check    # 새 판이 있는지만 본다
 ```
 
-`muwi update`는 지금 `muwi`가 깔린 자리(같은 Node의 npm 전역 자리)에 깐 패키지(`@muwi/herdr-app`, `@muwi/orca-app`, `@muwi/web`, `@muwi/herdr`, `@muwi/orca`, `@muwi/core` 중 깐 것. Herdr용과 Orca용을 함께 깔았으면 둘 다)의 최신판을 받고, 전에 `muwi setup`을 했으면 새 판으로 setup을 다시 해서 터미널용 명령, 훅, 그래프 칸, 커넥터를 맞춥니다. 훅 입구가 바뀐 판도 이걸로 맞춰집니다. AI에게 "muwi 업데이트해 줘"라고 해도 됩니다. 직접 받으려면 `npm i -g @muwi/herdr-app@latest` 뒤 `muwi setup`을 실행하세요.
+`muwi update`는 지금 `muwi`가 깔린 자리(같은 Node의 npm 전역 자리)에 깐 패키지(`@muwi/herdr-app`, `@muwi/orca-app`, `@muwi/web`, `@muwi/herdr`, `@muwi/orca`, `@muwi/core` 중 깐 것. Herdr용과 Orca용을 함께 깔았으면 둘 다)의 최신판을 받고, 전에 `muwi setup`을 했으면 새 판으로 setup을 다시 해서 터미널용 명령, 훅, 그래프 칸, 커넥터를 맞춥니다. 훅 입구가 바뀐 판도 이걸로 맞춰집니다. AI에게 "muwi 업데이트해 줘"라고 해도 됩니다. 직접 받으려면 `npm i -g @muwi/herdr-app@latest` 뒤 `muwi setup`을 실행하세요. Herdr용과 Orca용을 함께 깔았는데 한쪽만 직접 받았으면 받은 패키지의 setup(`muwi setup`이나 `muwi-orca setup`)을 실행하세요. `~/.local/bin/muwi`와 훅은 setup이 맨 앞에 적은 패키지의 코어로 돌아서, 옛 코어가 앞에 있으면 새 판이 더한 명령(예: `muwi web`)을 모릅니다.
 
 새 버전이 나오면 세 곳에서 알려 줍니다.
 

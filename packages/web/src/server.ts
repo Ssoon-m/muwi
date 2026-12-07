@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { TOOLS } from '@muwi/core/connectors/tools';
 import { places, wrapperState } from '@muwi/core/setup';
 import { forDom } from '@muwi/graph/dom/imports.js';
-import { alive, logFile, parseState, readState, reasonOf, stateFile, stateText, type WebState, writeState } from './state.ts';
+import { grabLock, LOCK_BEAT, lockFile, lockMark, logFile, parseState, readLock, readState, reasonOf, releaseLock, stateFile, stateText, type WebState, writeState } from './state.ts';
 
 const WIN = process.platform === 'win32';
 /** 이 패키지의 폴더 */
@@ -156,6 +156,15 @@ const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
 type PageFile = { type: string; body: string | Buffer };
 
 let pages: Map<string, PageFile> | undefined;
+/** 내놓지 못한 페이지 파일 (읽지 못했거나 그래프 칸의 모듈을 바꾸지 못했다) */
+const pagesFailed = new Set<string>();
+/** 페이지가 뜨려면 꼭 있어야 하는 파일 (페이지 입구, 그래프 칸, 흉내) */
+const PAGE_NEEDED = ['index.html', 'boot.js', 'herdr.js', 'gpui.js', 'main.js'];
+/** 이 서버가 내놓지 못하는 페이지 파일. 없으면 빈 목록 (뜨는지 볼 때 본다: 페이지가 뜨지 않는 판으로 옮기지 않게) */
+export function pagesMissing(): string[] {
+  const files = pageFiles();
+  return [...new Set([...PAGE_NEEDED.filter(n => !files.has(n)), ...pagesFailed])];
+}
 
 /**
  * 내놓는 파일. 이 프로세스에서 처음 부를 때(서버가 뜰 때) 한 번만 읽는다: npm이 패키지를 바꿔도(옮기기 전, 옮기기에 실패해 다시 들을 때,
@@ -183,6 +192,7 @@ function pageFiles(): Map<string, PageFile> {
       } catch (e) {
         // 읽지 못한 파일은 내놓지 않는다. 페이지는 그 파일을 부르지 못했다고만 알리므로 까닭은 서버 기록에 남긴다
         console.error(`muwi web: ${path.join(dir, name)}을 내놓지 못해요 (${(e as Error)?.message ?? e})`);
+        pagesFailed.add(name);
       }
     }
   }
@@ -223,11 +233,11 @@ export function graphReads(rel: string, type: string = 'rename'): boolean {
   const top = parts[0];
   const last = parts[parts.length - 1];
   if (last.endsWith('.tmp') || last.endsWith('.lock')) return false;
-  // 폴더(작업 폴더, .sessions, .trash, .subagents와 그 안의 세션 폴더)는 생기거나 없어질 때만 본다.
+  // 폴더(작업 폴더, .sessions, .trash와 그 안의 작업 폴더, .subagents와 그 안의 세션 폴더)는 생기거나 없어질 때만 본다.
   // Windows는 폴더 안에 파일을 만들거나 지우면 그 폴더 자체가 바뀌었다고도 알린다. 안의 파일은 따로 알린다
   // 맨 위의 파일은 config.json만 그래프가 읽는다 (setup.json, layout.json 같은 것은 아니다)
   if (parts.length === 1 && top !== 'config.json' && /\.(json|jsonl|log|txt|md)$/.test(top)) return false;
-  const folder = (parts.length === 1 && top !== 'config.json') || (top === '.subagents' && parts.length === 2);
+  const folder = (parts.length === 1 && top !== 'config.json') || ((top === '.subagents' || top === '.trash') && parts.length === 2);
   if (folder && type === 'change') return false;
   if (top === '.sessions' || top === '.trash') return parts.length <= 2;
   if (top === '.subagents') return parts.length <= 3;
@@ -547,8 +557,27 @@ export async function hello(port: number, token: string, ms = 1500): Promise<{ v
 type Refused = 'busy' | 'denied';
 const refusal = (e: NodeJS.ErrnoException): Refused | null => (e.code === 'EADDRINUSE' ? 'busy' : e.code === 'EACCES' || e.code === 'EADDRNOTAVAIL' ? 'denied' : null);
 
-/** 그 포트에 들을 수 있는가 (들어 보고 바로 놓는다). free, 아니면 그 까닭 */
-export function portUse(port: number): Promise<'free' | Refused> {
+/**
+ * 127.0.0.1의 그 포트에 누가 연결을 받는가. macOS·Windows는 다른 프로그램이 0.0.0.0이나 ::에서 듣는 포트에도 127.0.0.1로 듣게 해 주고,
+ * 그 뒤로 127.0.0.1로 오는 연결은 muwi가 받는다 (그 프로그램을 가린다). 그래서 듣기 전에 연결해 본다.
+ * 거절되면 비어 있다. 받거나 답이 없으면(받을 자리가 찬 프로그램) 쓰이고 있다
+ */
+export function answered(port: number, ms = 500): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = net.connect({ port, host: '127.0.0.1' });
+    const done = (yes: boolean) => {
+      socket.destroy();
+      resolve(yes);
+    };
+    socket.setTimeout(ms, () => done(true));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+/** 그 포트에 들을 수 있는가 (누가 받는지 보고, 들어 보고 바로 놓는다). free, 아니면 그 까닭 */
+export async function portUse(port: number): Promise<'free' | Refused> {
+  if (port && (await answered(port))) return 'busy';
   return new Promise(resolve => {
     const probe = net.createServer();
     probe.once('error', (e: NodeJS.ErrnoException) => resolve(refusal(e) ?? 'busy'));
@@ -558,7 +587,7 @@ export function portUse(port: number): Promise<'free' | Refused> {
 
 /** 듣지 못한 포트를 사람에게 알리는 말 */
 export const refusedText = (ports: number[] | number, why: Refused) =>
-  why === 'denied' ? `포트 ${[ports].flat().join(', ')}을 쓸 수 없어요 (권한이 없거나 이 컴퓨터가 예약해 둔 포트예요)` : `포트 ${[ports].flat().join(', ')}을 다른 프로그램이 쓰고 있어요`;
+  why === 'denied' ? `${[ports].flat().join(', ')}번 포트를 쓸 수 없어요 (권한이 없거나 이 컴퓨터가 예약해 둔 포트예요)` : `${[ports].flat().join(', ')}번 포트를 다른 프로그램이 쓰고 있어요`;
 
 /** MUWI_WEB_PORT: 사람이 고른 포트. 주지 않았으면 undefined, 0~65535의 정수가 아니면 null */
 export function chosenPort(given: string | undefined): number | undefined | null {
@@ -572,50 +601,18 @@ export function chosenPort(given: string | undefined): number | undefined | null
 /** 다른 쪽이 잠금을 쥐고 있어서 기다리다 그만뒀다 */
 export class Busy extends Error {}
 
-/** 잠금 파일의 내용. 없으면 null */
-const readLock = (lock: string): string | null => {
-  try {
-    return fs.readFileSync(lock, 'utf8');
-  } catch {
-    return null;
-  }
-};
-
-/** 잡고 있는 동안 잠금의 시각을 이만큼마다 새로 한다. 이보다 훨씬 오래(LOCK_STALE) 그대로인 잠금은 잡은 쪽이 멈춘 것이다 */
-const LOCK_BEAT = 5_000;
-const LOCK_STALE = 30_000;
-
 /**
- * 서버를 띄우거나 끄는 일은 한 번에 하나만 한다 (muwi web 둘, 새 판으로 옮기는 서버와 muwi web이 겹치면 늦은 쪽이 다른 포트로 떠서 주소가 바뀐다).
- * 잡고 있는 동안은 잠금의 시각을 새로 한다 (서버를 바꿔 띄우는 일은 30초를 넘길 수 있다). 잡은 쪽이 끝났거나 멈춰서 남은 잠금
- * (그 pid가 없거나 30초 넘게 그대로)은 치운다. 풀 때와 치울 때는 그 잠금이 읽은 그대로일 때만 지운다 (그사이 다른 쪽이 새로 잡은 것을 지우지 않게).
- * wait 안에 잡지 못하면 Busy
+ * 서버를 띄우거나 끄는 일은 한 번에 하나만 한다 (muwi web 둘, 새 판으로 옮기는 서버와 muwi web이 겹치면 늦은 쪽이 다른 포트로 떠서 주소가 바뀐다.
+ * setup --remove도 같은 잠금을 잡는다: state.ts의 releaseServer). 잡고 있는 동안은 잠금의 시각을 새로 한다 (서버를 바꿔 띄우는 일은 30초를 넘길 수 있다).
+ * 남은 잠금을 치우는 것은 grabLock. wait 안에 잡지 못하면 Busy
  */
 export async function locked<T>(dir: string, fn: () => Promise<T>, wait = 20_000): Promise<T> {
   fs.mkdirSync(dir, { recursive: true });
-  const lock = path.join(dir, '.web.lock');
-  // 한 프로세스 안에서도 잡을 때마다 다르게 적는다
-  const mine = `${process.pid} ${crypto.randomBytes(6).toString('hex')}`;
-  for (const until = Date.now() + wait; ; ) {
-    try {
-      fs.writeFileSync(lock, mine, { flag: 'wx' });
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-    }
-    const held = readLock(lock);
-    if (held === null) continue; // 방금 풀렸다
-    let stale = false;
-    try {
-      const pid = Number(held.split(' ')[0]);
-      stale = (pid > 0 && !alive(pid)) || Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE;
-    } catch {
-      continue; // 방금 풀렸다
-    }
-    if (stale) {
-      if (readLock(lock) === held) fs.rmSync(lock, { force: true });
-    } else if (Date.now() >= until) throw new Busy(lock);
-    else await sleep(100);
+  const lock = lockFile(dir);
+  const mine = lockMark();
+  for (const until = Date.now() + wait; !grabLock(lock, mine); ) {
+    if (Date.now() >= until) throw new Busy(lock);
+    await sleep(100);
   }
   const beat = setInterval(() => {
     try {
@@ -629,12 +626,13 @@ export async function locked<T>(dir: string, fn: () => Promise<T>, wait = 20_000
     return await fn();
   } finally {
     clearInterval(beat);
-    if (readLock(lock) === mine) fs.rmSync(lock, { force: true });
+    releaseLock(lock, mine);
   }
 }
 
-/** 한 포트에 들어 본다. 들으면 ok, 쓰이고 있거나 쓸 수 없는 포트면 그 까닭 */
-function tryListen(server: http.Server, port: number): Promise<'ok' | Refused> {
+/** 한 포트에 들어 본다. 들으면 ok, 쓰이고 있거나(다른 주소에서 듣는 프로그램도: answered) 쓸 수 없는 포트면 그 까닭 */
+async function tryListen(server: http.Server, port: number): Promise<'ok' | Refused> {
+  if (port && (await answered(port))) return 'busy';
   return new Promise((resolve, reject) => {
     const failed = (e: NodeJS.ErrnoException) => {
       server.off('listening', listening);
@@ -763,6 +761,22 @@ export async function waitUp(dir: string, child: ChildProcess, ms = 10_000): Pro
   return null;
 }
 
+/**
+ * 서버 기록이 1MB를 넘으면 비운다. 기록은 muwi web이 서버를 띄울 때만 넘기므로, 스스로 새 판으로 옮기며 오래 도는 서버는 같은 파일에 계속 쓴다.
+ * fd: 서버가 쓰는 기록 (stderr). 파일이 아니면(터미널, 파이프) 두지 않는다. 비웠으면 true
+ */
+export function trimLog(fd = 2, max = 1_000_000): boolean {
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= max) return false;
+    // 기록 파일은 덧붙이기로 열려 있어서 비운 뒤에도 처음부터 이어 쓴다
+    fs.ftruncateSync(fd, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 새 판으로 옮기기를 몇 번까지 해 보나. 실패할 때마다 다음까지의 간격을 두 배로 늘린다 (2분 뒤, 4분 뒤. 세 번째 실패에서 그만) */
 const UPGRADE_TRIES = 3;
 /** 이 서버의 파일이 몇 번 이어서 없으면 끝나나 (npm이 파일을 바꾸는 중일 수 있어서 한 번은 기다린다) */
@@ -853,7 +867,14 @@ async function main(dir: string, probe = false) {
   /** again: 다시 들을 때 그전에 듣던 포트 */
   const start = async (list: number[], strict: boolean, again?: number) => {
     const server = createServer({ dir, token, moving, foreign: file => leave(foreignText(file)) });
-    const port = await listen(server, list, { token, strict });
+    let port: number;
+    try {
+      port = await listen(server, list, { token, strict });
+    } catch (e) {
+      // 듣지 못한 서버의 감시와 타이머를 닫는다 (다시 듣기를 몇 번 해 보는 동안 쌓이지 않게)
+      server.closeAll();
+      throw e;
+    }
     // 듣기 시작한 뒤의 오류(연결을 받지 못함 등)로 서버가 죽지 않게 한다
     server.on('error', e => console.error(`muwi web: ${(e as Error)?.message ?? e}`));
     if (probe) return { server, port };
@@ -866,12 +887,21 @@ async function main(dir: string, probe = false) {
       writeState(dir, state);
     } catch (e) {
       // 처음 뜰 때는 적지 못하면 끝난다 (muwi web이 까닭을 알린다)
-      if (again === undefined) throw e;
+      if (again === undefined) {
+        server.closeAll();
+        throw e;
+      }
       console.error(`muwi web: ${stateFile(dir)}에 적지 못했어요 (${(e as Error)?.message ?? e}). 듣기는 이어 가고 다음 확인에서 다시 적어요`);
       unsaved = { state, seen };
     }
     return { server, port };
   };
+  // 페이지 파일을 내놓지 못하면 들어도 페이지가 뜨지 않는다: 뜨지 않는다 (뜨는지 볼 때와 새 판으로 옮길 때 잘 돌던 서버를 이 판으로 바꾸지 않게)
+  const lack = pagesMissing();
+  if (lack.length) {
+    console.error(`muwi web: 이 판의 페이지 파일(${lack.join(', ')})을 내놓지 못해서 뜨지 않아요`);
+    process.exit(1);
+  }
   let now: { server: http.Server & { closeAll(): void }; port: number };
   try {
     now = await start(probe ? [0] : ports, !probe && chosen !== undefined && chosen !== 0);
@@ -885,7 +915,7 @@ async function main(dir: string, probe = false) {
     process.exit(0);
   }
   // 떠 있던 서버의 포트를 그사이 다른 프로그램이 잡았다: 열어 둔 페이지의 주소가 바뀐다
-  if (keep && now.port !== keep) console.error(`muwi web: 떠 있던 서버의 포트 ${keep}을 다른 프로그램이 잡아서 ${now.port}로 떴어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
+  if (keep && now.port !== keep) console.error(`muwi web: 떠 있던 서버의 ${keep}번 포트를 다른 프로그램이 잡아서 ${now.port}번 포트로 떴어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
   function quit() {
     now.server.closeAll();
     process.exit(0);
@@ -900,6 +930,7 @@ async function main(dir: string, probe = false) {
   const check = async () => {
     const began = Date.now();
     if (busy) return;
+    if (trimLog()) console.error(`muwi web: 기록이 1MB를 넘어서 비웠어요`);
     // 읽지 못했으면(Windows에서 백신이나 색인이 잠깐 잡았다) 끝내지 않고 다음 확인에서 다시 본다.
     // 다른 쪽이 적은 것(다른 서버, muwi web stop)이나 없어진 것만 끝낼 까닭이다
     const text = stateText(dir);
@@ -982,7 +1013,7 @@ async function main(dir: string, probe = false) {
             : `muwi web: ${latest} 판의 서버가 뜨지 않아서 ${VERSION} 판이 계속 들어요. ${2 ** count}분 뒤에 다시 해 봐요`,
         );
         now = await listenAgain(port);
-        if (now.port !== port) console.error(`muwi web: 포트 ${port}으로 다시 듣지 못해서 ${now.port}로 다시 들어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
+        if (now.port !== port) console.error(`muwi web: ${port}번 포트로 다시 듣지 못해서 ${now.port}번 포트로 다시 들어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
         return 'stay';
       }, 0);
       if (next === 'up') {

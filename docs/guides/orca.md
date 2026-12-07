@@ -64,7 +64,7 @@ Both apps are recorded in `~/.muwi/setup.json`, so every `muwi` command, hook an
 - `muwi run` opens the new session in the app whose terminal you ran it from.
 - Commands on an existing session (`muwi peek`, `tell`, `tidy`, `resume`) go to the app that session lives in.
 - If one app is closed, muwi treats its sessions as unknown, not as closed.
-- `muwi update` upgrades both packages to the same version.
+- `muwi update` upgrades both packages to the same version. If you update one with npm yourself, update the other too, or run the updated package's setup (`muwi setup` or `muwi-orca setup`): `~/.local/bin/muwi` and the hooks run on the core of the package that setup put first.
 - `~/.local/bin/muwi` and the AI-tool hooks know both packages' cores. If you remove one package, they keep running on the other one, and the next session start re-runs setup from it.
 
 ## Remove
