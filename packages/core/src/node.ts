@@ -25,10 +25,11 @@ function startingFor(list: PendingStart[], work: string, id: string, sub: boolea
  *   - 서브에이전트가 맡은 노드의 상태를 적는다
  * 서브에이전트의 명령은 부모 세션이 붙은 작업을 바꾸지 않고, 부모에게 갈 말(바뀐 지침)을 받지 않는다
  */
-export function fromSubagent(dir: string, work: string, id: string, key: string | null, sub = false): boolean {
+export function fromSubagent(dir: string, work: string, id: string, key: string | null, sub = false, start = true): boolean {
   if (sub) return true;
-  // 이 시작을 훅이 적어 뒀으면 그것이 누구의 명령인지 안다 (세션 자신의 것이면, 앞 회차를 서브에이전트가 시작했어도 세션이 이어받는 것이다)
-  const pending = key ? startingFor(pendingStarts(dir, key), work, id, false)[0] : undefined;
+  // 이 시작을 훅이 적어 뒀으면 그것이 누구의 명령인지 안다 (세션 자신의 것이면, 앞 회차를 서브에이전트가 시작했어도 세션이 이어받는 것이다).
+  // 시작이 아니면(끝내기, 기다리기) 보지 않는다: 같은 노드를 시작하겠다고 남긴 서브에이전트의 항목이 남아 있어도 세션 자신이 끝낸 것을 서브에이전트의 것으로 읽지 않게
+  const pending = key && start ? startingFor(pendingStarts(dir, key), work, id, false)[0] : undefined;
   if (pending) return Boolean(pending.agent);
   const by = readPlan(dir, work)?.nodes.find(n => n.id === id)?.by;
   return Boolean(by?.agent && by.session === key);
@@ -59,10 +60,15 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   // 항목은 가져간다(지운다): 같은 노드를 둘이 동시에 시작해도 하나씩 가진다. 작업을 모르고 적은 항목(*)은 반복문의 다음 시작도 쓰므로 두고 쓴다
   const session = key ? readSession(dir, key) : null;
   const candidates = status === 'doing' && key ? startingFor(pendingStarts(dir, key), work, id, Boolean(o.sub)) : [];
-  const pending = candidates.find(s => s.work === ANY_WORK || takeStarting(s.file));
-  const hooked = pending?.agent;
   // 같은 노드를 시작하겠다고 남긴 서브에이전트가 여럿이면 이 명령이 그중 누구의 것인지 모른다 (명령은 남긴 순서대로 실행되지 않는다:
-  // 앞의 것이 권한 확인을 기다리거나 앞 명령이 오래 걸린다). 먼저 남긴 쪽의 것으로 적고, 나머지도 함께 적어 둔다 (그중 하나라도 돌면 멈춤이 아니다)
+  // 앞의 것이 권한 확인을 기다리거나 앞 명령이 오래 걸린다). 먼저 남긴 쪽의 것으로 적고, 나머지도 함께 적어 둔다 (그중 하나라도 돌면 멈춤이 아니다).
+  // 그때는 항목을 가져가지 않는다: 남의 항목을 가져가면 그쪽의 시작이 항목 없이 세션의 것으로 적힌다. 이 명령의 항목은 명령이 끝나면 훅이 버리고,
+  // 남은 쪽의 명령이 실행될 때는 항목이 그쪽 것 하나뿐이라 그쪽의 것으로 적는다
+  // 여럿인지는 첫 항목과 같은 자리(그 작업, 또는 *)의 항목으로 본다: 그 작업을 밝힌 항목이 하나면 그것을 쓴다 (* 항목은 가져가지 않는다)
+  const first = candidates[0];
+  const unsure = Boolean(first?.agent) && new Set(candidates.flatMap(s => (s.agent && s.work === first.work ? [s.agent] : []))).size > 1;
+  const pending = unsure ? first : candidates.find(s => s.work === ANY_WORK || takeStarting(s.file));
+  const hooked = pending?.agent;
   const maybe = hooked ? [...new Set(candidates.flatMap(s => (s.agent && s.agent !== hooked ? [s.agent] : [])))] : [];
   const declared = status === 'doing' && o.sub && !hooked;
 

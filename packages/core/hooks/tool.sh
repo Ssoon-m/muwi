@@ -62,22 +62,32 @@ unseen() {
   find "$mark" -mmin +10 -exec touch -c {} + 2>/dev/null
   return 1
 }
-# Claude Code가 준 셸 명령 (tool_input의 command 값. 찾지 못하면 tool_input 뒤 전부)을 c에 둔다.
+# Claude Code가 준 셸 명령 (tool_input의 command 값. 찾지 못하면 tool_input 뒤 전부)을 c에 둔다. muwi와 start가 함께 들지 않은 입력이면 비워 둔다.
 # 값의 끝은 다음 키가 시작하는 '","'나 tool_input이 끝나고 다음 키가 오는 '"},"'에서 자른다. 명령 안의 따옴표는 \"로 오므로 이 두 글자열은 명령 안에 나올 수 없다
-# ('"}'는 명령 안의 \"}에도 들어 있어서 자르지 않는다. 명령이 마지막 값이면 뒤에 '"}}' 따위가 남을 뿐이다)
+# ('"}'는 명령 안의 \"}에도 들어 있어서 자르지 않는다. 명령이 마지막 값이면 뒤에 '"}}' 따위가 남을 뿐이다).
+# 자르기는 awk로 한 번 훑는다: macOS의 sh(bash)에서 뒤를 잘라 내는 ${c%%…*}는 긴 명령(리뷰를 적는 heredoc)에서 길이의 제곱으로 느려진다 (250KB에 수 초)
 command_text() {
-  c=${payload#*'"tool_input"'}
-  c=${c#*'"command"'}
-  c=${c%%'","'*}
-  c=${c%%'"},"'*}
+  c=
+  case "$payload" in *muwi*) ;; *) return ;; esac
+  case "$payload" in *start*) ;; *) return ;; esac
+  c=$(printf '%s\n' "$payload" | LC_ALL=C awk '
+    { s = (NR > 1) ? s "\n" $0 : $0 }
+    END {
+      i = index(s, "\"tool_input\""); if (i) s = substr(s, i + 12)
+      i = index(s, "\"command\""); if (i) s = substr(s, i + 9)
+      i = index(s, "\",\""); if (i) s = substr(s, 1, i - 1)
+      i = index(s, "\"},\""); if (i) s = substr(s, 1, i - 1)
+      print s
+    }')
 }
 # 노드를 시작할 수 있는 명령인가: 명령 낱말 muwi 뒤에 node와 낱말 start가 있다 (muwi node <id> start), 또는 옛 꼴 muwi start.
-# 경로의 muwi(cd ~/work/muwi && pnpm start)는 아니다: muwi 바로 뒤에 빈칸이 와야 한다. 글자에 붙은 start(restart, startingKey)도 아니다.
+# 경로의 muwi(cd ~/work/muwi && pnpm start)는 아니다: muwi 바로 뒤에 빈칸이 와야 하고, muwi와 node 사이에 명령을 잇는 글자(; & |)가 없어야 한다
+# (cd ~/muwi && node scripts/start.js). 글자에 붙은 start(restart, startingKey)도 아니다.
 # 명령은 JSON 그대로라 탭은 \t, 따옴표는 \"로, 줄 이음은 \\\n으로 온다: 탭 뒤의 낱말("muwi\tnode", 줄 이음 뒤의 start),
 # 따옴표 친 경로("$HOME/.local/bin/muwi" node …, '/usr/local/bin/muwi' node …), muwi 바로 뒤의 줄 이음도 본다.
 # sh의 패턴(*…*…*)은 긴 명령(체크리스트를 적는 heredoc, 이어 붙인 muwi 명령)에서 되짚느라 길이의 세제곱으로 느려진다:
 # muwi와 start가 함께 든 명령만 grep -E(되짚지 않는다)로 한 번 본다. 바이트로 본다 (로캘이 바이트를 글자로 읽지 못해도 실패하지 않게)
-START_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+(.*node.*([^A-Za-z0-9_]|\\[nt])start([^A-Za-z0-9_]|$)|start([ 	]|\\t))'
+START_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+([^;&|]*node.*([^A-Za-z0-9_]|\\[nt])start([^A-Za-z0-9_]|$)|start([ 	]|\\t))'
 starts() {
   case "$1" in *muwi*) ;; *) return 1 ;; esac
   case "$1" in *start*) ;; *) return 1 ;; esac
@@ -102,25 +112,24 @@ pending() {
     [ -e "$f" ] || return 1
     break
   done
-  # 명령 하나가 끝났으면(PostToolUse, PostToolUseFailure) 그 명령이 남긴 항목이 있을 때만 넘긴다: 다른 명령의 항목(뒤로 간 명령,
-  # 서브에이전트가 도는 동안의 것)이 오래 남아 있어도 셸 명령마다 Node를 띄우지 않게. 명령 id는 맨 위의 "tool_use_id" 하나다
-  # (명령과 출력 안의 따옴표는 \"로 오므로 그 안의 글은 걸리지 않는다). 하나로 찾지 못하면 넘긴다. 출력이 길어도 한 번 훑게 grep으로 찾는다
+  # 사람이 세션의 차례를 끊었으면(Interrupt) muwi는 세션 자신이 남긴 항목만 버린다: 그것(agent가 없는 항목)이 있을 때만 넘긴다
   case "$payload" in
-    *'"hook_event_name":"PostToolUse'*)
-      u=$(printf '%s\n' "$payload" | LC_ALL=C grep -o '"tool_use_id":"[A-Za-z0-9_-]*"' | sort -u)
-      case "$u" in
-        '"tool_use_id":"'?*'"')
-          case "$u" in *"
-"*) return 0 ;; esac
-          u=${u#'"tool_use_id":"'}
-          u=${u%'"'}
-          LC_ALL=C grep -qF "\"use\":\"$u\"" "$folder/"* 2>/dev/null
-          return
-          ;;
-      esac
+    *'"hook_event_name":"Interrupt"'*)
+      [ -n "$(LC_ALL=C grep -L '"agent":' "$folder/"* 2>/dev/null)" ]
+      return
       ;;
   esac
-  return 0
+  # 명령이 끝났거나(PostToolUse, PostToolUseFailure, PermissionDenied) 한 묶음의 도구 호출이 끝났으면(PostToolBatch) 그 명령들이 남긴 항목이 있을 때만 넘긴다:
+  # 다른 명령의 항목(뒤로 간 명령, 권한 확인을 기다리는 서브에이전트의 것)이 오래 남아 있어도 도구를 쓸 때마다 Node를 띄우지 않게.
+  # 명령 id는 "tool_use_id"들이다 (명령과 출력 안의 따옴표는 \"로 오므로 그 안의 글은 걸리지 않는다). 하나도 찾지 못하면 넘긴다. 출력이 길어도 한 번 훑게 grep으로 찾는다
+  u=$(printf '%s\n' "$payload" | LC_ALL=C grep -o '"tool_use_id":"[A-Za-z0-9_-]*"' | sort -u)
+  [ -n "$u" ] || return 0
+  for id in $u; do
+    id=${id#'"tool_use_id":"'}
+    id=${id%'"'}
+    LC_ALL=C grep -qF "\"use\":\"$id\"" "$folder/"* 2>/dev/null && return 0
+  done
+  return 1
 }
 case "${1:-}" in
   command | guard)

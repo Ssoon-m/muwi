@@ -457,7 +457,7 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   const work = resolveWork(a, dir);
   const key = sessionKey();
   // 서브에이전트가 실행한 명령이면 부모 세션이 붙은 작업을 바꾸지 않는다 (--work를 붙여 적어도). 부모에게 갈 말도 받지 않는다
-  const sub = fromSubagent(dir, work, id, key, Boolean(a.flags.sub));
+  const sub = fromSubagent(dir, work, id, key, Boolean(a.flags.sub), status === 'doing');
   const why = str(a, 'why')?.trim() || undefined;
   const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), ...(why ? { why } : {}) });
   if (!result) {
@@ -485,7 +485,7 @@ function cmdBg(id: string, text: string | undefined, a: Args, dir: string) {
   const work = resolveWork(a, dir);
   const key = sessionKey();
   // 서브에이전트가 적었으면 부모에게 갈 말(바뀐 지침)을 받지 않는다
-  if (fromSubagent(dir, work, id, key, Boolean(a.flags.sub))) bySubagent = true;
+  if (fromSubagent(dir, work, id, key, Boolean(a.flags.sub), false)) bySubagent = true;
   const result = markBg(dir, work, id, note, key);
   if (result === 'missing') {
     const plan = needPlan(dir, work);
