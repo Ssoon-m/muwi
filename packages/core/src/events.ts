@@ -204,13 +204,20 @@ function simpleCommands(command: string): string[][] {
 }
 
 /** muwi 앞에 와도 그 명령을 muwi로 실행하는 낱말 (반복문·조건문의 낱말, 감싸 실행하는 명령) */
-const LEADS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'sudo', 'npx', 'timeout', 'pnpm', 'dlx', 'yarn', 'bunx', 'xargs']);
+const LEADS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'env', 'command', 'exec', 'time', 'nohup', 'setsid', 'nice', 'stdbuf', 'caffeinate', 'sudo', 'npx', 'timeout', 'pnpm', 'dlx', 'yarn', 'bunx', 'xargs']);
 /** 반복문·조건문의 낱말: 그 뒤가 단순 명령의 처음이다 (do for …) */
 const KEYWORDS = new Set(['do', 'then', 'else', 'elif', '{', '!']);
-/** muwi 앞의 낱말들이 그 명령을 muwi로 실행하나: 위 낱말, 그 옵션(-y, -n 10, -I{}), 변수 주기(MUWI_WORK=…), 시간(timeout 10s) */
-const leadsTo = (words: string[]) => words.every(w => LEADS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w.startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(w));
+/** muwi 앞의 낱말들이 그 명령을 muwi로 실행하나: 위 낱말, 그 옵션(-y, -I{})과 짧은 옵션의 값(env -u X, nice -n 10), 변수 주기(MUWI_WORK=…), 시간(timeout 10s) */
+const leadsTo = (words: string[]) =>
+  words.every((w, i) => LEADS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w.startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(w) || (i > 0 && /^-[A-Za-z]$/.test(words[i - 1]) && LEADS.has(words[0])));
 /** 셸을 새로 띄워 명령 글을 실행한다 (sh -c '…', bash -lc "…"). 그 글도 읽는다 */
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
+/**
+ * 명령의 일부를 셸에서 떼어 내 뒤에서 돌린다 (홀로 쓴 &, nohup·setsid·disown). 도구 호출이 끝난 뒤에도 돌아서, 그 안의 시작은 호출이 끝난 뒤에 실행될 수 있다.
+ * 어느 부분을 떼어 냈는지는 가르지 않고, 글자 안의 &도 그렇게 본다 (항목을 더 오래 두는 쪽으로 틀린다)
+ */
+export const detachedIn = (command: unknown) =>
+  typeof command === 'string' && (/(^|[^&|<>])&(?![&>])/.test(command) || /(^|[\s;&|(`])(nohup|setsid|disown)(?=[\s;&|)]|$)/.test(command));
 /** 명령을 보고 알 수 없는 값 (변수, 명령 치환, xargs가 채우는 {}) */
 const unknown = (v: string) => v.includes('$') || v.includes('`') || v.includes('{}');
 /** 낱말들 중 마지막 MUWI_WORK= 값. 비어 있으면 주지 않은 것이다 (muwi는 빈 MUWI_WORK를 보지 않는다) */
@@ -425,7 +432,7 @@ export type Happened = {
    * 셸 명령이 끝났다 (실패했거나 거절돼 실행되지 않은 것도). background: 뒤로 갔다 (뒤에서 돌게 띄웠다, 도는 중에 옮겨졌다. 명령은 아직 돈다),
    * task: 뒤로 간 그 일의 id
    */
-  | { kind: 'after-command'; use?: string; background?: true; task?: string }
+  | { kind: 'after-command'; use?: string; background?: true; task?: string; ran?: true }
   /** 한 묶음의 도구 호출이 다 끝났다 (끝을 알리는 훅이 오지 않는 것: 사람이 거절했다, 다른 훅이 막았다). uses: 그 묶음의 셸 명령의 도구 호출 id들 */
   | { kind: 'after-batch'; uses: string[] }
   /** 사람이 세션의 차례를 끊었다 (Esc, 권한 확인에서 거절). 그 차례에 실행하려던 명령은 끝났다 */
@@ -480,7 +487,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
         // 작업을 변수로 줬으면 작업을 모르는 것으로 적는다 (반복문이면 그 노드를 여러 작업에서 시작한다)
         const joined = s.joined === null ? ANY_WORK : s.joined;
         const w = s.anyWork ? ANY_WORK : (s.work ?? (env.MUWI_WORK || undefined) ?? joined ?? attached);
-        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node, ...(h.use ? { use: h.use } : {}), ...(h.background ? { bg: true as const } : {}) }] : [];
+        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node, ...(h.use ? { use: h.use } : {}), ...(h.background || (agent && detachedIn(h.command)) ? { bg: true as const } : {}) }] : [];
       });
       if (list.length) addStarting(dir, key, list);
     }
@@ -490,9 +497,10 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
   if (h.kind === 'after-command') {
     // 명령이 끝났다: 그 명령이 남긴 "곧 시작한다" 중 쓰지 않은 것(시작이 실행되지 않았다, 반복문의 *)을 버린다.
     // 뒤로 간 명령은 아직 돈다: 표시를 남겨 두고 쓴다 (세션 자신의 것은 그 일이 끝났다고 알 때나 10분, 서브에이전트의 것은 그 서브에이전트가 도는 동안)
+    // 서브에이전트가 셸에서 떼어 낸 명령(&, nohup)은 호출이 끝난 뒤에도 돈다: 실행됐으면(ran) 그 항목을 그 서브에이전트가 끝날 때까지 둔다
     if (key && h.use) {
       if (h.background) markBackground(dir, key, h.use, h.task);
-      else dropStarting(dir, key, { use: h.use });
+      else dropStarting(dir, key, { use: h.use, ...(h.ran ? { keepBackground: true as const } : {}) });
     }
     return {};
   }

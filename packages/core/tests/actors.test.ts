@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { handleHook, nodeStartsIn } from '../src/hook.ts';
+import { detachedIn } from '../src/events.ts';
 import { fromSubagent, markNode } from '../src/node.ts';
 import { parsePlan, diffPlan, carryStatus, addNode } from '../src/plan.ts';
 import { addStarting, agentName, attach, clearAgents, markAgent, pendingStarts, pruneAgents, readSession, runningAgents, touchSession } from '../src/session.ts';
@@ -301,6 +302,10 @@ test('명령에서 노드 시작을 읽는다', () => {
   assert.deepEqual(nodeStartsIn('muwi node review start'), [{ node: 'review' }]);
   assert.deepEqual(nodeStartsIn('cd x && /p/bin/muwi node "r-1" start --work shop-1 && ls'), [{ node: 'r-1', work: 'shop-1' }]);
   assert.deepEqual(nodeStartsIn('muwi start impl --work=w2'), [{ node: 'impl', work: 'w2' }]);
+  // 짧은 옵션의 값을 받는 명령을 거쳐 실행한다
+  assert.deepEqual(nodeStartsIn('env -u X muwi node a start'), [{ node: 'a' }]);
+  assert.deepEqual(nodeStartsIn('stdbuf -oL muwi node a start; caffeinate -i muwi node b start --work w; nice -n 10 muwi node c start'), [{ node: 'a' }, { node: 'b', work: 'w' }, { node: 'c', joined: 'w' }]);
+  assert.deepEqual(nodeStartsIn('grep -e muwi node a start'), []);
   // 한 명령으로 여러 작업의 노드를 시작한다. --work는 그 시작의 것만 본다
   assert.deepEqual(nodeStartsIn('muwi node check start --sub --work a; muwi node check start --sub --work b && muwi node impl start'), [
     { node: 'check', work: 'a' },
@@ -732,6 +737,20 @@ test('뜰 때의 훅(SubagentStart)이 오지 않아도, 서브에이전트가 �
   assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], [undefined, true]);
   at(4); s.sub.stop('ag2');
   assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], ['stopped', undefined]);
+});
+
+test('같은 회차를 다른 세션이 이어받았으면, 넘겨준 세션의 서브에이전트는 그 노드의 멈춤을 가리지 않는다', () => {
+  const s = setup([{ id: 'a' }]);
+  writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'b', title: 'b', after: [], status: 'todo' }] });
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.node('a', 'doing', 'lead'); s.sub.start('agA');
+  // s2가 같은 회차를 이어받고, lead는 w2로 가서 그 서브에이전트를 계속 돌린다
+  at(2); s.hook({ hook_event_name: 'UserPromptSubmit' }, 'record', 's2'); s.node('a', 'doing', 's2');
+  at(3); assert.ok(markNode(s.dir, 'w2', 'b', 'doing', undefined, 'lead', ENV)); attach(s.dir, 'lead', 'w2', ENV);
+  at(4); s.hook({ hook_event_name: 'Stop' }, 'record', 's2');
+  assert.deepEqual([s.of('a').quiet, s.of('a').subLive, s.view().state], ['stopped', undefined, 'waiting']);
+  // 이어받은 세션의 서브에이전트가 돌면 멈춤이 아니다
+  at(5); s.sub.start('agB', 's2');
+  assert.deepEqual([s.of('a').quiet, s.of('a').subLive, s.view().state], [undefined, true, 'doing']);
 });
 
 test('세션이 끝나면 그 세션의 서브에이전트 표시를 지운다. 오래된 표시는 board가 치운다', () => {
@@ -1634,6 +1653,7 @@ test('뒤로 옮겨진 명령의 시작은 그 명령이 도는 동안 두고, �
   // 세션 자신의 시작을 거절해 차례가 끊겼다. 뒤에서 돌게 띄운 명령의 것은 둔다
   before('muwi node a start', 'tu3');
   before('sleep 9 && muwi node c start', 'tu4', undefined, { run_in_background: true });
+  after('PostToolUse', 'tu4', undefined, { tool_input: { command: 'x', run_in_background: true }, tool_response: { backgroundTaskId: 'bash-4' } });
   s.hook({ hook_event_name: 'Interrupt', source: 'user', reason: 'permission_denied' }, 'after');
   assert.deepEqual(starting(s.dir, 'lead'), ['w1/c:self']);
   // 그 노드를 서브에이전트가 시작하면 그 서브에이전트의 것이다
@@ -1642,13 +1662,68 @@ test('뒤로 옮겨진 명령의 시작은 그 명령이 도는 동안 두고, �
   assert.equal(byOf('a'), 'ag1');
   after('PostToolUse', 'tu5', 'ag1');
   // 뒤로 간 세션 자신의 명령: 차례 끝에 도구가 알려 주는 도는 일 목록에 있으면 두고, 없으면(시작에 닿기 전에 끝났다) 버린다
-  after('PostToolUse', 'tu4', undefined, { tool_input: { command: 'x', run_in_background: true }, tool_response: { backgroundTaskId: 'bash-4' } });
   const task = (id: string, type: string) => ({ id, type, status: 'running', description: 'd' });
   s.hook({ hook_event_name: 'Stop', background_tasks: [task('bash-4', 'shell'), task('ag1', 'subagent')] });
   assert.deepEqual(starting(s.dir, 'lead'), ['w1/c:self']);
   s.hook({ hook_event_name: 'Stop', background_tasks: [task('ag1', 'subagent')] });
   assert.deepEqual(starting(s.dir, 'lead'), []);
   assert.deepEqual(runningAgents(s.dir, 'lead'), ['ag1']);
+});
+
+test('뒤에서 돌게 부른 명령을 사람이 거절했으면(띄운 뒤의 훅이 없다) 그 시작은 묶음 끝·끊김·차례 끝에 버린다. 뒤에 서브에이전트가 같은 노드를 시작하면 그 서브에이전트의 것이다', () => {
+  for (const end of ['PostToolBatch', 'Interrupt', 'Stop']) {
+    const s = setup([{ id: 'rev' }]);
+    at(1);
+    s.hook({ hook_event_name: 'UserPromptSubmit' });
+    s.hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'muwi node rev start && pnpm e2e', run_in_background: true }, tool_use_id: 'toolu_bg' }, 'command');
+    assert.deepEqual(starting(s.dir, 'lead'), ['w1/rev:self'], end);
+    if (end === 'PostToolBatch') s.hook({ hook_event_name: 'PostToolBatch', tool_calls: [{ tool_name: 'Bash', tool_input: { command: 'x' }, tool_use_id: 'toolu_bg' }] }, 'after');
+    else if (end === 'Interrupt') s.hook({ hook_event_name: 'Interrupt', source: 'user', reason: 'permission_denied' }, 'after');
+    else s.hook({ hook_event_name: 'Stop' });
+    assert.deepEqual(starting(s.dir, 'lead'), [], end);
+    s.sub.start('agR');
+    s.sub.runs('agR', 'muwi node rev start');
+    assert.ok(markNode(s.dir, 'w1', 'rev', 'doing', undefined, 'lead', ENV));
+    assert.equal(readPlan(s.dir, 'w1')!.nodes[0].by?.agent, 'agR', end);
+  }
+});
+
+test('서브에이전트가 셸에서 떼어 낸(&, nohup) 명령의 시작은 도구 호출이 끝나도 그 서브에이전트의 것이다 (부모 세션을 그 작업에 붙이지 않는다)', () => {
+  assert.deepEqual(
+    ['x &', 'nohup x', 'setsid -f x', 'a & b', '(muwi node a start) &', 'x; disown', 'x&'].map(detachedIn),
+    [true, true, true, true, true, true, true],
+  );
+  assert.deepEqual(
+    ['a && b', 'x 2>&1', 'x &> log', 'x >&2', 'a |& b', 'muwi node a start', 'nohupx', 'echo nohup-ish'].map(detachedIn),
+    [false, false, false, false, false, false, false, false],
+  );
+  const s = setup([{ id: 'a' }]);
+  writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'e2e', title: 'e2e', after: [], status: 'todo' }] });
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.node('a', 'doing', 'lead');
+  s.sub.start('agB');
+  const command = 'nohup sh -c "pnpm build && muwi node e2e start --work w2 && pnpm e2e" > e2e.log 2>&1 &';
+  const call = { tool_name: 'Bash', tool_input: { command }, tool_use_id: 'tuB', agent_id: 'agB' };
+  s.hook({ hook_event_name: 'PreToolUse', ...call }, 'command');
+  s.hook({ hook_event_name: 'PostToolUse', ...call, tool_response: { stdout: '' } }, 'after');
+  s.hook({ hook_event_name: 'PostToolBatch', tool_calls: [{ ...call, agent_id: undefined }], agent_id: 'agB' }, 'after');
+  assert.deepEqual(starting(s.dir, 'lead'), ['w2/e2e']);
+  // 빌드가 끝난 뒤 실행된 시작은 그 서브에이전트의 것이다
+  assert.equal(fromSubagent(s.dir, 'w2', 'e2e', 'lead'), true);
+  assert.ok(markNode(s.dir, 'w2', 'e2e', 'doing', undefined, 'lead', ENV));
+  assert.equal(readPlan(s.dir, 'w2')!.nodes[0].by?.agent, 'agB');
+  // 쓰지 않은 것은 그 서브에이전트가 끝날 때 지운다
+  s.hook({ hook_event_name: 'PreToolUse', ...call, tool_use_id: 'tuC' }, 'command');
+  s.hook({ hook_event_name: 'PostToolUse', ...call, tool_use_id: 'tuC' }, 'after');
+  assert.deepEqual(starting(s.dir, 'lead'), ['w2/e2e']);
+  s.sub.stop('agB');
+  assert.deepEqual(starting(s.dir, 'lead'), []);
+  // 세션 자신의 것과 떼어 내지 않은 서브에이전트의 것은 명령이 끝나면 지운다
+  s.sub.start('agC');
+  s.hook({ hook_event_name: 'PreToolUse', ...call, tool_input: { command: 'false && muwi node e2e start --work w2' }, tool_use_id: 'tuD', agent_id: 'agC' }, 'command');
+  s.hook({ hook_event_name: 'PreToolUse', ...call, tool_use_id: 'tuE', agent_id: undefined }, 'command');
+  s.hook({ hook_event_name: 'PostToolUseFailure', ...call, tool_use_id: 'tuD', agent_id: 'agC' }, 'after');
+  s.hook({ hook_event_name: 'PostToolUse', ...call, tool_use_id: 'tuE', agent_id: undefined }, 'after');
+  assert.deepEqual(starting(s.dir, 'lead'), []);
 });
 
 test('세션이 차례를 마칠 때 도구가 알려 준 뒤에서 도는 일 목록에 없는 서브에이전트는 끝난 것으로 적고(끝은 한 번), 끝난 서브에이전트의 명령 훅이 늦게 와도 되살리지 않는다', () => {

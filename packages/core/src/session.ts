@@ -321,13 +321,20 @@ export function markBackground(dir: string, key: string, use: string, task?: str
   }
 }
 
-const backgrounded = (dir: string, key: string, s: Starting) => Boolean(s.bg || (s.use && fs.existsSync(bgFile(dir, key, s.use))));
+/**
+ * 그 항목의 명령이 뒤로 갔다. 명령의 끝을 알려 주는 도구(use가 있다)는 띄운 뒤의 훅이 남긴 표시(.bg-<use>)로만 본다:
+ * 뒤에서 돌게 부른 명령도 사람이 거절했으면 뜨지 않았다 (그 항목이 차례 끝에 지워지게).
+ * 다만 서브에이전트가 뒤로 보낸 명령(셸에서 &·nohup으로 떼어 냈다, 뒤에서 돌게 불렀다)의 것은 그 서브에이전트가 끝날 때까지 둔다:
+ * 떼어 낸 명령은 도구 호출이 끝난 뒤에 돈다. 끝을 알려 주지 않는 도구는 부를 때 적은 것(bg)으로 본다
+ */
+const backgrounded = (dir: string, key: string, s: Starting) => (s.use ? Boolean(s.agent && s.bg) || fs.existsSync(bgFile(dir, key, s.use)) : Boolean(s.bg));
 
 /**
  * 쓰지 않은 "곧 시작한다"를 버린다. 남겨 두면 같은 id의 노드를 다른 쪽이 시작할 때 그 쪽의 것으로 적힌다.
  *   agent: 끝난 서브에이전트가 남긴 것 (실행되지 않은 muwi node … start)
  *   use: 끝난 명령이 남긴 것 (그 명령의 도구 호출 id. 시작이 실행되지 않았거나, 반복문이 남긴 *). 그 명령의 뒤로 간 표시도 지운다.
- *     keepBackground: 도구 호출이 끝났다는 것만 안다 (한 묶음의 도구 호출이 다 끝났다). 뒤로 간 명령의 것은 둔다
+ *     keepBackground: 명령이 실행됐거나(서브에이전트가 셸에서 떼어 낸 명령은 아직 돈다) 도구 호출이 끝났다는 것만 안다 (한 묶음의 도구 호출이 다 끝났다).
+ *       뒤로 간 명령의 것은 둔다
  *   self: 세션 자신이 남긴 것 중 뒤로 간 명령의 것이 아닌 것 (세션이 차례를 마쳤거나 끊겼으면 그 명령들은 끝났다. 끝을 알려 주지 않는 도구와 거절을 위해)
  */
 export function dropStarting(dir: string, key: string, which: { agent?: string; use?: string; keepBackground?: true; self?: true }) {

@@ -123,7 +123,7 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
     // 띄우지 못했으면(실패, 거절) 끝난 것이다
     const task = event === 'PostToolUse' && typeof payload.tool_response?.backgroundTaskId === 'string' && payload.tool_response.backgroundTaskId ? (payload.tool_response.backgroundTaskId as string) : undefined;
     const background = event === 'PostToolUse' && (bg || Boolean(task));
-    return { ...who, kind: 'after-command', ...(use ? { use } : {}), ...(background ? { background: true as const } : {}), ...(task ? { task } : {}) };
+    return { ...who, kind: 'after-command', ...(use ? { use } : {}), ...(background ? { background: true as const } : {}), ...(task ? { task } : {}), ...(event === 'PostToolUse' ? { ran: true as const } : {}) };
   }
 
   if (event === 'SessionStart') return { ...who, kind: 'session-start', ...(payload.source === 'compact' ? { resumed: 'compact' as const } : {}) };

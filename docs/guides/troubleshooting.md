@@ -89,6 +89,10 @@ hc exec '$HOME/.local/bin/muwi --version'
 
 훅이 돌지 않은 세션에서는 누가 했는지 알 수 없습니다. 이때는 계획과 다르다고 하지 않고 노드의 기록에 "Hooks didn't run in this session, so it couldn't be checked against the plan"이라고 나옵니다.
 
+## Claude Code가 "Interrupt"를 모르는 훅이라고 경고할 때
+
+muwi는 사람이 권한 확인에서 명령을 거절해 차례가 끊긴 것을 알려고 Claude Code의 `Interrupt` 훅을 넣습니다. 이 훅을 모르는 오래된 Claude Code는 설정을 읽을 때 경고하고 그 훅만 넘깁니다. 나머지 기록은 그대로 됩니다. 거절된 노드 시작의 흔적은 세션이 다음 차례를 마칠 때 지워집니다 (그 전에 서브에이전트가 같은 노드를 시작하면 세션의 것으로 적힐 수 있습니다). Claude Code를 올리면 경고가 사라집니다.
+
 ## 새 세션이 떴는데 진행되지 않을 때
 
 새 세션이 처음 보는 폴더에서 뜨면 폴더 신뢰 확인에서 멈춥니다. 카드에 "Session needs input"이 나옵니다.

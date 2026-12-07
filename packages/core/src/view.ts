@@ -462,10 +462,15 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     // 어느 노드를 돕는지는 따지지 않는다: 뜰 때 하던 노드로 짐작한 것이 틀릴 수 있다 (노드 여럿, 이어 시킨 서브에이전트)
     // 서브에이전트 여럿이 같은 회차를 시작했으면(같은 노드를 나눠 맡은 리뷰어들) 그중 하나라도 돌면 멈춘 것이 아니다
     // 세션이 직접 시작한 회차는 서브에이전트가 같은 회차를 이어 시작했어도 그 세션의 것이기도 하다: 그 세션이 띄운 서브에이전트가 하나라도 돌면 멈춘 것이 아니다
-    const doers = list[list.length - 1]?.doers ?? [];
+    // 지금 그 노드를 하는 세션(마지막으로 시작한 쪽의 세션)의 것만 본다: 같은 회차를 다른 세션이 이어받았으면, 넘겨준 세션(다른 일을 하거나 닫혔다)의
+    // 서브에이전트는 이 노드를 기다리게 하지 않는다. 서브에이전트는 띄운 세션과 세션 id가 같아서 리뷰어 여럿, 세션이 시작한 회차를 서브에이전트가 이어 시작한 경우는 그대로다
+    const cur = last?.who?.session;
+    const doers = (list[list.length - 1]?.doers ?? []).filter(x => cur && x.session === cur);
+    const running = cur ? (sessions[cur]?.agents ?? []) : [];
     // 그 노드를 시작한 서브에이전트가 돈다. 누구의 시작인지 모르는 후보(maybe)가 돌아도 그렇다
-    const ownLive = doers.some(x => x.agent && x.session && [x.agent, ...(x.maybe ?? [])].some(a => sessions[x.session!]?.agents?.includes(agentName(a))));
-    const helperLive = doers.some(x => !x.agent && x.session && Boolean(sessions[x.session]?.agents?.length));
+    const ownLive = doers.some(x => x.agent && [x.agent, ...(x.maybe ?? [])].some(a => running.includes(agentName(a))));
+    // 세션이 직접 시작한 회차: 그 세션의 서브에이전트가 하나라도 돈다 (그 세션이 다른 작업으로 갔으면 그 작업의 일이다)
+    const helperLive = !view.moved && doers.some(x => !x.agent) && running.length > 0;
     const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
     if (subLive) view.subLive = true;
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
