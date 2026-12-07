@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Fail, out, parseArgs, VALUED } from '@muwi/core/kit';
 import { olderThan, wrapperState } from '@muwi/core/setup';
 import {
-  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, muwiPath, newToken, portUse, probeServer, refusedText, spawnServer, waitUp,
+  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, answered, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, muwiPath, newToken, portUse, probeServer, refusedText, spawnServer, waitUp,
 } from './server.ts';
 import { alive, appendLog, forget, logFile, readState, reasonOf, serverAlive, stateFile, stateText, type WebState, writeState } from './state.ts';
 
@@ -39,15 +39,29 @@ export async function running(dir: string): Promise<Found | null> {
 }
 
 /**
+ * 적힌 서버가 살아 있는데 토큰으로 답하지 않는가 (멈춰 있다, 디버거, 심한 스왑): 그 번호가 살아 있고 그 포트가 연결을 받는다.
+ * 포트가 연결을 받지 않으면 그 서버는 끝났고 그 번호는 다른 프로세스가 받은 것이다 (Windows의 빠른 시작은 재부팅 전의 번호를 살아 있는 것으로 보이게 한다)
+ */
+async function silent(s: Pick<WebState, 'port' | 'pid' | 'startedAt'> | null | undefined, pidOnly = false): Promise<boolean> {
+  if (!s?.pid || !(pidOnly ? alive(s.pid) : serverAlive(s))) return false;
+  return answered(s.port);
+}
+
+/** 답하지 않는 서버를 알리는 말. 새로 띄우지 않는다: 그 서버가 포트를 쥐고 있어서 다른 포트로 떠 주소가 바뀐다 */
+const silentText = (pid: number, then: string) => `웹 보기 서버(pid ${pid})가 답하지 않아요 (멈춰 있거나 컴퓨터가 몹시 바빠요). ${then}`;
+
+/**
  * 서버를 끄고, 포트를 놓을 때까지 기다린다. .web.json에 적힌 서버(지금 서버, 끝나라고 한 서버)만 끈다
  * (그 포트를 그사이 다른 프로그램이 잡았으면 그 프로그램이 답하며 알려 준 pid를 끄지 않는다). 껐으면 true.
+ * 그 서버가 살아 있는데 다시 물어도 답하지 않으면 끄지 않고 'silent'.
  * 그 서버가 토큰으로 답하며 그 pid를 알려 주었으므로 재부팅 전의 번호인지는 보지 않는다 (시계가 앞으로 크게 옮겨지면 살아 있는 서버를 재부팅 전의 것으로 본다)
  */
-async function kill(f: Found): Promise<boolean> {
+async function kill(f: Found): Promise<boolean | 'silent'> {
   if (!(f.current || f.left?.pid === f.pid) || !alive(f.pid)) return false;
   // 찾은 뒤에 그 서버가 스스로 끝나고 그 번호를 다른 프로세스가 받았을 수 있다: 신호를 보내기 바로 전에 그 서버가 그 pid로 답하는지 다시 본다.
-  // 답하지 않으면 끄지 않는다 (번호도 없어졌으면 이미 끝난 것이다)
-  if ((await hello(f.port, f.token, 1000))?.pid !== f.pid) return !alive(f.pid);
+  // 찾을 때만큼 기다린다 (늦게 답하는 서버를 없는 서버로 보지 않게). 답하지 않으면 끄지 않는다 (번호도 없어졌으면 이미 끝난 것이다)
+  const again = (await hello(f.port, f.token)) ?? (alive(f.pid) ? await hello(f.port, f.token, 5000) : null);
+  if (again?.pid !== f.pid) return !again && (await silent(f, true)) ? 'silent' : !alive(f.pid);
   try {
     process.kill(f.pid, 'SIGTERM');
   } catch {
@@ -97,10 +111,9 @@ export async function stopServer(dir: string): Promise<boolean> {
     forget(dir);
     const stopped = f ? await kill(f) : false;
     // 적힌 서버가 살아 있는데 답하지 않는다 (멈춰 있다, 디버거, 심한 스왑): 끝나라고 적어 둔 채로(left) 알린다.
-    // 다시 돌면 자기가 적혀 있지 않은 것을 보고 스스로 끝나고, 그 전에 muwi web을 치면 그 서버가 토큰으로 답할 때만 끈다
-    if (!f && before?.pid && serverAlive(before)) {
-      throw new Fail(`웹 보기 서버(pid ${before.pid})가 답하지 않아요. 끝나라고 적어 뒀어요: 다시 돌면 스스로 끝나요. 그 전에 muwi web을 치면 그 서버가 포트를 쥐고 있어서 다른 포트로 뜰 수 있어요.`);
-    }
+    // 다시 돌면 자기가 적혀 있지 않은 것을 보고 스스로 끝나고, 그 전에 muwi web을 치면 그 서버가 답하지 않는 동안은 새로 띄우지 않는다
+    const stuck = stopped === 'silent' ? f!.pid : !f && before?.pid && (await silent(before)) ? before.pid : undefined;
+    if (stuck) throw new Fail(silentText(stuck, '끝나라고 적어 뒀어요: 다시 돌면 스스로 끝나요. 그래도 그대로면 그 프로세스를 직접 끝내요.'));
     if (!f || stopped) {
       const s = readState(dir);
       if (s?.left) {
@@ -108,7 +121,7 @@ export async function stopServer(dir: string): Promise<boolean> {
         writeState(dir, rest);
       }
     }
-    return stopped;
+    return stopped === true;
   });
 }
 
@@ -176,6 +189,11 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
   return locked(dir, async () => {
     await readable(dir);
     const now = await find(dir);
+    // 적힌 서버가 살아 있는데 답하지 않는다: 새로 띄우지 않는다 (그 서버가 쥔 포트를 피해 다른 주소로 뜬다)
+    const quiet = now ? undefined : readState(dir);
+    if (quiet?.pid && (await silent(quiet))) {
+      throw new Fail(silentText(quiet.pid, '지금 새로 띄우면 그 서버가 쥔 포트를 피해 다른 주소로 떠요. 잠시 뒤에 다시 해요. 그래도 그대로면 muwi web stop으로 끝나라고 적어 두고, 그 프로세스가 끝난 뒤에 muwi web을 쳐요.'));
+    }
     const fits = chosen === undefined || chosen === 0 || chosen === now?.port;
     // 비켜 간 포트를 MUWI_WEB_PORT로 골랐다: 원하던 포트를 지운다 (다시 띄울 때 그 포트로 돌아가지 않고, 다르다고 알리지 않게)
     if (now?.current && chosen && chosen === now.port && now.preferredPort !== undefined) {
@@ -198,6 +216,10 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     // 고른 포트를 쓸 수 없으면 떠 있는 서버를 끄기 전에 알린다
     if (chosen && chosen !== now?.port) {
       const use = await portUse(chosen);
+      // 그 포트를 쥔 것이 이 기록 폴더의 끝나는 중인 서버면(같은 토큰으로 답한다) 1분 안에 놓는다
+      const token = use === 'busy' ? readState(dir)?.token : undefined;
+      const ours = token ? await hello(chosen, token) : null;
+      if (ours) throw new Fail(`${chosen}번 포트를 끝나는 중인 웹 보기 서버(pid ${ours.pid})가 쥐고 있어요. 1분 안에 놓아요. 잠시 뒤에 다시 해요.`);
       if (use !== 'free') throw new Fail(`${refusedText(chosen, use)}. 다른 포트를 주거나 MUWI_WEB_PORT를 빼요.${now ? ` 떠 있는 서버(포트 ${now.port})는 그대로 둬요.` : ''}`);
     }
     // 다른 패키지가 띄운 서버를 바꿔 띄운다: 새 서버가 뜨지 못하면 그 서버를 다시 띄운다 (그 패키지의 파일이 아직 그 서버의 판일 때.
@@ -216,7 +238,8 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     // 끄기 전에 읽어 둔다 (앞에서 읽을 수 있는 것을 봤다)
     const before = readState(dir);
     if (now) {
-      await kill(now);
+      // 찾은 서버가 끄기 직전에 답하지 않으면 그대로 둔다 (새 서버는 그 서버가 쥔 포트를 피해 다른 주소로 뜬다)
+      if ((await kill(now)) === 'silent') throw new Fail(silentText(now.pid, '그 서버를 그대로 두고 새로 띄우지 않았어요. 잠시 뒤에 다시 해요.'));
       // 끈 서버가 끝나는 사이 .web.json을 잠깐 읽지 못할 수 있다 (Windows에서 백신이나 색인이 잡는다): 기다린다.
       // 그래도 읽지 못하면 새 토큰을 만들지 않고 알린다 (북마크한 주소와 열어 둔 페이지가 끊기지 않게)
       await readable(dir, '떠 있던 서버는 껐어요. 잠시 뒤에 muwi web으로 다시 띄워요.');

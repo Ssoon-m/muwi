@@ -767,7 +767,7 @@ export async function listen(server: http.Server, ports: number[], o: { token?: 
       const got = await tryListen(server, port);
       if (got === 'ok') return (server.address() as AddressInfo).port;
       why = got;
-      if (got === 'denied' || !o.token || Date.now() >= until || !(await hello(port, o.token, 500))) break;
+      if (got === 'denied' || !o.token || Date.now() >= until || !(await hello(port, o.token))) break;
       await sleep(200);
     }
   }
@@ -1042,8 +1042,13 @@ async function main(dir: string, probe = false) {
     console.log(PROBE_MARK);
     process.exit(0);
   }
-  // 떠 있던 서버의 포트를 그사이 다른 프로그램이 잡았다: 열어 둔 페이지의 주소가 바뀐다
-  if (keep && now.port !== keep) say(`muwi web: 떠 있던 서버의 ${keep}번 포트를 다른 프로그램이 잡아서 ${now.port}번 포트로 떴어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
+  // 떠 있던 서버의 포트를 그사이 다른 프로그램이 잡았거나 떠 있던 서버가 놓지 않았다: 열어 둔 페이지의 주소가 바뀐다
+  if (keep && now.port !== keep) {
+    const held = await hello(keep, token);
+    say(held
+      ? `muwi web: 떠 있던 서버(pid ${held.pid})가 ${keep}번 포트를 놓지 않아서 ${now.port}번 포트로 떴어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`
+      : `muwi web: 떠 있던 서버의 ${keep}번 포트를 다른 프로그램이 잡아서 ${now.port}번 포트로 떴어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
+  }
   function quit() {
     now.server.closeAll();
     process.exit(0);

@@ -141,17 +141,31 @@ test('페이지 입구는 인라인 스크립트 하나이고, CSP는 그 해시
   }
 });
 
-test('muwi web stop: 적힌 서버가 살아 있는데 답하지 않으면 알리고, 끝나라고 적어 둔다 (기록에서 지우지 않는다)', async () => {
-  const dir = tmp('silent');
-  const stuck = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
-  try {
-    const port = await new Promise<number>(resolve => {
-      const probe = net.createServer().listen(0, '127.0.0.1', () => {
-        const p = (probe.address() as AddressInfo).port;
-        probe.close(() => resolve(p));
-      });
+/** 테스트용 가짜 서버를 자식 프로세스로 띄운다: 연결을 받고 /api/hello에 늦게 답하거나(ms) 아예 답하지 않는다(null). 듣는 포트를 돌려준다 */
+async function helloServer(ms: number | null): Promise<{ child: ReturnType<typeof spawn>; port: number }> {
+  const code = ms === null
+    ? `const s = require('net').createServer(() => {}); s.listen(0, '127.0.0.1', () => console.log(s.address().port));`
+    : `const s = require('http').createServer((q, r) => setTimeout(() => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ version: '0.0.1', pid: process.pid, ok: true })); }, ${ms})); s.listen(0, '127.0.0.1', () => console.log(s.address().port));`;
+  const child = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const port = await new Promise<number>((resolve, reject) => {
+    let text = '';
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (c: string) => {
+      text += c;
+      if (text.includes('\n')) resolve(Number(text.trim()));
     });
+    child.once('exit', () => reject(new Error('fake server exited')));
+  });
+  return { child, port };
+}
+
+test('muwi web stop: 적힌 서버가 살아 있는데 답하지 않으면 알리고, 끝나라고 적어 둔다 (기록에서 지우지 않는다). muwi web도 새로 띄우지 않는다', async () => {
+  const dir = tmp('silent');
+  const { child: stuck, port } = await helloServer(null);
+  try {
     writeState(dir, { port, token: TOKEN, pid: stuck.pid, version: VERSION, startedAt: new Date().toISOString() });
+    await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: '' }), /답하지 않아요/);
+    assert.equal(readState(dir)?.pid, stuck.pid);
     await assert.rejects(stopServer(dir), /답하지 않아요/);
     assert.deepEqual([readState(dir)?.pid, readState(dir)?.left?.pid, readState(dir)?.port], [undefined, stuck.pid, port]);
   } finally {
@@ -161,6 +175,48 @@ test('muwi web stop: 적힌 서버가 살아 있는데 답하지 않으면 알�
   await until(() => stuck.exitCode !== null || stuck.signalCode !== null);
   assert.equal(await stopServer(dir), false);
   assert.equal(readState(dir)?.left, undefined);
+});
+
+test('muwi web stop: 적힌 번호가 살아 있어도 그 포트가 연결을 받지 않으면 끝난 서버다 (번호를 다른 프로세스가 받았다)', async () => {
+  const dir = tmp('reused');
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+  try {
+    const port = await new Promise<number>(resolve => {
+      const probe = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = (probe.address() as AddressInfo).port;
+        probe.close(() => resolve(p));
+      });
+    });
+    writeState(dir, { port, token: TOKEN, pid: other.pid, version: VERSION, startedAt: new Date().toISOString() });
+    assert.equal(await stopServer(dir), false);
+    assert.equal(readState(dir)?.left, undefined);
+    assert.equal(alive(other.pid!), true);
+  } finally {
+    other.kill();
+  }
+});
+
+test('muwi web stop: 1초 넘게 늦게 답하는 서버도 끈다 (없는 서버로 보지 않는다)', async () => {
+  const dir = tmp('slow');
+  const { child: slow, port } = await helloServer(1200);
+  try {
+    writeState(dir, { port, token: TOKEN, pid: slow.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+    assert.equal(await stopServer(dir), true);
+    await until(() => slow.exitCode !== null || slow.signalCode !== null, 6000);
+  } finally {
+    slow.kill();
+  }
+});
+
+test('muwi web: 고른 포트를 끝나는 중인 이 폴더의 서버가 쥐고 있으면 그렇다고 알린다 (다른 프로그램이라고 하지 않는다)', async () => {
+  const dir = tmp('held');
+  const { child: old, port } = await helloServer(0);
+  try {
+    writeState(dir, { port: 1, token: TOKEN });
+    await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: String(port) }), /끝나는 중인 웹 보기 서버/);
+  } finally {
+    old.kill();
+  }
 });
 
 test('board를 읽을 때는 --terminals를 붙인다 (웹 보기는 자기 터미널이 없다). --here를 주면 그대로', () => {
