@@ -439,7 +439,7 @@ test('Windows: 다른 자리의 muwi.cmd는 그 이름을 bin에 거는 패키�
   }
 });
 
-test('setup --remove: 늘 빼는 보기(removeAlways)는 setup.json에 적혀 있지 않아도 부르고, 적혀 있으면 적힌 것으로 한 번만 부른다', () => {
+test('setup --remove: 늘 빼는 보기(removeAlways)는 setup.json에 적혀 있지 않아도(setup.json이 없어도) 부르고, 적혀 있으면 적힌 것으로 한 번만 부른다', () => {
   const h = home();
   const calls: string[] = [];
   const view = (name: string, removeAlways?: true): View => ({
@@ -450,6 +450,13 @@ test('setup --remove: 늘 빼는 보기(removeAlways)는 setup.json에 적혀 �
   });
   const froms = [path.join(h.dir, 'pkg', 'web.js'), path.join(h.dir, 'pkg', 'plain.js')];
   try {
+    // setup.json이 없어도(지웠거나 깨졌다) 늘 빼는 보기는 부른다 (뒤에서 도는 서버를 끈다)
+    setViews([view('web', true), view('plain')], froms);
+    const said: string[] = [];
+    removeSetup(h.records, line => said.push(line));
+    assert.deepEqual(calls, ['web {}']);
+    assert.match(said.join('\n'), /넣은 것이 없어요/);
+    calls.length = 0;
     // 그 보기들이 없던 판에서 setup을 했다 (setup.json에 보기가 없다)
     setViews([]);
     runSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env });

@@ -3,30 +3,21 @@
 //   muwi web stop으로 끄고, muwi web --status로 떠 있는지와 주소를 본다.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { Fail, out, parseArgs, VALUED } from '@muwi/core/kit';
 import { isOurWrapper, olderThan } from '@muwi/core/setup';
 import {
-  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, alive, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, logFile, muwiPath, newToken, portUse, readState, refusedText, spawnServer, waitUp, writeState,
-  type WebState,
+  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, muwiPath, newToken, portUse, probeServer, refusedText, spawnServer, waitUp,
 } from './server.ts';
+import { alive, appendLog, forget, logFile, readState, reasonOf, serverAlive, type WebState, writeState } from './state.ts';
+
+export { releaseServer } from './state.ts';
 
 export const addressOf = (s: Pick<WebState, 'port' | 'token'>) => `http://127.0.0.1:${s.port}/?t=${s.token}`;
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-type Found = WebState & { pid: number; version: string; current: boolean; ok: boolean; root?: string; gaveUp?: string };
-
-/**
- * 적어 둔 서버 프로세스가 아직 살아 있나. 컴퓨터를 다시 켜기 전에 뜬 서버면 살아 있지 않다
- * (그 번호를 다른 프로세스가 받았을 수 있다)
- */
-function serverAlive(s: Pick<WebState, 'pid' | 'startedAt'>): boolean {
-  if (!s.pid || !alive(s.pid)) return false;
-  const booted = Date.now() - os.uptime() * 1000;
-  return !(s.startedAt && Date.parse(s.startedAt) < booted);
-}
+type Found = WebState & { pid: number; version: string; current: boolean; ok: boolean; root?: string; gaveUp?: string; retryAt?: number };
 
 /**
  * 이 기록 폴더의 서버가 적어 둔 포트에서 적어 둔 토큰으로 답하면 그 서버. current: .web.json에 적힌 지금 서버인가
@@ -36,7 +27,9 @@ async function find(dir: string): Promise<Found | null> {
   const s = readState(dir);
   if (!s) return null;
   const h = (await hello(s.port, s.token)) ?? (serverAlive(s) ? await hello(s.port, s.token, 5000) : null);
-  return h ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok, ...(h.root ? { root: h.root } : {}), ...(h.gaveUp ? { gaveUp: h.gaveUp } : {}) } : null;
+  return h
+    ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok, ...(h.root ? { root: h.root } : {}), ...(h.gaveUp ? { gaveUp: h.gaveUp } : {}), ...(h.retryAt ? { retryAt: h.retryAt } : {}) }
+    : null;
 }
 
 /** 떠 있는 이 기록 폴더의 지금 서버. 없으면 null */
@@ -45,30 +38,13 @@ export async function running(dir: string): Promise<Found | null> {
   return f?.current ? f : null;
 }
 
-/** .web.json에서 지금 서버를 지운다 (포트와 토큰은 남긴다). 그 서버는 끝나라고 한 서버(left)로 적어 둔다 */
-function forget(dir: string) {
-  const s = readState(dir);
-  if (s?.pid === undefined) return false;
-  const { pid, version: _version, startedAt, ...keep } = s;
-  writeState(dir, { ...keep, left: { pid, ...(startedAt ? { startedAt } : {}) } });
-  return true;
-}
-
-/**
- * 적어 둔 pid를 지운다. 서버는 그것을 보고 1분 안에 스스로 끝난다 (기다리지 않고 끝내야 할 때: setup --remove).
- * 그 pid가 살아 있었으면 true (재부팅 뒤처럼 서버 없이 pid만 남아 있었으면 false)
- */
-export function releaseServer(dir: string): boolean {
-  const s = readState(dir);
-  return forget(dir) && Boolean(s && serverAlive(s));
-}
-
 /**
  * 서버를 끄고, 포트를 놓을 때까지 기다린다. .web.json에 적힌 서버(지금 서버, 끝나라고 한 서버)만 끈다
- * (그 포트를 그사이 다른 프로그램이 잡았으면 그 프로그램이 답하며 알려 준 pid를 끄지 않는다). 껐으면 true
+ * (그 포트를 그사이 다른 프로그램이 잡았으면 그 프로그램이 답하며 알려 준 pid를 끄지 않는다). 껐으면 true.
+ * 그 서버가 토큰으로 답하며 그 pid를 알려 주었으므로 재부팅 전의 번호인지는 보지 않는다 (시계가 앞으로 크게 옮겨지면 살아 있는 서버를 재부팅 전의 것으로 본다)
  */
 async function kill(f: Found): Promise<boolean> {
-  if (!(f.current ? serverAlive(f) : f.left?.pid === f.pid && serverAlive(f.left))) return false;
+  if (!(f.current || f.left?.pid === f.pid) || !alive(f.pid)) return false;
   try {
     process.kill(f.pid, 'SIGTERM');
   } catch {
@@ -123,10 +99,7 @@ export function lastLog(dir: string, from = 0): string {
   try {
     const all = fs.readFileSync(logFile(dir));
     // 띄울 때 기록을 새로 시작했으면(1MB를 넘어 넘겼다) 처음부터 본다
-    const text = all.subarray(from <= all.length ? from : 0).toString('utf8');
-    // Node가 죽을 때 끝에 찍는 판 줄(Node.js v24…)과 빈 줄은 건너뛰고, 오류나 muwi web의 줄을 고른다
-    const lines = text.split('\n').map(l => l.trim()).filter(l => l && !/^Node\.js v\d/.test(l)).slice(-20);
-    return lines.findLast(l => /^muwi web:|Error\b/.test(l)) ?? lines.at(-1) ?? '';
+    return reasonOf(all.subarray(from <= all.length ? from : 0).toString('utf8'));
   } catch {
     return '';
   }
@@ -148,17 +121,23 @@ export type Ensured = WebState & {
   moving?: string;
   /** 새 판의 서버가 뜨지 않아 떠 있던 다른 패키지의 서버를 다시 띄웠다 (그 까닭) */
   fellBack?: string;
+  /** 이 판의 서버가 뜨지 않아서(뜨는지 먼저 봤다) 떠 있는 서버를 그대로 둔다 (그 까닭) */
+  stuck?: string;
 };
 
 /**
  * 서버가 떠 있으면 그대로, 없으면 뒤에서 띄운다.
- *   - 떠 있는 서버가 더 낮은 판이면(업데이트한 뒤): 같은 패키지의 서버는 끄지 않는다. 1분 안에 스스로 새 판으로 옮기고(같은 주소, 열어 둔 페이지도 다시 불러온다),
- *     새 판이 뜨지 못하면 옛 판이 계속 듣는다. 다른 패키지가 띄운 서버(그 패키지는 업데이트하지 않았다)는 끄고 이 패키지의 서버를 띄운다. 그 서버가 뜨지 못하면 떠 있던 서버를 다시 띄운다.
+ *   - 떠 있는 서버가 더 낮은 판이면(업데이트한 뒤): 같은 패키지의 서버는 끄지 않는다. 몇 분 안에 스스로 새 판으로 옮기고(같은 주소, 열어 둔 페이지도 다시 불러온다),
+ *     새 판이 뜨지 못하면 옛 판이 계속 듣는다. 옮기기를 그만둔 서버는 이 판이 뜨는지 먼저 보고, 뜨면 바꿔 띄운다 (그사이 까닭을 고쳤을 수 있다. 이 명령의 Node로 띄운다).
+ *     다른 패키지가 띄운 서버(그 패키지는 업데이트하지 않았다)는 끄고 이 패키지의 서버를 띄운다. 그 서버가 뜨지 못하면 떠 있던 서버를 다시 띄운다.
  *   - 그 서버의 파일이 없어졌으면(그 패키지를 지웠다) 끄고 새로 띄운다. 끝나는 중인 이 폴더의 서버가 그 포트를 잡고 있으면 끄고 띄운다.
+ * 듣고 있는 서버를 끄면 되살릴 것이 없을 때(같은 패키지)는 이 판이 뜨는지 먼저 본다. 뜨지 않으면 떠 있는 서버를 그대로 둔다 (stuck).
  * 토큰은 전에 쓰던 것을 그대로 쓴다. 떠 있던 서버를 바꿔 띄우면 그 포트를, 새로 띄우면 원하던 포트를 먼저 쓴다 (열어 둔 페이지와 북마크가 그대로 이어진다).
- * MUWI_WEB_PORT를 주면 그 포트로 띄운다 (쓸 수 없으면 떠 있는 서버를 그대로 두고 실패. 0은 비어 있는 아무 포트)
+ * MUWI_WEB_PORT를 주면 그 포트로 띄운다 (쓸 수 없으면 떠 있는 서버를 그대로 두고 실패. 0은 비어 있는 아무 포트).
+ * script: 띄울 서버 (시험에서 바꾼다)
  */
-export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<Ensured> {
+export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process.env, o: { script?: string } = {}): Promise<Ensured> {
+  const script = o.script ?? SELF;
   // 서버는 홈 폴더에서 뜬다. 상대 경로면 서버와 이쪽이 다른 폴더를 보게 된다
   dir = path.resolve(dir);
   const chosen = chosenPort(env.MUWI_WEB_PORT);
@@ -168,7 +147,7 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const fits = chosen === undefined || chosen === 0 || chosen === now?.port;
     if (now?.current && now.ok && fits) {
       if (!olderThan(now.version, VERSION)) return { ...now, started: false };
-      // 이 판으로 옮기기를 그만둔 서버(몇 번 해도 뜨지 않았다)는 기다리지 않고 바꿔 띄운다 (그사이 까닭을 고쳤을 수 있다)
+      // 이 판으로 옮기기를 그만둔 서버(몇 번 해도 뜨지 않았다)는 기다리지 않는다: 이 판이 뜨는지 보고 바꿔 띄운다 (아래)
       if (samePackage(now.root) && now.gaveUp !== VERSION) return { ...now, started: false, moving: VERSION };
     }
     // 고른 포트를 쓸 수 없으면 떠 있는 서버를 끄기 전에 알린다
@@ -179,6 +158,16 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     // 다른 패키지가 띄운 서버를 바꿔 띄운다: 새 서버가 뜨지 못하면 그 서버를 다시 띄운다 (그 패키지의 파일은 그대로 있다.
     // 같은 패키지면 그 파일이 이미 이 판이라 다시 띄울 옛 서버가 없다)
     const back = now?.current && now.ok && now.root && !samePackage(now.root) ? path.join(now.root, path.relative(ROOT, SELF)) : undefined;
+    // 듣고 있는 서버를 끄면 되살릴 것이 없으면(같은 패키지: 그 서버의 파일은 이미 이 판이다) 이 판이 뜨는지 먼저 본다.
+    // 뜨지 않으면(새 판이 더 높은 Node를 바란다, 새 판에 버그가 있다) 떠 있는 서버를 그대로 쓴다
+    if (now?.current && now.ok && !back) {
+      const why = await probeServer(dir, env, script);
+      if (why) {
+        appendLog(dir, `muwi web: ${VERSION} 판의 서버가 뜨지 않아서 떠 있는 ${now.version} 판의 서버를 그대로 둬요 (${why})`);
+        if (!fits) throw new Fail(`${VERSION} 판의 서버가 뜨지 않아서 포트 ${chosen}로 바꿔 띄우지 못했어요 (${why}). 떠 있는 서버(포트 ${now.port})는 그대로 둬요. ${logFile(dir)}를 보세요.`);
+        return { ...now, started: false, stuck: why };
+      }
+    }
     if (now) await kill(now);
     // 토큰을 먼저 적어 둔다 (서버는 이 파일에서 토큰과 포트를 읽는다)
     const saved = readState(dir);
@@ -187,7 +176,7 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     // 떠 있던 서버를 바꿔 띄우면 그 포트를 먼저 쓴다 (열어 둔 페이지가 같은 주소로 이어진다)
     const keep = chosen === undefined && now ? now.port : undefined;
     const from = logSize(dir);
-    const child = spawnServer(dir, env, chosen, keep);
+    const child = spawnServer(dir, env, chosen, keep, script);
     const up = await waitUp(dir, child);
     if (up) return { ...up, started: true };
     // 10초 안에 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)
@@ -267,7 +256,16 @@ export async function cmdWeb(argv: string[], given: string) {
   if (s.fellBack) out(`${VERSION} 판의 서버가 뜨지 않아서 떠 있던 서버를 다시 띄웠어요 (${s.fellBack}). ${logFile(dir)}를 보세요.`);
   out(`${s.started ? '웹 보기 서버를 띄웠어요' : '웹 보기 서버가 떠 있어요'}. ${open ? '브라우저로 열어요. 열리지 않으면 이 주소로 열어요' : '이 주소로 열어요'}:`);
   out(url);
-  if (s.moving) out(`떠 있는 서버는 ${s.version} 판이에요. 1분 안에 스스로 ${s.moving} 판으로 옮겨요 (주소는 그대로, 열어 둔 페이지는 다시 불러와요). 옮기지 못하면 옛 판이 계속 듣고 까닭을 ${logFile(dir)}에 적어요.`);
+  if (s.moving) {
+    // 새 판이 뜨지 않아서 다음에 다시 해 볼 때를 기다리는 중이면 그때까지 (서버는 60초마다 본다)
+    const minutes = s.retryAt ? Math.max(1, Math.ceil((s.retryAt - Date.now()) / 60_000 + 1)) : 1;
+    out(
+      s.retryAt
+        ? `떠 있는 서버는 ${s.version} 판이에요. ${s.moving} 판의 서버가 뜨지 않아서 ${minutes}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`
+        : `떠 있는 서버는 ${s.version} 판이에요. 1분 안에 스스로 ${s.moving} 판으로 옮겨요 (주소는 그대로, 열어 둔 페이지는 다시 불러와요). 옮기지 못하면 옛 판이 계속 듣고 까닭을 ${logFile(dir)}에 적어요.`,
+    );
+  }
+  if (s.stuck) out(`떠 있는 서버는 ${s.version} 판이에요. ${VERSION} 판의 서버가 뜨지 않아서 그 서버를 그대로 둬요 (${s.stuck}). 까닭을 고친 뒤 muwi web을 다시 쳐요.`);
   const moved = movedText(s);
   if (moved) out(moved);
   out('이 컴퓨터에서만 열리는 주소예요. 주소의 토큰은 다시 띄워도 그대로라 북마크해 둘 수 있어요. 끌 때는 muwi web stop.');

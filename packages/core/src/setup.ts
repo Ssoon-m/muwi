@@ -335,7 +335,13 @@ export function installedTools(env: NodeJS.ProcessEnv = process.env): Tool[] {
 /** muwi setup이 넣은 것을 모두 뺀다. 기록은 남긴다 */
 export function removeSetup(dir: string, log: (line: string) => void = () => {}) {
   const install = readInstall(dir);
+  const loaded = views();
+  /** 적혀 있지 않아도 늘 빼는 보기 (그 보기가 없던 판에서 올리고 setup을 다시 하지 않았다, 설치 기록이 없어졌다). done: 이미 뺀 보기 */
+  const removeAlways = (done: ReadonlySet<(typeof loaded)[number]>) => {
+    for (const view of loaded) if (view.removeAlways && view.remove && !done.has(view)) view.remove({}, { dir, log });
+  };
   if (!install) {
+    removeAlways(new Set());
     log('muwi setup으로 넣은 것이 없어요.');
     return;
   }
@@ -345,7 +351,6 @@ export function removeSetup(dir: string, log: (line: string) => void = () => {})
   // 보기가 넣은 것은 보기가 뺀다. 그 보기를 불러오지 못했으면 무엇을 되돌려야 하는지 모르므로 알린다
   // 같은 보기의 다른 사본을 불러왔을 수 있다 (Herdr·Orca 패키지가 저마다 웹 보기를 갖고 있어서, 적어 둔 쪽이 아닌 패키지의 명령으로 뺄 때).
   // 경로가 맞지 않으면 적어 둔 패키지 이름으로 찾는다
-  const loaded = views();
   const paths = pluginPaths().views;
   const removed = new Set<(typeof loaded)[number]>();
   for (const v of install.views ?? []) {
@@ -357,8 +362,7 @@ export function removeSetup(dir: string, log: (line: string) => void = () => {})
       removed.add(view);
     } else log(`보기를 불러오지 못해서 그 보기가 넣은 것은 빼지 못했어요: ${v.path}`);
   }
-  // 적혀 있지 않아도 늘 빼는 보기 (그 보기가 없던 판에서 올리고 setup을 다시 하지 않았다)
-  for (const view of loaded) if (view.removeAlways && view.remove && !removed.has(view)) view.remove({}, { dir, log });
+  removeAlways(removed);
   for (const [id, done] of Object.entries(install.tools ?? {})) removeTool(id, done);
   fs.rmSync(installFile(dir), { force: true });
   log('muwi setup으로 넣은 것을 뺐어요. 기록 폴더는 그대로 있어요.');

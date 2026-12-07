@@ -2,8 +2,9 @@
 //   그래프 칸은 Herdr 앱과 같은 것(@muwi/graph의 main.js)을 로컬 서버가 브라우저에 내놓는다 (muwi web).
 //   터미널 앱(Herdr, Orca) 없이 아무 터미널에서 일해도 그래프를 볼 수 있고, T3 Code처럼 브라우저 패널이 있는 앱에서도 연다.
 //   Herdr·Orca 패키지도 이 보기를 함께 붙여서, 어느 패키지를 깔았든 muwi web이 된다.
+//   모든 muwi 명령(훅 포함)이 보기를 불러오므로, 서버 모듈(http, 그래프 칸)은 muwi web을 칠 때만 불러온다
 import type { View } from '@muwi/core/plugins';
-import { cmdWeb, releaseServer } from './web.ts';
+import { releaseServer } from './state.ts';
 
 const HELP = `  웹 보기
   muwi web [--no-open]   그래프를 브라우저로 봐요. 서버가 없으면 뒤에서 띄워요 (이 컴퓨터에서만 열리는 주소)
@@ -13,7 +14,7 @@ const HELP = `  웹 보기
 const webView: View = {
   name: '웹 보기',
   package: '@muwi/web',
-  commands: { web: cmdWeb },
+  commands: { web: async (argv, dir) => (await import('./web.ts')).cmdWeb(argv, dir) },
   help: HELP,
   // setup이 무언가를 돌려줘야 setup --remove가 remove를 부른다 (뒤에서 도는 서버를 끄려고)
   setup: o => {
