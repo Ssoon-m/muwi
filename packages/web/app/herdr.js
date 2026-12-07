@@ -40,8 +40,9 @@ async function api(path, body) {
 }
 
 /**
- * 첫 상태를 받는다. 서버가 아직 뜨지 않았거나(앱이 패널을 되살리며 먼저 열었다) 새 판으로 옮기는 몇 초 사이면(연결 실패, 5xx)
- * 잠시 뒤 다시 해 본다 (1분쯤까지). 토큰이 틀렸거나 막힌 것(4xx)은 바로 알린다
+ * 첫 상태를 받는다. 페이지 파일을 받은 뒤 서버가 새 판으로 옮기거나 다시 뜨는 몇 초 사이면(연결 실패, 5xx) 잠시 뒤 다시 해 본다 (1분쯤까지).
+ * 서버가 떠 있지 않을 때 연 페이지는 이 코드까지 오지 못한다 (브라우저의 연결 오류 화면이다. muwi web 뒤에 다시 불러온다).
+ * 토큰이 틀렸거나 막힌 것(4xx)은 바로 알린다
  */
 async function hello() {
   for (let i = 0; ; i++) {
@@ -75,14 +76,13 @@ export async function ready() {
       events = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
       events.addEventListener("changed", wake);
       // 붙었다 (다시 보이거나 서버가 다시 떴다): 그동안 바뀐 기록을 다시 읽는다. 서버가 새 판이면 페이지도 새 판으로 다시 불러온다
+      // 처음 붙을 때도 판을 본다: 페이지 파일은 옛 서버에서 받고 처음 붙은 것은 옮겨 뜬 새 서버일 수 있다 (그때는 다시 읽지 않는다)
       events.addEventListener("open", async () => {
-        if (first) {
-          first = false;
-          return;
-        }
+        const opening = first;
+        first = false;
         const now = await api("/api/hello").catch(() => null);
         if (now?.version && now.version !== state.version) return location.reload();
-        wake();
+        if (!opening) wake();
       });
     };
     const leave = () => {

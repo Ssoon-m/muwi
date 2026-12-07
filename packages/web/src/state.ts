@@ -179,7 +179,7 @@ export function releaseServer(dir: string, wait = 30_000): boolean {
 /** 서버 기록(.web.log)에 한 줄 더한다. 적지 못해도 넘어간다 */
 export function appendLog(dir: string, line: string) {
   try {
-    fs.appendFileSync(logFile(dir), `${line}\n`);
+    fs.appendFileSync(logFile(dir), `${new Date().toISOString()} ${line}\n`);
   } catch {
     // 기록은 돕는 것이다
   }
@@ -187,6 +187,7 @@ export function appendLog(dir: string, line: string) {
 
 /** 서버가 남긴 글에서 까닭이 되는 줄. Node가 죽을 때 끝에 찍는 판 줄(Node.js v24…)과 빈 줄은 건너뛰고, 오류나 muwi web의 줄을 고른다 */
 export function reasonOf(text: string): string {
-  const lines = text.split('\n').map(l => l.trim()).filter(l => l && !/^Node\.js v\d/.test(l)).slice(-20);
+  // 서버 기록의 줄은 시각으로 시작한다 (까닭으로 보일 때는 뺀다)
+  const lines = text.split('\n').map(l => l.trim().replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z /, '')).filter(l => l && !/^Node\.js v\d/.test(l)).slice(-20);
   return lines.findLast(l => /^muwi web:|Error\b/.test(l)) ?? lines.at(-1) ?? '';
 }

@@ -101,6 +101,7 @@ test('서버는 처음 muwi web을 친 세션과 터미널의 변수 없이 띄�
       PATH: '/bin', HOME: '/h', CODEX_HOME: '/c', CLAUDE_CONFIG_DIR: '/cc', MUWI_UPDATE_REGISTRY: 'r', MUWI_DIR: '/old',
       MUWI_SESSION: 's', MUWI_WORK: 'w', MUWI_NODE: 'n', MUWI_VIEWS: '/v', MUWI_TERMINALS: '/t', MUWI_WEB_PORT: '1',
       HERDR_PANE_ID: 'p', HC_TERMINAL_ID: 't7', ORCA_TERMINAL_HANDLE: 'o', CLAUDE_CODE_SESSION_ID: 'c', CLAUDECODE: '1', CODEX_THREAD_ID: 't',
+      CLAUDE_CODE_MESSAGING_SOCKET: '/s', CLAUDE_CODE_MESSAGING_TOKEN: 'k', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_PID: '42',
       NODE_OPTIONS: '--require /x/bootloader.js', VSCODE_INSPECTOR_OPTIONS: '{}',
       // 사람이 정하는 설정과 orca 명령의 자리는 남긴다
       MUWI_ORCA: '/o', MUWI_HC: '/hc', MUWI_HERDR_APP: '/ha', ORCA_CLI_COMMAND: '/orca',
@@ -918,6 +919,9 @@ test('띄우지 못한 까닭은 로그에서 고른다 (Node가 끝에 찍는 �
   assert.equal(lastLog(dir, from), '');
   fs.appendFileSync(path.join(dir, '.web.log'), 'Error: 새로 난 오류\n');
   assert.equal(lastLog(dir, from), 'Error: 새로 난 오류');
+  // 서버가 남긴 줄은 시각으로 시작한다. 까닭으로 보일 때는 뺀다
+  fs.appendFileSync(path.join(dir, '.web.log'), '2026-12-07T11:22:33.456Z muwi web: 8080번 포트를 다른 프로그램이 쓰고 있어요\n');
+  assert.equal(lastLog(dir, from), 'muwi web: 8080번 포트를 다른 프로그램이 쓰고 있어요');
 });
 
 test('끝나는 중인 서버(setup --remove 뒤)가 포트를 잡고 있으면 끄고 같은 주소로 띄운다', async () => {
@@ -1211,7 +1215,7 @@ async function copyServer(name: string, version: string) {
   const home = tmp(`${name}-home`);
   const muwi = muwiPath(home);
   fs.mkdirSync(path.dirname(muwi), { recursive: true });
-  fs.writeFileSync(muwi, '#!/bin/sh\n# muwi setup이 만든 파일\necho "{}"\n', { mode: 0o755 });
+  fs.writeFileSync(muwi, process.platform === 'win32' ? '@echo off\r\nrem Created by muwi setup.\r\necho {}\r\n' : '#!/bin/sh\n# muwi setup이 만든 파일\necho "{}"\n', { mode: 0o755 });
   const dir = tmp(`${name}-dir`);
   writeState(dir, { port: 0, token: TOKEN });
   const log = fs.openSync(path.join(dir, '.web.log'), 'a');
@@ -1225,7 +1229,7 @@ async function copyServer(name: string, version: string) {
   return { pkg, dir, child, port: readState(dir)!.port, bump, log: () => fs.readFileSync(path.join(dir, '.web.log'), 'utf8') };
 }
 
-test('패키지의 판이 바뀌면 떠 있는 서버가 스스로 그 판으로 옮긴다: 같은 포트와 토큰으로 새 판이 듣고 옛 서버는 끝난다', { skip: process.platform === 'win32' }, async () => {
+test('패키지의 판이 바뀌면 떠 있는 서버가 스스로 그 판으로 옮긴다: 같은 포트와 토큰으로 새 판이 듣고 옛 서버는 끝난다', async () => {
   const s = await copyServer('move-ok', '0.0.1');
   try {
     assert.equal((await hello(s.port, TOKEN))?.version, '0.0.1');
@@ -1241,7 +1245,7 @@ test('패키지의 판이 바뀌면 떠 있는 서버가 스스로 그 판으로
   }
 });
 
-test('새 판이 뜨지 않으면 떠 있는 서버는 듣기를 끊지 않고 계속 듣는다 (다음에 다시 해 본다)', { skip: process.platform === 'win32' }, async () => {
+test('새 판이 뜨지 않으면 떠 있는 서버는 듣기를 끊지 않고 계속 듣는다 (다음에 다시 해 본다)', async () => {
   const s = await copyServer('move-broken', '0.0.1');
   try {
     s.bump('0.0.2');
@@ -1251,6 +1255,57 @@ test('새 판이 뜨지 않으면 떠 있는 서버는 듣기를 끊지 않고 �
     assert.deepEqual([readState(s.dir)?.pid, s.child.exitCode], [s.child.pid, null]);
   } finally {
     s.child.kill();
+  }
+});
+
+test('새 판이 페이지 파일의 자리를 바꿔도 떠 있는 서버는 파일이 없어졌다고 하지 않는다 (같은 판인데 파일이 없을 때만)', async () => {
+  const s = await copyServer('move-files', '0.0.1');
+  try {
+    // 같은 판인데 페이지 파일이 없다: 패키지를 지웠거나 옮겼다
+    fs.renameSync(path.join(s.pkg, 'app', 'boot.js'), path.join(s.pkg, 'app', 'boot2.js'));
+    assert.equal((await hello(s.port, TOKEN))?.ok, false);
+    // 디스크가 새 판이다 (그 판은 boot2.js를 쓴다): 서버가 옮길 것이라 없어진 것이 아니다. 새 판은 뜨지 못하게 해 둔다
+    fs.writeFileSync(path.join(s.pkg, 'src', 'server.ts'), "console.error('Error: lab: this version cannot start');\nprocess.exit(1);\n");
+    s.bump('0.0.2');
+    assert.equal((await hello(s.port, TOKEN))?.ok, true);
+    await until(() => /0\.0\.2 판의 서버가 뜨지 않아서/.test(s.log()), 20_000);
+    assert.deepEqual([(await hello(s.port, TOKEN))?.version, s.child.exitCode], ['0.0.1', null]);
+    // 기록 줄은 시각으로 시작한다
+    assert.match(s.log(), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z muwi web: 0\.0\.2 판의 서버가 뜨지 않아서/m);
+  } finally {
+    s.child.kill();
+  }
+});
+
+test('.web.json에서 밀려난 서버는 끝난 까닭을 기록에 남긴다', async () => {
+  const s = await copyServer('pushed-out', '0.0.1');
+  try {
+    writeState(s.dir, { port: s.port, token: TOKEN });
+    await until(() => s.child.exitCode !== null, 10_000);
+    assert.match(s.log(), /이 서버가 적혀 있지 않아서 끝나요/);
+  } finally {
+    s.child.kill();
+  }
+});
+
+test('끝나라고 해도 끝나지 않는 서버는 껐다고 하지 않는다 (그 서버를 .web.json에서 놓지 않는다)', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp('stuck');
+  const fake = spawn(process.execPath, ['-e', `
+    const http = require('node:http');
+    const s = http.createServer((q, r) => {
+      r.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+      r.end(JSON.stringify({ version: '0.0.1', ok: true, pid: process.pid }));
+    });
+    s.listen(0, '127.0.0.1', () => console.log(s.address().port));
+    process.on('SIGTERM', () => {});
+  `], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const port = await new Promise<number>(resolve => fake.stdout!.once('data', d => resolve(Number(String(d).trim()))));
+    writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+    await assert.rejects(stopServer(dir), /5초 안에 끝나지 않았어요/);
+    assert.equal(readState(dir)?.left?.pid, fake.pid);
+  } finally {
+    fake.kill('SIGKILL');
   }
 });
 

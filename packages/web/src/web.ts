@@ -28,7 +28,7 @@ async function find(dir: string): Promise<Found | null> {
   if (!s) return null;
   const h = (await hello(s.port, s.token)) ?? (serverAlive(s) ? await hello(s.port, s.token, 5000) : null);
   return h
-    ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok, ...(h.root ? { root: h.root } : {}), ...(h.gaveUp ? { gaveUp: h.gaveUp } : {}), ...(h.retryAt ? { retryAt: h.retryAt } : {}) }
+    ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok || Boolean(h.root && samePackage(h.root)), ...(h.root ? { root: h.root } : {}), ...(h.gaveUp ? { gaveUp: h.gaveUp } : {}), ...(h.retryAt ? { retryAt: h.retryAt } : {}) }
     : null;
 }
 
@@ -54,6 +54,10 @@ async function kill(f: Found): Promise<boolean> {
     return false;
   }
   for (let i = 0; i < 50 && alive(f.pid); i++) await sleep(100);
+  // 5초 안에 끝나지 않았다 (멈춘 서버): 껐다고 하지 않는다. 그 서버가 포트를 쥔 채 새 서버를 띄우면 빈 포트로 떠서 주소가 바뀐다
+  if (alive(f.pid) && (await hello(f.port, f.token, 1000))?.pid === f.pid) {
+    throw new Fail(`웹 보기 서버(pid ${f.pid})에 끝나라고 했지만 5초 안에 끝나지 않았어요. 잠시 뒤에 다시 해요 (그래도 그대로면 그 프로세스를 직접 끝내요).`);
+  }
   for (let i = 0; i < 20 && (await hello(f.port, f.token, 300)); i++) await sleep(100);
   return true;
 }
