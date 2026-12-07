@@ -141,10 +141,21 @@ function onlyAllowedTs(pkg) {
     assert.equal((await fetch(origin + '/')).status, 403);
     const main = await (await fetch(`${origin}/main.js?t=${token}`)).text();
     assert.doesNotMatch(main, /from\s*["'](gpui-kit|gpui-base|herdr)["']/);
-    const r = await fetch(`${origin}/api/exec`, { method: 'POST', headers: { 'x-muwi-token': token, 'content-type': 'application/json' }, body: JSON.stringify({ command: path.join(home, '.local', 'bin', WIN ? 'muwi.cmd' : 'muwi'), args: ['board'], cwd: null, timeout: 30000 }) });
-    const ran = await r.json();
+    // 그래프 칸과 같은 모양으로 부른다: Windows는 cmd.exe /d /c muwi.cmd …
+    const wrapper = path.join(home, '.local', 'bin', WIN ? 'muwi.cmd' : 'muwi');
+    const exec = args => {
+      const [command, argv] = WIN ? ['cmd.exe', ['/d', '/c', wrapper, ...args]] : [wrapper, args];
+      return fetch(`${origin}/api/exec`, { method: 'POST', headers: { 'x-muwi-token': token, 'content-type': 'application/json' }, body: JSON.stringify({ command, args: argv, cwd: null, timeout: 30000 }) });
+    };
+    const ran = await (await exec(['board'])).json();
     assert.equal(ran.code, 0, JSON.stringify(ran));
     assert.equal(JSON.parse(ran.stdout).selected.work, 'w');
+    // 빈칸이 든 인자도 그대로 간다 (Windows는 cmd를 거친다)
+    const titled = await (await exec(['title', 'w', '--', 'New title'])).json();
+    assert.equal(titled.code, 0, JSON.stringify(titled));
+    assert.match(muwi('status'), /New title/);
+    // 그래프 칸이 부르지 않는 명령은 실행하지 않는다
+    assert.equal((await exec(['setup', '--remove'])).status, 403);
     assert.match(run(bin, ['web', '--status']), /떠 있어요/);
   } finally {
     assert.match(run(bin, ['web', 'stop']), /껐어요/);
@@ -298,6 +309,17 @@ function pluginStaged(home) {
   // Herdr 쪽 명령으로 다시 setup해도 Orca 것이 빠지지 않는다
   run(binIn(prefix, 'muwi'), ['setup']);
   assert.deepEqual(owners(read()), { terminals: ['herdr', 'orca'], views: ['herdr-app', 'web', 'orca-app'] });
+  // 웹 보기는 두 패키지에 따로 들어 있다. setup.json에 적힌 사본(Orca 쪽)과 다른 쪽(Herdr 쪽) 명령으로 setup --remove해도 그 보기로 빼서 서버가 꺼진다
+  run(binIn(prefix, 'muwi-orca'), ['setup']);
+  assert.match(read().views.find(v => v.package === '@muwi/web').path, /orca-app/);
+  assert.match(run(binIn(prefix, 'muwi'), ['web', '--no-open']), /띄웠어요/);
+  const removed = run(binIn(prefix, 'muwi'), ['setup', '--remove']);
+  assert.doesNotMatch(removed, /불러오지 못해서/);
+  assert.match(removed, /웹 보기 서버는 1분 안에 꺼져요/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.muwi', '.web.json'), 'utf8')).pid, undefined);
+  assert.match(run(binIn(prefix, 'muwi'), ['web', 'stop']), /껐어요/);
+  // 아래는 두 패키지가 모두 setup된 상태에서 시작한다
+  run(binIn(prefix, 'muwi'), ['setup']);
   // Orca 쪽으로 마지막에 setup하고(명령과 훅이 @muwi/orca-app의 코어를 가리킨다) @muwi/orca-app을 지워도, 명령과 훅은 Herdr 쪽 코어로 돈다
   run(binIn(prefix, 'muwi-orca'), ['setup']);
   npm(['rm', '-g', '--prefix', prefix, '@muwi/orca-app', '--no-audit', '--no-fund', '--silent']);

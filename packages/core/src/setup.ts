@@ -342,11 +342,14 @@ export function removeSetup(dir: string, log: (line: string) => void = () => {})
   if (install.cmd && isOurWrapper(install.cmd)) fs.rmSync(install.cmd, { force: true });
   if (install.hook && isOurWrapper(install.hook)) fs.rmSync(install.hook, { force: true });
   // 보기가 넣은 것은 보기가 뺀다. 그 보기를 불러오지 못했으면 무엇을 되돌려야 하는지 모르므로 알린다
-  const loaded = pluginPaths().views;
+  // 같은 보기의 다른 사본을 불러왔을 수 있다 (Herdr·Orca 패키지가 저마다 웹 보기를 갖고 있어서, 적어 둔 쪽이 아닌 패키지의 명령으로 뺄 때).
+  // 경로가 맞지 않으면 적어 둔 패키지 이름으로 찾는다
+  const loaded = views();
+  const paths = pluginPaths().views;
   for (const v of install.views ?? []) {
     if (!v.installed) continue;
-    const i = loaded.indexOf(v.path);
-    const view = i >= 0 ? views()[i] : undefined;
+    const i = paths.indexOf(v.path);
+    const view = i >= 0 ? loaded[i] : v.package ? loaded.find(x => x.package === v.package) : undefined;
     if (view?.remove) view.remove(v.installed, { dir, log });
     else log(`보기를 불러오지 못해서 그 보기가 넣은 것은 빼지 못했어요: ${v.path}`);
   }

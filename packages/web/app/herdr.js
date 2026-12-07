@@ -6,7 +6,7 @@ const token = params.get("t") ?? "";
 /** ?sample을 붙이면 견본으로 그린다 (Herdr의 herdr-app check와 같다. 화면을 확인할 때 쓴다) */
 const sample = params.has("sample");
 
-const state = { home: "", platform: "macos" };
+const state = { home: "", platform: "macos", version: "" };
 const SHARED = "muwi.shared.";
 const listeners = new Set();
 /** watchFolder로 기다리는 호출들. 서버가 기록이 바뀌었다고 알리면 풀린다 */
@@ -45,6 +45,11 @@ export async function ready() {
     state.platform = /Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux";
   } else {
     Object.assign(state, await api("/api/hello"));
+    const wake = (paths) => {
+      const now = waiting;
+      waiting = [];
+      for (const resolve of now) resolve(paths);
+    };
     const events = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
     events.addEventListener("changed", (e) => {
       let paths = [];
@@ -53,9 +58,18 @@ export async function ready() {
       } catch {
         // 바뀐 경로를 몰라도 다시 읽는다
       }
-      const now = waiting;
-      waiting = [];
-      for (const resolve of now) resolve(Array.isArray(paths) ? paths : []);
+      wake(Array.isArray(paths) ? paths : []);
+    });
+    // 다시 붙었다 (서버가 다시 떴다): 꺼져 있던 동안 바뀐 기록을 다시 읽는다. 서버가 새 판이면 페이지도 새 판으로 다시 불러온다
+    let opened = false;
+    events.addEventListener("open", async () => {
+      if (!opened) {
+        opened = true;
+        return;
+      }
+      const now = await api("/api/hello").catch(() => null);
+      if (now?.version && now.version !== state.version) return location.reload();
+      wake([]);
     });
   }
   // 다른 탭(같은 주소)에서 바꾼 공유 값 (보는 중인 작업, 고정)
@@ -128,6 +142,14 @@ export function watchFolder(_path) {
 
 /** 셸이 한 낱말로 읽게 감싼다 */
 const quote = (s) => (/^[\w@%+=:,./~-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
+/** Windows 명령 프롬프트(cmd)가 한 낱말로 읽게 감싼다 */
+const quoteCmd = (s) => (/^[\w@+=:,./\\~-]+$/.test(s) ? s : `"${String(s).replace(/"/g, '""')}"`);
+
+/** 터미널에 붙여 넣을 한 줄. Windows는 명령 프롬프트(cmd)의 줄로 만든다 */
+function commandLine(folder, argv) {
+  if (state.platform === "windows") return [folder ? `cd /d ${quoteCmd(folder)} &&` : null, ...argv.map(quoteCmd)].filter(Boolean).join(" ");
+  return [folder ? `cd ${quote(folder)} &&` : null, ...argv.map(quote)].filter(Boolean).join(" ");
+}
 
 /**
  * 칸이 부르는 Herdr 동작. 웹 보기는 터미널을 열거나 옮길 수 없다:
@@ -135,7 +157,7 @@ const quote = (s) => (/^[\w@%+=:,./~-]+$/.test(s) ? s : `'${String(s).replace(/'
  */
 export function run(name, args = {}) {
   if (name === "terminal.open" && Array.isArray(args.argv)) {
-    const line = [args.folder ? `cd ${quote(args.folder)} &&` : null, ...args.argv.map(quote)].filter(Boolean).join(" ");
+    const line = commandLine(args.folder, args.argv);
     const tell = (copied) =>
       notify({
         title: copied ? "Copied the command" : "Run this in a terminal",

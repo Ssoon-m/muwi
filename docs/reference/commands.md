@@ -62,7 +62,7 @@
 | `muwi web --status` | 서버가 떠 있는지와 주소를 보여 줍니다 |
 | `muwi web stop` | 서버를 끕니다 |
 
-서버는 터미널을 닫아도 돌고, 주소(포트와 토큰)는 다시 띄워도 그대로입니다. 자세한 내용은 [Using muwi in the browser](../guides/web.md)에 있습니다.
+서버는 터미널을 닫아도 돌고, 주소(포트와 토큰)는 다시 띄워도 그대로입니다. 페이지는 `~/.local/bin/muwi`로 기록을 읽으므로 `muwi setup`을 먼저 해야 합니다. 페이지가 실행할 수 있는 명령은 그래프가 쓰는 것(`board`, `title`, `archive`, `unarchive`, `delete`, `restore`, `viewed`)뿐입니다. 자세한 내용은 [Using muwi in the browser](../guides/web.md)에 있습니다.
 
 ## 설치와 설정
 
@@ -214,7 +214,7 @@
 | `MUWI_TERMINALS` | `muwi setup`이 적어 둔 연결 | 터미널 연결 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 연결 앞에 붙습니다. `@muwi/herdr`·`@muwi/herdr-app`의 `muwi`는 Herdr 연결을, `@muwi/orca`·`@muwi/orca-app`의 `muwi-orca`는 Orca 연결을 앞에 붙입니다 |
 | `MUWI_VIEWS` | `muwi setup`이 적어 둔 보기 | 보기 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 보기 앞에 붙습니다. `@muwi/herdr-app`의 `muwi`는 Herdr 앱 보기와 웹 보기를, `@muwi/orca-app`의 `muwi-orca`는 Orca 보기와 웹 보기를, `@muwi/web`의 `muwi-web`은 웹 보기를 앞에 붙입니다 |
 | `MUWI_ORCA` | 찾은 `orca` 명령 | Orca 연결과 보기가 부를 `orca` 명령의 경로. 없으면 `$ORCA_CLI_COMMAND`, `$ORCA_CLI_BIN_DIR`, `PATH`의 `orca`(Linux는 `orca-ide`), macOS의 `/Applications/Orca.app`·`~/Applications/Orca.app` 순서로 찾습니다. 그래프 패널의 워커는 자기를 띄운 Orca 앱에 든 CLI를 먼저 쓰고, 찾은 것을 이 변수로 `muwi`에 넘깁니다 |
-| `MUWI_WEB_PORT` | 전에 쓴 포트, 처음이면 7387 | `muwi web`이 서버를 띄울 때 쓸 포트. 포트가 이미 쓰이고 있으면 빈 포트를 골라 그 뒤로 그 포트를 씁니다 |
+| `MUWI_WEB_PORT` | 전에 쓴 포트, 처음이면 7387 | `muwi web`이 서버를 띄울 때 쓸 포트. 주면 그 포트로만 띄우고(쓰이고 있으면 알립니다) 그 뒤로 그 포트를 씁니다. 주지 않았는데 전에 쓴 포트를 다른 프로그램이 쓰고 있으면 빈 포트로 띄우고, 다음에 띄울 때 원래 포트를 먼저 해 봅니다 |
 | `MUWI_WAIT_POLL_MS` | `2000` | `muwi wait`가 기록을 다시 읽는 간격 (ms) |
 | `MUWI_NO_UPDATE_CHECK` | 없음 | `1`이면 새 버전 알림(대화 자리, 그래프 칸, 터미널)을 끕니다. [업데이트하기](setup.md#업데이트하기) |
 

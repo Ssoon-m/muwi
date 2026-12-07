@@ -43,7 +43,11 @@ The first time, muwi starts a small server in the background and opens the addre
 | `muwi web --status` | Tells you whether the server is running, and its address |
 | `muwi web stop` | Stops the server |
 
-The address looks like `http://127.0.0.1:7387/?t=…`. The port and the token stay the same when the server restarts, so you can bookmark the address or keep it open in a panel. The server writes them to `~/.muwi/.web.json`, readable only by you. After `muwi update`, the server restarts itself with the new version within a minute, on the same address. If port 7387 is taken, the server picks a free port and keeps it from then on. To choose the port, run `muwi web stop`, then start it with `MUWI_WEB_PORT=<port> muwi web`.
+The address looks like `http://127.0.0.1:7387/?t=…`. The port and the token stay the same when the server restarts, so you can bookmark the address or keep it open in a panel. The server writes them to `~/.muwi/.web.json`, readable only by you.
+
+- **Updates.** Within a minute of `muwi update`, the server restarts itself with the new version on the same address. Open pages reload themselves. If you installed both `@muwi/herdr-app` and `@muwi/orca-app`, the server runs from one of them: update both, or run `muwi web` from the updated one. `muwi web` replaces a running server only with a newer version.
+- **Port.** If another program uses port 7387, the server picks a free port and keeps it. It tries 7387 again the next time it starts.
+- **Choosing the port.** Run `MUWI_WEB_PORT=<port> muwi web`. If that port is in use, `muwi web` says so instead of picking another one. The server keeps the port from then on.
 
 ## What the page shows
 
@@ -53,7 +57,7 @@ A browser can't reach your terminals, so a few things work differently:
 
 - **The page doesn't follow your terminal.** There is no keyboard focus to follow. Click a task in the list to view it.
 - **Buttons that go to a terminal can't.** The page tells you to go to that session in the app it runs in.
-- **Continue copies the command.** Instead of opening a terminal tab, the page copies the command that resumes the conversation (`cd <folder> && <tool> …`). Paste it into a terminal.
+- **Continue copies the command.** Instead of opening a terminal tab, the page copies the command that resumes the conversation (`cd <folder> && <tool> …`). Paste it into a terminal. On Windows, the command is for Command Prompt (`cd /d …`).
 - **Live session status comes from your terminal app.** If `@muwi/herdr-app` or `@muwi/orca-app` is installed, the page shows the same live status as the app (the server asks with `muwi board --terminals`). With `@muwi/web` alone, muwi learns that a session has ended only from the AI tool's hooks. Today only the Claude Code connector reports that ([limits](../reference/limits.md)).
 
 ## Security
@@ -61,12 +65,13 @@ A browser can't reach your terminals, so a few things work differently:
 The server is for you, on this computer:
 
 - It listens on `127.0.0.1` only. Other computers on your network can't connect.
-- Every request needs the token from the address. The page sends it in a header, and the token is compared in constant time.
-- It only answers requests addressed to `127.0.0.1`, `localhost` or `[::1]` on its port, and refuses calls from other sites (Host and Origin checks). A web page you visit can't use the server, even with DNS tricks.
-- It runs one program: `~/.local/bin/muwi`, the command setup installed. The page can't ask for anything else, and it only serves its own files.
-- Pages are sent with a strict Content Security Policy and without a referrer, so the token doesn't leak to other sites.
+- The page and your records need the token from the address. The page sends it in a header (the live-update stream, which can't send headers, sends it in the address), and the token is compared in constant time. The page's code (the same files as in the npm package) is served without the token.
+- It only answers requests addressed to `127.0.0.1` or `localhost` on its port, and refuses calls from other sites (Host and Origin checks). A web page you visit can't use the server, even with DNS tricks.
+- It runs one program, `~/.local/bin/muwi` (the command setup installed), and only the commands the graph uses: `board`, `title`, `archive`, `unarchive`, `delete`, `restore` and `viewed`. Even with the token, nobody can run `setup`, `update`, `run` or anything else through it.
+- The page is sent with a strict Content Security Policy and without a referrer, so the token doesn't leak to other sites.
+- The server runs in your home folder, without the terminal or AI session it was started from.
 
-Anyone who can read your home folder can read the token, as with your other files. The token is also in your browser history. If you want a new one, stop the server, delete `~/.muwi/.web.json` and run `muwi web` again.
+Anyone who can read your home folder can read the token, as with your other files. The token is also in your browser history. If you want a new one, stop the server, delete `~/.muwi/.web.json` and run `muwi web` again. A web page you visit can't read the token, but it can tell that a muwi server is running on a port, by loading one of the page's files.
 
 ## On another computer (SSH)
 
@@ -110,7 +115,8 @@ If you installed both `@muwi/herdr-app` and `@muwi/orca-app` and remove one of t
 
 | What you see | What to do |
 | --- | --- |
-| `muwi web` says it couldn't start the server | Read `~/.muwi/.web.log` |
+| `muwi web` says it couldn't start the server | Read `~/.muwi/.web.log`. If it says the port is in use, choose another port with `MUWI_WEB_PORT` |
+| `muwi web` asks you to run setup first | The page reads records through `~/.local/bin/muwi`, which setup installs. Run `muwi-web setup` (or `muwi setup`, `muwi-orca setup`) |
 | The page says it needs the address that `muwi web` printed | The address is missing the token, or the token changed. Run `muwi web --status` and use the address it prints |
 | The page says `muwi web only answers on 127.0.0.1` | Open the address with `127.0.0.1` or `localhost`, on the server's port. Over SSH, forward the same port number |
 | The list stays empty | The page reads records through `~/.local/bin/muwi`. Run `muwi setup` again, then run `~/.local/bin/muwi board` in a terminal to see the error |
