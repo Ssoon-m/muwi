@@ -560,16 +560,17 @@ const refusal = (e: NodeJS.ErrnoException): Refused | null => (e.code === 'EADDR
 /**
  * 127.0.0.1의 그 포트에 누가 연결을 받는가. macOS·Windows는 다른 프로그램이 0.0.0.0이나 ::에서 듣는 포트에도 127.0.0.1로 듣게 해 주고,
  * 그 뒤로 127.0.0.1로 오는 연결은 muwi가 받는다 (그 프로그램을 가린다). 그래서 듣기 전에 연결해 본다.
- * 거절되면 비어 있다. 받거나 답이 없으면(받을 자리가 찬 프로그램) 쓰이고 있다
+ * 받으면 쓰이고 있다. 거절되거나 ms 안에 답이 없으면 비어 있는 것으로 본다: Windows는 듣는 프로그램이 없는 포트의 거절을 1~2초 뒤에야 알린다
+ * (같은 주소에서 듣는 프로그램은 listen이 EADDRINUSE로 알려 준다)
  */
-export function answered(port: number, ms = 500): Promise<boolean> {
+export function answered(port: number, ms = 300): Promise<boolean> {
   return new Promise(resolve => {
     const socket = net.connect({ port, host: '127.0.0.1' });
     const done = (yes: boolean) => {
       socket.destroy();
       resolve(yes);
     };
-    socket.setTimeout(ms, () => done(true));
+    socket.setTimeout(ms, () => done(false));
     socket.once('connect', () => done(true));
     socket.once('error', () => done(false));
   });
@@ -752,6 +753,8 @@ function nodeBin(env: NodeJS.ProcessEnv): string {
 
 /** 띄운 서버가 듣기 시작해 .web.json에 자기를 적고 그 포트에서 답할 때까지 기다린다. 뜨면 그 상태, 끝나거나 시간이 지나면 null */
 export async function waitUp(dir: string, child: ChildProcess, ms = 10_000): Promise<WebState | null> {
+  // 띄우지도 못했다 (Node나 폴더가 없다, 프로세스 한도). pid가 없으면 아래의 pid 비교가 맞는 것으로 보인다
+  if (typeof child.pid !== 'number') return null;
   for (const until = Date.now() + ms; Date.now() < until; ) {
     await sleep(100);
     const s = readState(dir);
@@ -762,15 +765,17 @@ export async function waitUp(dir: string, child: ChildProcess, ms = 10_000): Pro
 }
 
 /**
- * 서버 기록이 1MB를 넘으면 비운다. 기록은 muwi web이 서버를 띄울 때만 넘기므로, 스스로 새 판으로 옮기며 오래 도는 서버는 같은 파일에 계속 쓴다.
- * fd: 서버가 쓰는 기록 (stderr). 파일이 아니면(터미널, 파이프) 두지 않는다. 비웠으면 true
+ * 서버 기록이 1MB를 넘으면 비운다 (지난 기록은 남기지 않는다). 기록은 muwi web이 서버를 띄울 때만 넘기므로, 스스로 새 판으로 옮기며 오래 도는 서버는 같은 파일에 계속 쓴다.
+ * file: 기록 파일. fd: 서버가 쓰는 기록 (stderr). 그 파일일 때만 비운다 (터미널, 파이프, 넘겨진 옛 기록이면 두지 않는다). 비웠으면 true.
+ * 경로로 다시 열어 자른다: Windows는 덧붙이기로 연 핸들로는 자르지 못한다. 서버의 덧붙이기 핸들은 그 뒤로도 파일 끝(처음)부터 쓴다
  */
-export function trimLog(fd = 2, max = 1_000_000): boolean {
+export function trimLog(file: string, fd = 2, max = 1_000_000): boolean {
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size <= max) return false;
-    // 기록 파일은 덧붙이기로 열려 있어서 비운 뒤에도 처음부터 이어 쓴다
-    fs.ftruncateSync(fd, 0);
+    const at = fs.statSync(file);
+    if (at.ino !== st.ino || at.dev !== st.dev) return false;
+    fs.truncateSync(file, 0);
     return true;
   } catch {
     return false;
@@ -930,7 +935,7 @@ async function main(dir: string, probe = false) {
   const check = async () => {
     const began = Date.now();
     if (busy) return;
-    if (trimLog()) console.error(`muwi web: 기록이 1MB를 넘어서 비웠어요`);
+    if (trimLog(logFile(dir))) console.error(`muwi web: 기록이 1MB를 넘어서 비웠어요`);
     // 읽지 못했으면(Windows에서 백신이나 색인이 잠깐 잡았다) 끝내지 않고 다음 확인에서 다시 본다.
     // 다른 쪽이 적은 것(다른 서버, muwi web stop)이나 없어진 것만 끝낼 까닭이다
     const text = stateText(dir);
@@ -988,6 +993,24 @@ async function main(dir: string, probe = false) {
         // 읽지 못했으면 다음 확인에서 다시 한다
         if (text === undefined) return 'stay';
         if (parseState(text)?.pid !== process.pid) return 'quit';
+        const count = (before?.count ?? 0) + 1;
+        /** 새 판이 뜨지 않았다: 몇 번째인지 세고 다음에 해 볼 때를 정한다. 이 확인을 시작한 때부터 센다 (뜨기를 기다린 시간 때문에 다음 확인 하나를 건너뛰지 않게) */
+        const failed = (why?: string) => {
+          tried.set(latest, { count, next: began + 60_000 * 2 ** count - 5_000 });
+          const because = why ? ` (${why})` : '';
+          console.error(
+            count >= UPGRADE_TRIES
+              ? `muwi web: ${latest} 판의 서버가 ${count}번 뜨지 않아서 그만 옮겨요${because}. ${VERSION} 판이 계속 들어요 (${logFile(dir)}를 봐요. muwi web을 치면 그 판이 뜨는지 보고 바꿔 띄워요)`
+              : `muwi web: ${latest} 판의 서버가 뜨지 않아서${because} ${VERSION} 판이 계속 들어요. ${2 ** count}분 뒤에 다시 해 봐요`,
+          );
+        };
+        // 듣기를 닫기 전에 새 판이 뜨는지 본다 (npm이 아직 파일을 바꾸는 중, 새 판이 더 높은 Node를 바란다 등). 뜨지 않으면 듣기를 끊지 않는다:
+        // 열어 둔 페이지가 그동안 서버 없이 남지 않고, 그사이 다른 프로그램이 포트를 잡아 주소가 바뀌지 않게
+        const why = await probeServer(dir, process.env, SELF);
+        if (why) {
+          failed(why);
+          return 'stay';
+        }
         const port = now.port;
         await new Promise<void>(resolve => {
           now.server.once('close', () => resolve());
@@ -1001,17 +1024,10 @@ async function main(dir: string, probe = false) {
         } catch (e) {
           console.error(`muwi web: ${latest} 판의 서버를 띄우지 못했어요 (${(e as Error)?.message ?? e})`);
         }
-        // 새 판의 서버가 뜨지 못했다 (npm이 아직 파일을 바꾸는 중, 새 판이 더 높은 Node를 바란다 등). 이 서버가 같은 포트로 다시 듣는다.
+        // 뜨는 것을 봤는데도 새 판의 서버가 뜨지 못했다. 이 서버가 같은 포트로 다시 듣는다.
         // 아직 돌고 있을 때만 끈다 (이미 끝난 자식의 번호는 Windows가 금방 다른 프로세스에 준다)
         if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-        const count = (before?.count ?? 0) + 1;
-        // 이 확인을 시작한 때부터 센다 (뜨기를 기다린 시간 때문에 다음 확인 하나를 건너뛰지 않게)
-        tried.set(latest, { count, next: began + 60_000 * 2 ** count - 5_000 });
-        console.error(
-          count >= UPGRADE_TRIES
-            ? `muwi web: ${latest} 판의 서버가 ${count}번 뜨지 않아서 그만 옮겨요. ${VERSION} 판이 계속 들어요 (${logFile(dir)}를 봐요. muwi web을 치면 그 판이 뜨는지 보고 바꿔 띄워요)`
-            : `muwi web: ${latest} 판의 서버가 뜨지 않아서 ${VERSION} 판이 계속 들어요. ${2 ** count}분 뒤에 다시 해 봐요`,
-        );
+        failed();
         now = await listenAgain(port);
         if (now.port !== port) console.error(`muwi web: ${port}번 포트로 다시 듣지 못해서 ${now.port}번 포트로 다시 들어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
         return 'stay';

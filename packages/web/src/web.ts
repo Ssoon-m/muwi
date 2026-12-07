@@ -158,7 +158,8 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
       delete now.preferredPort;
     }
     if (now?.current && now.ok && fits) {
-      if (!olderThan(now.version, VERSION)) return { ...now, started: false };
+      // 같은 패키지를 낮은 판으로 되돌렸으면 서버가 스스로 이 판으로 옮긴다 (알린다)
+      if (!olderThan(now.version, VERSION)) return { ...now, started: false, ...(now.version !== VERSION && samePackage(now.root) && now.gaveUp !== VERSION ? { moving: VERSION } : {}) };
       // 이 판으로 옮기기를 그만둔 서버(몇 번 해도 뜨지 않았다)는 기다리지 않는다: 이 판이 뜨는지 보고 바꿔 띄운다 (아래)
       if (samePackage(now.root) && now.gaveUp !== VERSION) return { ...now, started: false, moving: VERSION };
     }
@@ -167,9 +168,9 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
       const use = await portUse(chosen);
       if (use !== 'free') throw new Fail(`${refusedText(chosen, use)}. 다른 포트를 주거나 MUWI_WEB_PORT를 빼요.${now ? ` 떠 있는 서버(포트 ${now.port})는 그대로 둬요.` : ''}`);
     }
-    // 다른 패키지가 띄운 서버를 바꿔 띄운다: 새 서버가 뜨지 못하면 그 서버를 다시 띄운다 (그 패키지의 파일은 그대로 있다.
-    // 같은 패키지면 그 파일이 이미 이 판이라 다시 띄울 옛 서버가 없다)
-    const back = now?.current && now.ok && now.root && !samePackage(now.root) ? path.join(now.root, path.relative(ROOT, SELF)) : undefined;
+    // 다른 패키지가 띄운 서버를 바꿔 띄운다: 새 서버가 뜨지 못하면 그 서버를 다시 띄운다 (그 패키지의 파일이 아직 그 서버의 판일 때.
+    // 같은 패키지거나, 그 패키지도 올렸으면(muwi update는 Herdr·Orca 패키지를 함께 올린다) 그 파일이 이미 새 판이라 다시 띄울 옛 서버가 없다)
+    const back = now?.current && now.ok && now.root && !samePackage(now.root) && versionAt(now.root) === now.version ? path.join(now.root, path.relative(ROOT, SELF)) : undefined;
     // 듣고 있는 서버를 끄면 되살릴 것이 없으면(같은 패키지: 그 서버의 파일은 이미 이 판이다) 이 판이 뜨는지 먼저 본다.
     // 뜨지 않으면(새 판이 더 높은 Node를 바란다, 새 판에 버그가 있다) 떠 있는 서버를 그대로 쓴다
     if (now?.current && now.ok && !back) {
@@ -194,12 +195,24 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     // 10초 안에 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     const why = lastLog(dir, from) || '10초 안에 뜨지 않았어요';
+    let backFailed = false;
     if (back && fs.existsSync(back)) {
       const again = await waitUp(dir, spawnServer(dir, env, chosen, keep, back));
       if (again) return { ...again, started: true, fellBack: why };
+      backFailed = true;
     }
-    throw new Fail(`웹 보기 서버를 띄우지 못했어요 (${why}). ${logFile(dir)}를 보세요.`);
+    throw new Fail(`웹 보기 서버를 띄우지 못했어요 (${why}).${backFailed ? ` 떠 있던 ${now!.version} 판의 서버도 다시 띄우지 못했어요.` : ''} ${logFile(dir)}를 보세요.`);
   });
+}
+
+/** 그 패키지 폴더에 깔린 판. 읽지 못하면 undefined */
+function versionAt(root: string): string | undefined {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+    return typeof v === 'string' ? v : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** 주소를 기본 브라우저로 연다. 열지 못해도 주소는 알려 준다 */
@@ -230,7 +243,7 @@ const minutesUntil = (at: number) => Math.max(1, Math.ceil((at - Date.now()) / 6
 function movingText(s: Found, dir: string): string | null {
   if (s.gaveUp) return `${s.gaveUp} 판의 서버가 몇 번 뜨지 않아서 그 판으로 옮기기를 그만뒀어요. ${s.version} 판이 계속 들어요 (까닭은 ${logFile(dir)}에 있어요). muwi web을 치면 그 판이 뜨는지 보고 바꿔 띄워요.`;
   if (s.retryAt) return `새 판의 서버가 뜨지 않아서 ${minutesUntil(s.retryAt)}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`;
-  if (samePackage(s.root) && olderThan(s.version, VERSION)) return `1분 안에 스스로 ${VERSION} 판으로 옮겨요 (주소는 그대로).`;
+  if (samePackage(s.root) && s.version !== VERSION) return `1분 안에 스스로 ${VERSION} 판으로 옮겨요 (주소는 그대로).`;
   return null;
 }
 

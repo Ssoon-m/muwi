@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { Busy, ROOT, SELF, VERSION, chosenPort, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, serverEnv, spawnServer, trimLog, watchRecords, withTerminals, writeState } from '../src/server.ts';
+import { Busy, ROOT, SELF, VERSION, chosenPort, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { cmdWeb, ensureServer, lastLog, releaseServer, running, stopServer } from '../src/web.ts';
 import { alive, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
@@ -711,6 +711,57 @@ test('다른 패키지가 띄운 낮은 판의 서버는 바꿔 띄우고, 원�
   }
 });
 
+/** 이 웹 패키지의 사본 (그 판을 version으로 적는다). broken이면 그 서버는 뜨지 않는다 */
+function packageCopy(name: string, version: string, broken = false): string {
+  const pkg = tmp(name);
+  const web = path.resolve(import.meta.dirname, '..');
+  fs.mkdirSync(path.join(pkg, 'src'));
+  fs.cpSync(path.join(web, 'app'), path.join(pkg, 'app'), { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(web, 'package.json'), 'utf8')), version }));
+  for (const f of ['server.ts', 'state.ts']) fs.copyFileSync(path.join(web, 'src', f), path.join(pkg, 'src', f));
+  if (broken) fs.writeFileSync(path.join(pkg, 'src', 'server.ts'), "console.error('Error: lab: this version cannot start');\nprocess.exit(1);\n");
+  fs.symlinkSync(path.join(web, 'node_modules'), path.join(pkg, 'node_modules'), 'junction');
+  return pkg;
+}
+
+test('다른 패키지의 서버를 바꿔 띄우다 이 판이 뜨지 않으면: 그 패키지의 파일이 그 서버의 판이면 그 서버를 다시 띄우고, 그 패키지도 올렸으면 끄지 않고 그대로 둔다', async () => {
+  // Herdr·Orca 패키지를 함께 깔았다. 서버는 다른 사본에서 0.0.1 판으로 돈다
+  const kept = packageCopy('kept-package', '0.0.1');
+  const dir = tmp('fallback');
+  const { fake, port } = await fakeServer({ root: kept });
+  writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+  try {
+    const s = await ensureServer(dir, process.env, { script: brokenServer() });
+    assert.deepEqual([s.started, s.port, s.version], [true, port, '0.0.1']);
+    assert.match(s.fellBack ?? '', /lab: this version cannot start/);
+  } finally {
+    fake.kill();
+    await stopServer(dir);
+  }
+  // muwi update가 그 패키지도 올렸다 (그 사본의 파일도 뜨지 않는 새 판이다): 떠 있는 서버를 끄지 않는다
+  const updated = packageCopy('updated-package', VERSION, true);
+  const dir2 = tmp('no-fallback');
+  const other = await fakeServer({ root: updated });
+  writeState(dir2, { port: other.port, token: TOKEN, pid: other.fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+  try {
+    const s = await ensureServer(dir2, process.env, { script: brokenServer() });
+    assert.deepEqual([s.started, s.pid], [false, other.fake.pid]);
+    assert.match(s.stuck ?? '', /lab: this version cannot start/);
+    await sleep(200);
+    assert.equal(other.fake.exitCode, null);
+  } finally {
+    other.fake.kill();
+  }
+});
+
+test('띄우지도 못한 서버(Node가 없다)는 뜬 것으로 보지 않는다', async () => {
+  const dir = tmp('nospawn');
+  writeState(dir, { port: 1, token: TOKEN });
+  const child = spawn(path.join(dir, 'no-such-node'), [], { stdio: 'ignore' });
+  child.on('error', () => {});
+  assert.equal(await waitUp(dir, child, 500), null);
+});
+
 test('적어 둔 포트에서 답한 프로그램이 알려 준 pid는, .web.json에 적힌 서버가 아니면 끄지 않는다', async () => {
   const dir = tmp('impostor');
   // 서버가 꺼진 동안 다른 프로그램이 그 포트를 잡고 다른 프로세스의 번호를 댄다
@@ -828,8 +879,10 @@ test('오래 도는 서버는 기록이 1MB를 넘으면 비우고 이어 쓴다
   fs.writeFileSync(file, 'x'.repeat(2000));
   const fd = fs.openSync(file, 'a');
   try {
-    assert.equal(trimLog(fd, 5000), false);
-    assert.equal(trimLog(fd, 1000), true);
+    assert.equal(trimLog(file, fd, 5000), false);
+    // 다른 파일(넘겨진 옛 기록)이면 두지 않는다
+    assert.equal(trimLog(`${file}.1`, fd, 1000), false);
+    assert.equal(trimLog(file, fd, 1000), true);
     fs.writeSync(fd, 'next\n');
     assert.equal(fs.readFileSync(file, 'utf8'), 'next\n');
   } finally {
@@ -1035,6 +1088,19 @@ test('서버가 스스로 새 판으로 옮길 때는 기록(.web.log)을 넘기
   assert.equal(fs.existsSync(`${log}.1`), false);
   await ended(spawnServer(dir, process.env, 0, undefined, script));
   assert.equal(fs.statSync(`${log}.1`).size, 1_000_001);
+});
+
+test('같은 패키지를 낮은 판으로 되돌렸으면 떠 있는 높은 판의 서버를 끄지 않고, 1분 안에 이 판으로 옮긴다고 알린다', async () => {
+  const dir = tmp('rollback');
+  const { fake, port } = await fakeServer({ root: ROOT, version: '99.0.0' });
+  writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '99.0.0', startedAt: new Date().toISOString() });
+  try {
+    const s = await ensureServer(dir);
+    assert.deepEqual([s.started, s.pid, s.moving], [false, fake.pid, VERSION]);
+    assert.equal(fake.exitCode, null);
+  } finally {
+    fake.kill();
+  }
 });
 
 test('떠 있는 서버가 더 새 판이면 낮은 판의 muwi web이 끄지 않는다', async () => {
