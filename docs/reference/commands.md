@@ -4,7 +4,7 @@
 
 사용자가 직접 쓰는 명령은 [보기](#보기)와 [설치와 설정](#설치와-설정)입니다. 나머지는 AI가 일하면서 실행합니다. 사용자가 직접 실행해도 같은 방식으로 기록됩니다.
 
-명령은 모두 코어(`@muwi/core`)에 있습니다. 보기가 더하는 명령도 있습니다. Herdr 앱 보기(`@muwi/herdr-app`)는 `muwi open`과 `muwi layout`을 더합니다. 새 세션에 맡기는 명령(`muwi run` 등)은 터미널 연결(예: `@muwi/herdr`)이 붙어 있을 때 동작합니다. 붙어 있지 않으면 무엇이 필요한지 알립니다.
+명령은 모두 코어(`@muwi/core`)에 있습니다. 보기가 더하는 명령도 있습니다. Herdr 앱 보기(`@muwi/herdr-app`)는 `muwi open`과 `muwi layout`을, 웹 보기(`@muwi/web`. `@muwi/herdr-app`과 `@muwi/orca-app`에도 들어 있습니다)는 `muwi web`을 더합니다. 새 세션에 맡기는 명령(`muwi run` 등)은 터미널 연결(예: `@muwi/herdr`)이 붙어 있을 때 동작합니다. 붙어 있지 않으면 무엇이 필요한지 알립니다.
 
 어느 명령이든 `--help`를 붙이면 실행하지 않고 사용법만 보여 줍니다. 그 명령이 받지 않는 옵션을 주면 실행하지 않고 받는 옵션을 알려 줍니다. 이름이 비슷한 옵션이 있으면 그것도 알려 줍니다 (예: `--wrok` → `--work`).
 
@@ -53,6 +53,16 @@
 | `muwi layout --remove` | 원래 레이아웃으로 돌아가고 muwi가 만든 복제본을 지웁니다. 복제본을 손으로 고쳤으면 지우지 않습니다 |
 
 자세한 내용은 [설치와 설정](setup.md#herdr-앱-화면)에 있습니다.
+
+## 브라우저로 보기 (`@muwi/web`)
+
+| 명령 | 설명 |
+| --- | --- |
+| `muwi web [--no-open]` | 작업 목록과 그래프를 브라우저로 엽니다. 서버가 없으면 뒤에서 띄웁니다 (`127.0.0.1`에서만 열리고, 주소에 토큰이 붙습니다). `--no-open`이면 주소만 알려 줍니다 |
+| `muwi web --status` | 서버가 떠 있는지와 주소를 보여 줍니다 |
+| `muwi web stop` | 서버를 끕니다 |
+
+서버는 터미널을 닫아도 돌고, 주소(포트와 토큰)는 다시 띄워도 그대로입니다. 자세한 내용은 [Using muwi in the browser](../guides/web.md)에 있습니다.
 
 ## 설치와 설정
 
@@ -202,8 +212,9 @@
 | `MUWI_WORK` | 없음 | 명령이 다룰 작업 이름입니다. `--work`와 같습니다 |
 | `MUWI_SESSION` | 그 도구의 세션 id (없으면 터미널) | 세션 이름을 직접 정합니다 |
 | `MUWI_TERMINALS` | `muwi setup`이 적어 둔 연결 | 터미널 연결 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 연결 앞에 붙습니다. `@muwi/herdr`·`@muwi/herdr-app`의 `muwi`는 Herdr 연결을, `@muwi/orca`·`@muwi/orca-app`의 `muwi-orca`는 Orca 연결을 앞에 붙입니다 |
-| `MUWI_VIEWS` | `muwi setup`이 적어 둔 보기 | 보기 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 보기 앞에 붙습니다. `@muwi/herdr-app`의 `muwi`는 Herdr 앱 보기를, `@muwi/orca-app`의 `muwi-orca`는 Orca 보기를 앞에 붙입니다 |
+| `MUWI_VIEWS` | `muwi setup`이 적어 둔 보기 | 보기 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 보기 앞에 붙습니다. `@muwi/herdr-app`의 `muwi`는 Herdr 앱 보기와 웹 보기를, `@muwi/orca-app`의 `muwi-orca`는 Orca 보기와 웹 보기를, `@muwi/web`의 `muwi-web`은 웹 보기를 앞에 붙입니다 |
 | `MUWI_ORCA` | 찾은 `orca` 명령 | Orca 연결과 보기가 부를 `orca` 명령의 경로. 없으면 `$ORCA_CLI_COMMAND`, `$ORCA_CLI_BIN_DIR`, `PATH`의 `orca`(Linux는 `orca-ide`), macOS의 `/Applications/Orca.app`·`~/Applications/Orca.app` 순서로 찾습니다. 그래프 패널의 워커는 자기를 띄운 Orca 앱에 든 CLI를 먼저 쓰고, 찾은 것을 이 변수로 `muwi`에 넘깁니다 |
+| `MUWI_WEB_PORT` | 전에 쓴 포트, 처음이면 7387 | `muwi web`이 서버를 띄울 때 쓸 포트. 포트가 이미 쓰이고 있으면 빈 포트를 골라 그 뒤로 그 포트를 씁니다 |
 | `MUWI_WAIT_POLL_MS` | `2000` | `muwi wait`가 기록을 다시 읽는 간격 (ms) |
 | `MUWI_NO_UPDATE_CHECK` | 없음 | `1`이면 새 버전 알림(대화 자리, 그래프 칸, 터미널)을 끕니다. [업데이트하기](setup.md#업데이트하기) |
 

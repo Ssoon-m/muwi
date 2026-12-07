@@ -1,0 +1,112 @@
+# Using muwi in the browser
+
+`muwi web` shows the task list and graph in your browser. You don't need Herdr or Orca: work in any terminal, with any AI tool that has a muwi connector, and watch the graph in a browser tab. Apps with a built-in browser panel, such as [T3 Code](https://t3.codes), can show it next to the chat.
+
+## What you need
+
+| Item | Requirement |
+| --- | --- |
+| Node | 24 or later, with npm |
+| Browser | Any current browser |
+| AI tool | Any tool muwi has a connector for (`muwi setup --tools` lists them) |
+
+## Install
+
+The web view comes with every package that has a graph. If you already use `@muwi/herdr-app` or `@muwi/orca-app`, you have it: skip to [Open the graph](#open-the-graph).
+
+Without Herdr or Orca, install `@muwi/web`:
+
+```sh
+npm i -g @muwi/web
+muwi-web setup --all        # or --tool <tool> for a single AI tool
+```
+
+The package's command is `muwi-web`, so it does not collide with `muwi` from the Herdr package. Setup also installs `~/.local/bin/muwi`. From then on, use `muwi` like everywhere else. If `~/.local/bin` is not on your `PATH`, setup tells you what to add.
+
+| Package | What it adds |
+| --- | --- |
+| `@muwi/web` | Everything in `@muwi/core`, plus `muwi web` |
+| `@muwi/herdr-app`, `@muwi/orca-app` | The app's graph, plus `muwi web` |
+
+## Open the graph
+
+```sh
+muwi web
+```
+
+The first time, muwi starts a small server in the background and opens the address in your default browser. The server keeps running after you close the terminal. Running `muwi web` again reuses it.
+
+| Command | What it does |
+| --- | --- |
+| `muwi web` | Starts the server if it isn't running and opens the graph in your browser |
+| `muwi web --no-open` | Same, but only prints the address |
+| `muwi web --status` | Tells you whether the server is running, and its address |
+| `muwi web stop` | Stops the server |
+
+The address looks like `http://127.0.0.1:7387/?t=…`. The port and the token stay the same when the server restarts, so you can bookmark the address or keep it open in a panel. The server writes them to `~/.muwi/.web.json`, readable only by you. After `muwi update`, the server restarts itself with the new version within a minute, on the same address. If port 7387 is taken, the server picks a free port and keeps it from then on. To choose the port, run `muwi web stop`, then start it with `MUWI_WEB_PORT=<port> muwi web`.
+
+## What the page shows
+
+The page draws the same task list and graph as the Herdr app, side by side ([the graph screen](../reference/graph.md)). It redraws whenever a record in `~/.muwi` changes. The timeline, node details, pins and the urgency order all work. Pins and the task you are viewing are kept in the browser, so every tab with the same address shares them. The colors follow the browser's light or dark mode.
+
+A browser can't reach your terminals, so a few things work differently:
+
+- **The page doesn't follow your terminal.** There is no keyboard focus to follow. Click a task in the list to view it.
+- **Buttons that go to a terminal can't.** The page tells you to go to that session in the app it runs in.
+- **Continue copies the command.** Instead of opening a terminal tab, the page copies the command that resumes the conversation (`cd <folder> && <tool> …`). Paste it into a terminal.
+- **Live session status comes from your terminal app.** If `@muwi/herdr-app` or `@muwi/orca-app` is installed, the page shows the same live status as the app (the server asks with `muwi board --terminals`). With `@muwi/web` alone, muwi learns that a session has ended only from the AI tool's hooks. Today only the Claude Code connector reports that ([limits](../reference/limits.md)).
+
+## Security
+
+The server is for you, on this computer:
+
+- It listens on `127.0.0.1` only. Other computers on your network can't connect.
+- Every request needs the token from the address. The page sends it in a header, and the token is compared in constant time.
+- It only answers requests addressed to `127.0.0.1`, `localhost` or `[::1]` on its port, and refuses calls from other sites (Host and Origin checks). A web page you visit can't use the server, even with DNS tricks.
+- It runs one program: `~/.local/bin/muwi`, the command setup installed. The page can't ask for anything else, and it only serves its own files.
+- Pages are sent with a strict Content Security Policy and without a referrer, so the token doesn't leak to other sites.
+
+Anyone who can read your home folder can read the token, as with your other files. The token is also in your browser history. If you want a new one, stop the server, delete `~/.muwi/.web.json` and run `muwi web` again.
+
+## On another computer (SSH)
+
+The server only listens on the computer it runs on. To see the graph of a remote computer, forward the port over SSH. Use the same port number on both ends: the server only answers requests addressed to its own port.
+
+```sh
+ssh -L 7387:127.0.0.1:7387 my-server
+my-server$ muwi web --no-open        # prints the address
+```
+
+Open the printed address in your local browser.
+
+## In T3 Code
+
+T3 Code runs Claude Code and Codex with your own settings, so the muwi connectors you set up for them work there too: every T3 thread writes its plan and progress like a terminal session does.
+
+Open the graph in T3 Code's browser panel:
+
+1. Run `muwi web --no-open` in a terminal and copy the address.
+2. Open the browser panel in T3 Code and paste the address.
+
+T3 Code's sessions don't run in Herdr or Orca terminals, so the page doesn't know whether a T3 thread is still open, and `muwi run` can't open a T3 thread.
+
+## Remove
+
+```sh
+muwi setup --remove      # the server stops on its own within a minute
+npm rm -g @muwi/web
+```
+
+Your records in `~/.muwi/` stay.
+
+If you installed both `@muwi/herdr-app` and `@muwi/orca-app` and remove one of them, run `muwi setup` again from the other. Until then, `muwi web` may say it doesn't know the command, because setup recorded the web view from the package you removed.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| `muwi web` says it couldn't start the server | Read `~/.muwi/.web.log` |
+| The page says it needs the address that `muwi web` printed | The address is missing the token, or the token changed. Run `muwi web --status` and use the address it prints |
+| The page says `muwi web only answers on 127.0.0.1` | Open the address with `127.0.0.1` or `localhost`, on the server's port. Over SSH, forward the same port number |
+| The list stays empty | The page reads records through `~/.local/bin/muwi`. Run `muwi setup` again, then run `~/.local/bin/muwi board` in a terminal to see the error |
+| `muwi web` is an unknown command | Run setup from a package that has the web view: `muwi-web setup`, `muwi setup` (Herdr) or `muwi-orca setup` |
