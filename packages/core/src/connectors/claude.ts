@@ -101,7 +101,9 @@ export function runningParent(transcript: string, agent: string): string | undef
 export function unlistedAgent(transcript: string, agent: string): boolean {
   try {
     const meta = JSON.parse(fs.readFileSync(path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${agent}.meta.json`), 'utf8'));
-    return meta?.taskKind === 'in_process_teammate' && meta.finished !== true && meta.stoppedByUser !== true;
+    // 보통 서브에이전트의 meta.json에는 taskKind가 없다. 있으면(teammate는 in_process_teammate, 그 밖의 종류는 확인하지 못했다) 그 목록에 들지 않을 수 있다:
+    // 끝났다고 적히지 않았으면 차례 끝에 끝내지 않는다 (끝을 알리는 훅이나 12시간 소식 없음으로 끝난다)
+    return typeof meta?.taskKind === 'string' && meta.taskKind !== '' && meta.finished !== true && meta.stoppedByUser !== true;
   } catch {
     return false;
   }

@@ -168,8 +168,9 @@ function simpleCommands(command: string): string[][] {
         // 주석: 줄 끝까지 버린다
         while (i + 1 < command.length && command[i + 1] !== '\n') i++;
       } else if (c === '<' && command[i + 1] === '<' && command[i + 2] === '<') {
-        // here-string (<<< 낱말): 뒤의 낱말은 입력이다. 본문을 건너뛰는 heredoc이 아니다
+        // here-string (<<< 낱말): 뒤의 낱말은 입력이다 (인자가 아니다: xargs muwi node a start --work <<< "a b"). 본문을 건너뛰는 heredoc이 아니다
         end();
+        target = true;
         i += 2;
       } else if (c === '<' && command[i + 1] === '<') {
         // heredoc (<<END, <<-'END'): 끝 낱말을 읽어 두고, 이 줄이 끝나면 본문을 건너뛴다 (본문은 명령이 아니다)
@@ -271,8 +272,11 @@ const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
  */
 export const detachedIn = (command: unknown) =>
   typeof command === 'string' && (/(^|[^&|<>])&(?![&>])/.test(command) || /(^|[\s;&|(`])(nohup|setsid|disown)(?=[\s;&|)]|$)/.test(command));
-/** 명령을 보고 알 수 없는 값 (변수, 명령 치환, xargs가 채우는 {}) */
-const unknown = (v: string) => v.includes('$') || v.includes('`') || v.includes('{}');
+/**
+ * 명령을 보고 알 수 없는 값 (변수, 명령 치환, xargs가 채우는 {}, 셸이 펼치는 중괄호 {a,b}·{1..3}).
+ * 따옴표 친 중괄호도 그렇게 본다 (낱말에서 따옴표를 뗀 뒤라 가를 수 없다. 작업 이름과 노드 id에는 중괄호를 쓰지 않는다)
+ */
+const unknown = (v: string) => v.includes('$') || v.includes('`') || v.includes('{}') || /\{[^{}]*(,|\.\.)[^{}]*\}/.test(v);
 /** 낱말들 중 마지막 MUWI_WORK= 값. 비어 있으면 주지 않은 것이다 (muwi는 빈 MUWI_WORK를 보지 않는다) */
 const workSet = (words: string[]) => words.filter(w => w.startsWith('MUWI_WORK=')).at(-1)?.slice('MUWI_WORK='.length) || undefined;
 

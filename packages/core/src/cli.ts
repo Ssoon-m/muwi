@@ -473,7 +473,7 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
     }
     planned = plannedWork(dir, id, key, { sub: Boolean(a.flags.sub), ...(fallback ? { fallback } : {}) });
   }
-  const work = planned?.work && readPlan(dir, planned.work) ? planned.work : resolveWork(a, dir);
+  const work = planned?.work && !checkWorkName(planned.work) && readPlan(dir, planned.work) ? planned.work : resolveWork(a, dir);
   // 서브에이전트가 실행한 명령이면 부모 세션이 붙은 작업을 바꾸지 않는다 (--work를 붙여 적어도). 부모에게 갈 말도 받지 않는다
   const sub = fromSubagent(dir, work, id, key, Boolean(a.flags.sub), status === 'doing');
   const why = str(a, 'why')?.trim() || undefined;

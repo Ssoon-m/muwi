@@ -2104,6 +2104,45 @@ test('일의 id를 모르는 뒤로 간 명령의 표시는 그 명령이 남긴
   assert.equal(fs.existsSync(marker), false);
 });
 
+test('here-string의 낱말은 인자가 아니고, 셸이 펼치는 중괄호는 명령을 보고 알 수 없는 값이다 (작업을 모르는 시작)', () => {
+  assert.deepEqual(nodeStartsIn('xargs -n1 muwi node check start --work <<< "a b"'), [{ node: 'check', anyWork: true }]);
+  assert.deepEqual(nodeStartsIn('for w in t-{a,b}; do muwi node check start --work $w; done'), [{ node: 'check', anyWork: true }]);
+  assert.deepEqual(nodeStartsIn('for i in {1..3}; do muwi node check start --work w-$i; done'), [{ node: 'check', anyWork: true }]);
+  assert.deepEqual(nodeStartsIn('muwi node check start --work t-{a,b}'), [{ node: 'check', anyWork: true }]);
+  // here-string 뒤의 명령은 그대로 읽는다
+  assert.deepEqual(nodeStartsIn('cat <<< "x" && muwi node check start --work w'), [{ node: 'check', work: 'w' }]);
+});
+
+test('meta.json에 taskKind가 적힌 에이전트(teammate 말고 모르는 종류도)는 끝났다고 적히지 않았으면 차례 끝의 목록에 없어도 끝내지 않는다', () => {
+  const s = setup([{ id: 'x' }]);
+  const talks = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-transcript-'));
+  const transcript = path.join(talks, 'lead.jsonl');
+  fs.writeFileSync(transcript, '{}\n');
+  const metas = path.join(talks, 'lead', 'subagents');
+  fs.mkdirSync(metas, { recursive: true });
+  fs.writeFileSync(path.join(metas, 'agent-flow-1.meta.json'), JSON.stringify({ agentType: 'step', taskKind: 'workflow_agent' }));
+  fs.writeFileSync(path.join(metas, 'agent-sub-1.meta.json'), JSON.stringify({ agentType: 'general-purpose' }));
+  at(1);
+  s.node('x', 'doing', 'lead');
+  s.sub.start('flow-1');
+  s.sub.start('sub-1');
+  s.hook({ hook_event_name: 'Stop', transcript_path: transcript, background_tasks: [] });
+  assert.deepEqual(runningAgents(s.dir, 'lead'), ['flow-1']);
+});
+
+test('"곧 시작한다"에서 읽은 계획한 작업도 작업 이름을 검사한다 (쓸 수 없는 이름이면 세션이 붙은 작업)', () => {
+  const s = setup([{ id: 'a' }]);
+  clock.now = () => new Date();
+  writePlan(s.dir, { work: 'w2', createdAt: nowIso(), updatedAt: nowIso(), nodes: [{ id: 'a', title: 'a', after: [], status: 'todo' }] });
+  attach(s.dir, 'lead', 'w2', ENV);
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.sub.start('A1');
+  addStarting(s.dir, 'lead', [{ agent: 'A1', work: 'x/../w1', node: 'a', planned: true }]);
+  const r = spawnSync(process.execPath, [CLI, 'node', 'a', 'start'], { env: { PATH: process.env.PATH ?? '', HOME: s.dir, MUWI_DIR: s.dir, MUWI_SESSION: 'lead' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /\(w2, /);
+});
+
 test('차례 끝의 목록에 넣지 않는 teammate는 끝났다고 적히지 않았으면 차례 끝에 끝내지 않는다. 목록에 있는 서브에이전트는 오래된 표시도 새로 한다', () => {
   const s = setup([{ id: 'x' }]);
   const talks = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-transcript-'));
