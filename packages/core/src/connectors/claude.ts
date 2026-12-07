@@ -141,7 +141,9 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
       if (agent) return null;
       // 함께 끊긴 서브에이전트를 대화 기록으로 알아본다 (끊김이 기록에 아직 적히지 않았으면 다음 말이나 차례 끝에 본다)
       const transcript = typeof payload.transcript_path === 'string' && payload.transcript_path.endsWith('.jsonl') ? payload.transcript_path : undefined;
-      return { ...who, kind: 'interrupted', ...(transcript ? { endedAgent: (id: string) => interruptedAgent(transcript, id) } : {}) };
+      // 사람이 권한 확인에서 거절해 끊겼다 (reason: permission_denied): 그 차례에 남은 명령은 실행되지 않았다
+      const denied = payload.reason === 'permission_denied';
+      return { ...who, kind: 'interrupted', ...(denied ? { denied: true as const } : {}), ...(transcript ? { endedAgent: (id: string) => interruptedAgent(transcript, id) } : {}) };
     }
     if (tool !== 'Bash' || !['PostToolUse', 'PostToolUseFailure', 'PermissionDenied'].includes(event)) return null;
     // 뒤로 간 명령은 그때 PostToolUse가 온다 (명령은 아직 돈다): 뒤에서 돌게 띄웠거나, 도는 중에 시간이 넘었거나 사람이 뒤로 보냈다 (그 일의 id가 붙는다).

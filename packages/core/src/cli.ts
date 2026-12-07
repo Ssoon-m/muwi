@@ -478,7 +478,7 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   // 서브에이전트가 실행한 명령이면 부모 세션이 붙은 작업을 바꾸지 않는다 (--work를 붙여 적어도). 부모에게 갈 말도 받지 않는다
   const seen = fromSubagent(dir, work, id, key, Boolean(a.flags.sub), status === 'doing');
   const why = str(a, 'why')?.trim() || undefined;
-  const took: { entry?: boolean; agent?: string } = {};
+  const took: { entry?: boolean; agent?: string; unsure?: boolean } = {};
   const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), took, ...(why ? { why } : {}), ...(planned?.maybe.length ? { maybe: planned.maybe } : {}) });
   // 시작이 항목을 썼으면 그 항목의 쪽으로 가른다: 미리 본 첫 항목은 같은 노드를 거의 같은 때에 시작한 다른 쪽이 그사이 가져갔을 수 있다
   const sub = status === 'doing' && took.entry && !a.flags.sub ? Boolean(took.agent) : seen;
@@ -486,12 +486,21 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
     const plan = needPlan(dir, work);
     throw new Fail(`없는 노드예요: ${id}. 있는 노드: ${plan.nodes.map(n => n.id).join(', ')}. 새 노드면 muwi add <id> "<제목>" --after <앞 노드> --why "<이유>"로 먼저 넣어요 (이 작업의 흐름에 없는 일이면 새 작업으로).`);
   }
+  /** 누구의 시작인지 몰라서 옮기지 않은, 세션이 붙어 있는 작업 */
+  let kept: string | undefined;
   if (sub) bySubagent = true;
-  // 노드를 시작할 때만 그 작업에 붙는다. 끝내기·기다리기·멈추기는 --work로 다른 작업에 적어도 붙은 작업을 바꾸지 않는다 (하던 작업 정리)
-  else if (status === 'doing') join(dir, work);
+  // 노드를 시작할 때만 그 작업에 붙는다. 끝내기·기다리기·멈추기는 --work로 다른 작업에 적어도 붙은 작업을 바꾸지 않는다 (하던 작업 정리).
+  // 세션 자신의 항목을 썼지만 같은 자리에 서브에이전트의 항목도 있어 누구의 시작인지 모르면(세션의 명령은 아직 권한 확인을 기다릴 수 있다),
+  // 세션이 붙은 다른 작업에서 옮기지 않는다: 서브에이전트의 명령이었으면 세션이 하던 작업에서 떨어지고, 세션의 명령이 거절돼도 돌아오지 않는다
+  else if (status === 'doing') {
+    const attached = took.unsure && key ? readSession(dir, key)?.work : undefined;
+    if (attached && attached !== work) kept = attached;
+    else join(dir, work);
+  }
   const done = result.nodes.filter(n => n.status === 'done').length;
   const label = { doing: '시작', done: '끝', waiting: '응답 대기', blocked: '막힘', todo: '잠시 멈춤 (다시 start하면 같은 회차로 이어져요)' }[status];
   out(`${status === 'todo' ? '⏸' : MARK[status]} ${id} ${label} (${work}, ${done}/${result.nodes.length} 끝)`);
+  if (kept) out(`※ 이 시작이 이 세션의 것인지 서브에이전트의 것인지 알 수 없어서 이 세션을 ${work}에 붙이지 않았어요 (지금 붙은 작업: ${kept}). 이 세션이 ${work}를 이어 하면 다음 muwi 명령에 --work ${work}를 붙여요.`);
   if (status === 'done' && done === result.nodes.length) out('모든 노드가 끝났어요.');
   // 앞 노드가 끝나기 전에 시작했거나 계획과 다르게 시작해도 따로 말하지 않는다. 일하는 순서는 AI가 정하고,
   // 그래프는 계획 그대로, 실제로 한 순서는 타임라인과 muwi show(순서 앞당김)에 나온다

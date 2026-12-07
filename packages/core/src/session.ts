@@ -437,7 +437,8 @@ export function selfMaybe(dir: string, key: string, work: string, node: string):
         fs.rmSync(path.join(folder, name), { force: true });
         continue;
       }
-      if (t.starts.some(s => s.node === node && (s.work === work || s.work === ANY_WORK))) found = true;
+      // 읽지 못한 시작(.unread)의 흔적은 어느 노드든 맞다
+      if (t.starts.some(s => (s.node === node || s.node === UNREAD_NODE) && (s.work === work || s.work === ANY_WORK))) found = true;
     } catch {
       // 다른 쪽이 치웠다
     }

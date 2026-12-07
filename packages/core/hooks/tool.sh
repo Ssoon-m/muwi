@@ -27,8 +27,10 @@ name() {
 }
 # 세션 id(s)와 서브에이전트 id(a)를 입력에서 한 번에 찾는다 (Claude Code만. JSON을 다 읽지 않고 글자로 찾는다. 틀리게 찾으면 node에 한 번 더 넘길 뿐이다).
 # 서브에이전트 id가 없거나 비었으면 a도 비어 있다 (메인 스레드). 세션 id를 찾지 못하면 s가 비어 있다
+# 처음 나온 키를 본다 (Claude Code는 세션 id와 서브에이전트 id를 도구 입력보다 앞에 준다. 도구 입력 안의 같은 이름의 키는 아니다):
+# 키를 JSON에 들 수 없는 글자(\001)로 바꾸고 그 글자까지를 지운다
 ids() {
-  out=$(printf '%s\n' "$payload" | LC_ALL=C sed -n -e h -e 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/S\1/p' -e g -e 's/.*"agent_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/A\1/p')
+  out=$(printf '%s\n' "$payload" | LC_ALL=C sed -n -e h -e "s/\"session_id\"[[:space:]]*:[[:space:]]*\"/$soh/" -e "s/^[^$soh]*$soh\\([^\"]*\\)\".*/S\\1/p" -e g -e "s/\"agent_id\"[[:space:]]*:[[:space:]]*\"/$soh/" -e "s/^[^$soh]*$soh\\([^\"]*\\)\".*/A\\1/p")
   s=
   a=
   case "$out" in
@@ -44,6 +46,7 @@ ids() {
 }
 nl='
 '
+soh=$(printf '\001')
 # 서브에이전트를 처음 보는가: 그 세션에 이 서브에이전트가 돈다는 표시가 아직 없다 (Claude Code만. 다른 도구는 처음 본 것을 적지 않는다).
 # 뜬 것을 놓친 서브에이전트(muwi를 업데이트하기 전에 떴다 등)는 이렇게 처음 볼 때 muwi가 뜬 것으로 적는다.
 # 이미 본 서브에이전트는 node를 띄우지 않는다. 표시의 시각은 10분이 지났을 때만 새로 한다 (소식이 온 때. 12시간 소식이 없는 표시는 믿지 않는다.
@@ -82,7 +85,8 @@ command_text() {
       print s
     }')
 }
-# 노드를 시작할 수 있는 명령인가: 명령 낱말 muwi 뒤에 node와 낱말 start가 있다 (muwi node <id> start), 또는 옛 꼴 muwi start.
+# 노드를 시작할 수 있는 명령인가: 명령 낱말 muwi 뒤에 node와 낱말 start가 있다 (muwi node <id> start. 판을 붙인 muwi@…도), 또는 옛 꼴 muwi start.
+# 옛 꼴의 muwi는 명령 낱말이거나 bin 아래의 것이다 (muwi 저장소에서 개발 서버를 띄우는 pnpm --dir ~/work/muwi start는 아니다).
 # 경로의 muwi(cd ~/work/muwi && pnpm start)는 아니다: muwi 바로 뒤에 빈칸이 와야 하고, muwi와 start 사이에 명령을 잇는 글자(; & |)가 없어야 한다
 # (cd ~/muwi && node scripts/start.js, ls ~/muwi node_modules; npm start). 글자에 붙은 start(restart, startingKey)와 경로의 start(node scripts/start.mjs)도 아니다:
 # start는 빈칸·탭·따옴표·줄바꿈 뒤의 낱말이다.
@@ -90,7 +94,7 @@ command_text() {
 # 따옴표 친 경로("$HOME/.local/bin/muwi" node …, '/usr/local/bin/muwi' node …), muwi 바로 뒤의 줄 이음도 본다.
 # sh의 패턴(*…*…*)은 긴 명령(체크리스트를 적는 heredoc, 이어 붙인 muwi 명령)에서 되짚느라 길이의 세제곱으로 느려진다:
 # muwi와 start가 함께 든 명령만 grep -E(되짚지 않는다)로 한 번 본다. 바이트로 본다 (로캘이 바이트를 글자로 읽지 못해도 실패하지 않게)
-START_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+([^;&|]*node[^;&|]*([ 	'"'"']|\\[nt"])start([^A-Za-z0-9_]|$)|start([ 	]|\\t))'
+START_RE='muwi(@[^ 	'"'"'"\\;&|]*)?(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+[^;&|]*node[^;&|]*([ 	'"'"']|\\[nt"])start([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_./-]|/bin/|\\[nt])muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+start([ 	]|\\t)'
 # 작업을 준 muwi plan (muwi plan --work X, MUWI_WORK=X muwi plan): 그 계획을 서브에이전트가 적는지 적어 둔다 (서브에이전트의 계획은 세션을 그 작업에 붙이지 않는다)
 PLAN_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+plan([ 	]|\\t|\\\\\\n|$)'
 starts() {

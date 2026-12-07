@@ -554,8 +554,8 @@ export type Happened = {
   | { kind: 'after-command'; use?: string; background?: true; task?: string; ran?: true }
   /** 한 묶음의 도구 호출이 다 끝났다 (끝을 알리는 훅이 오지 않는 것: 사람이 거절했다, 다른 훅이 막았다). uses: 그 묶음의 셸 명령의 도구 호출 id들 */
   | { kind: 'after-batch'; uses: string[] }
-  /** 사람이 세션의 차례를 끊었다 (Esc, 권한 확인에서 거절). 그 차례에 실행하려던 명령은 끝났다 */
-  | { kind: 'interrupted' }
+  /** 사람이 세션의 차례를 끊었다 (Esc, 권한 확인에서 거절). 그 차례에 실행하려던 명령은 끝났다. denied: 권한 확인에서 거절해 끊겼다 (남은 명령은 실행되지 않았다) */
+  | { kind: 'interrupted'; denied?: true }
   /** skill을 읽었다. via: 도구로 불렀나(tool), SKILL.md 파일을 읽었나(file) */
   | { kind: 'skill-read'; skill: string; via: 'tool' | 'file' }
   /** 서브에이전트가 무언가를 했다 (돌고 있다는 것만 안다) */
@@ -600,10 +600,13 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 서브에이전트의 muwi node … start는 세션이 붙은 작업을 바꾸지 않는다 (같은 명령의 다음 시작이 쓸 작업)
     // 작업을 준 muwi plan도 적는다: 서브에이전트가 적는 계획은 세션을 그 작업에 붙이지 않는다 (cmdPlan이 이 항목을 본다)
     const started = key ? nodeStartsIn(h.command, { joins: !agent, plans: true }) : [];
-    // 서브에이전트가 muwi 시작처럼 보이는데 읽지 못한 명령을 실행한다: 그 명령이 도는 동안 적어 둔다.
-    // 그동안 다른 서브에이전트의 항목을 가져간 시작은 이 서브에이전트의 것일 수 있다 (markNode가 후보로 함께 적는다)
-    if (key && agent && !started.length && mayStart(h.command)) {
-      addStarting(dir, key, [{ agent, work: ANY_WORK, node: UNREAD_NODE, ...(h.use ? { use: h.use } : {}), ...(h.background || detachedIn(h.command) ? { bg: true as const } : {}) }]);
+    // muwi 시작처럼 보이는데 읽지 못한 명령을 실행한다: 그 명령이 도는 동안 적어 둔다.
+    // 서브에이전트의 것이면, 그동안 다른 서브에이전트의 항목을 가져간 시작은 이 서브에이전트의 것일 수 있다 (markNode가 후보로 함께 적는다).
+    // 세션 자신의 것이면, 그동안 서브에이전트의 항목을 가져간 시작은 세션의 것일 수 있다 (markNode가 세션도 후보로 적는다).
+    // 세션 자신이 셸에서 떼어 낸 명령의 것은 끝날 때 흔적을 남긴다 (아래 detached)
+    if (key && !started.length && mayStart(h.command)) {
+      const detached = !agent && !h.background && detachedIn(h.command);
+      addStarting(dir, key, [{ ...(agent ? { agent } : {}), work: ANY_WORK, node: UNREAD_NODE, ...(h.use ? { use: h.use } : {}), ...(h.background || (agent && detachedIn(h.command)) ? { bg: true as const } : {}), ...(detached ? { detached: true as const } : {}) }]);
     }
     if (started.length && key) {
       const attached = readSession(dir, key)?.work;
@@ -659,8 +662,12 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
         ended = true;
         return { tool: h.tool, turn: 'done', turnAt: at, hooked: at };
       }, env);
-      // 끊기며 뒤로 보내진 셸이 그 시작을 실행할 수 있다 (그 표시가 이 훅보다 늦게 올 수 있다): 버린 것의 흔적을 남긴다
-      if (ended) keepSelfMaybe(dir, key, dropStarting(dir, key, { self: true }));
+      // 끊기며 뒤로 보내진 셸이 그 시작을 실행할 수 있다 (그 표시가 이 훅보다 늦게 올 수 있다): 버린 것의 흔적을 남긴다.
+      // 권한 확인에서 거절해 끊겼으면 남기지 않는다: 그 시작은 실행되지 않았다 (뒤에 서브에이전트가 시작한 같은 노드를 세션의 것일 수도 있다고 적지 않게)
+      if (ended) {
+        const dropped = dropStarting(dir, key, { self: true });
+        if (!h.denied) keepSelfMaybe(dir, key, dropped);
+      }
       // 함께 끊긴 서브에이전트(앞에서 돌던 것)를 도구가 알아볼 수 있으면 끝난 것으로 적는다 (다음 말까지 작업 중으로 남지 않게)
       if (h.endedAgent) {
         for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, { tool: h.tool, hooked: nowIso() }, env);
