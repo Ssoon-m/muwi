@@ -145,6 +145,15 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
   return locked(dir, async () => {
     const now = await find(dir);
     const fits = chosen === undefined || chosen === 0 || chosen === now?.port;
+    // 비켜 간 포트를 MUWI_WEB_PORT로 골랐다: 원하던 포트를 지운다 (다시 띄울 때 그 포트로 돌아가지 않고, 다르다고 알리지 않게)
+    if (now?.current && chosen && chosen === now.port && now.preferredPort !== undefined) {
+      const s = readState(dir);
+      if (s?.pid === now.pid) {
+        const { preferredPort: _preferredPort, ...rest } = s;
+        writeState(dir, rest);
+      }
+      delete now.preferredPort;
+    }
     if (now?.current && now.ok && fits) {
       if (!olderThan(now.version, VERSION)) return { ...now, started: false };
       // 이 판으로 옮기기를 그만둔 서버(몇 번 해도 뜨지 않았다)는 기다리지 않는다: 이 판이 뜨는지 보고 바꿔 띄운다 (아래)
@@ -211,6 +220,17 @@ function openBrowser(url: string) {
 
 const FLAGS = new Set(['no-open', 'status']);
 
+/** 그때까지 남은 분 (서버는 60초마다 보므로 1분을 더한다) */
+const minutesUntil = (at: number) => Math.max(1, Math.ceil((at - Date.now()) / 60_000 + 1));
+
+/** 떠 있는 서버가 새 판으로 옮기는 형편 (--status). 옮길 것이 없으면 null */
+function movingText(s: Found, dir: string): string | null {
+  if (s.gaveUp) return `${s.gaveUp} 판의 서버가 몇 번 뜨지 않아서 그 판으로 옮기기를 그만뒀어요. ${s.version} 판이 계속 들어요 (까닭은 ${logFile(dir)}에 있어요). muwi web을 치면 그 판이 뜨는지 보고 바꿔 띄워요.`;
+  if (s.retryAt) return `새 판의 서버가 뜨지 않아서 ${minutesUntil(s.retryAt)}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`;
+  if (samePackage(s.root) && olderThan(s.version, VERSION)) return `1분 안에 스스로 ${VERSION} 판으로 옮겨요 (주소는 그대로).`;
+  return null;
+}
+
 /** 원하던 포트를 다른 프로그램이 써서 다른 포트로 떴으면 알린다 (북마크한 주소와 다르다) */
 const movedText = (s: WebState) =>
   s.preferredPort && s.preferredPort !== s.port
@@ -235,6 +255,8 @@ export async function cmdWeb(argv: string[], given: string) {
     else {
       out(`웹 보기 서버가 떠 있어요 (판 ${s.version}, pid ${s.pid}).`);
       out(addressOf(s));
+      const moving = movingText(s, dir);
+      if (moving) out(moving);
       const moved = movedText(s);
       if (moved) out(moved);
     }
@@ -258,10 +280,9 @@ export async function cmdWeb(argv: string[], given: string) {
   out(url);
   if (s.moving) {
     // 새 판이 뜨지 않아서 다음에 다시 해 볼 때를 기다리는 중이면 그때까지 (서버는 60초마다 본다)
-    const minutes = s.retryAt ? Math.max(1, Math.ceil((s.retryAt - Date.now()) / 60_000 + 1)) : 1;
     out(
       s.retryAt
-        ? `떠 있는 서버는 ${s.version} 판이에요. ${s.moving} 판의 서버가 뜨지 않아서 ${minutes}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`
+        ? `떠 있는 서버는 ${s.version} 판이에요. ${s.moving} 판의 서버가 뜨지 않아서 ${minutesUntil(s.retryAt)}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`
         : `떠 있는 서버는 ${s.version} 판이에요. 1분 안에 스스로 ${s.moving} 판으로 옮겨요 (주소는 그대로, 열어 둔 페이지는 다시 불러와요). 옮기지 못하면 옛 판이 계속 듣고 까닭을 ${logFile(dir)}에 적어요.`,
     );
   }

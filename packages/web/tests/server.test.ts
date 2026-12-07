@@ -9,9 +9,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { Busy, ROOT, SELF, VERSION, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, serverEnv, spawnServer, watchRecords, withTerminals, writeState } from '../src/server.ts';
+import { Busy, ROOT, SELF, VERSION, chosenPort, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, serverEnv, spawnServer, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { cmdWeb, ensureServer, lastLog, releaseServer, running, stopServer } from '../src/web.ts';
-import { alive } from '../src/state.ts';
+import { alive, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
 
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `muwi-web-${name}-`));
@@ -390,6 +390,47 @@ test('실행하기 바로 전에 그 자리의 muwi가 setup이 넣은 파일인
   }
 });
 
+test('그 자리의 muwi를 잠깐 읽지 못하면(백신이나 색인이 잡았다) 실행하지 않고 503으로 답한다. 다른 프로그램으로 보지 않는다 (서버를 끝내지 않는다)', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const dir = tmp('unread');
+  const home = tmp('unread-home');
+  const muwi = muwiPath(home);
+  fs.mkdirSync(path.dirname(muwi), { recursive: true });
+  fs.writeFileSync(muwi, '#!/bin/sh\n# muwi setup이 만든 파일\necho "{}"\n', { mode: 0o755 });
+  const told: string[] = [];
+  const ran: string[][] = [];
+  const server = createServer({ dir, token: TOKEN, home, foreign: file => told.push(file), exec: async args => (ran.push(args), { code: 0, stdout: '{}', stderr: '' }) });
+  const port = await listen(server, [0]);
+  const exec = () => call(port, '/api/exec', { headers: { 'x-muwi-token': TOKEN }, body: { command: muwi, args: ['board'] } });
+  try {
+    fs.chmodSync(muwi, 0o000);
+    const r = await exec();
+    assert.equal(r.status, 503);
+    assert.match(JSON.parse(r.text).error, /Couldn't read/);
+    // 다시 읽을 수 있으면 그대로 실행한다
+    fs.chmodSync(muwi, 0o755);
+    assert.equal((await exec()).status, 200);
+    await sleep(100);
+    assert.deepEqual([told, ran.length], [[], 1]);
+  } finally {
+    fs.chmodSync(muwi, 0o755);
+    server.closeAll();
+  }
+});
+
+test('.web.json을 읽지 못한 것과 없는 것을 나눈다 (서버는 읽지 못하면 끝내지 않고 다음 확인에서 다시 본다)', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const dir = tmp('state-unread');
+  assert.equal(stateText(dir), null);
+  writeState(dir, { port: 7387, token: TOKEN });
+  fs.chmodSync(stateFile(dir), 0o000);
+  try {
+    assert.equal(stateText(dir), undefined);
+    assert.equal(readState(dir), null);
+  } finally {
+    fs.chmodSync(stateFile(dir), 0o600);
+  }
+  assert.equal(readState(dir)?.port, 7387);
+});
+
 test('떠 있는 서버는 페이지가 실행해 달라고 할 때 그 자리에 다른 프로그램이 들어온 것을 보면 실행하지 않고 바로 끝난다', { skip: process.platform === 'win32' }, async () => {
   const dir = tmp('swap-live');
   const home = tmp('swap-live-home');
@@ -520,6 +561,27 @@ test('새 판이 뜨지 않아 다시 해 볼 때를 기다리는 서버면 그�
   }
   assert.match(printed, /뜨지 않아서 5분 안에 다시 옮겨 봐요/);
   assert.doesNotMatch(printed, /1분 안에/);
+});
+
+test('muwi web --status도 새 판으로 옮기는 형편(다시 해 볼 때, 그만둠)을 알린다', { skip: process.platform === 'win32' }, async () => {
+  const status = async (o: { retryAt?: number; gaveUp?: string }) => {
+    const dir = tmp('status-moving');
+    const { fake, port } = await fakeServer({ root: ROOT, ...o });
+    writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+    const write = process.stdout.write;
+    let printed = '';
+    process.stdout.write = ((chunk: string) => ((printed += chunk), true)) as typeof process.stdout.write;
+    try {
+      await cmdWeb(['--status'], dir);
+    } finally {
+      process.stdout.write = write;
+      fake.kill();
+    }
+    return printed;
+  };
+  assert.match(await status({ retryAt: Date.now() + 3.5 * 60_000 }), /새 판의 서버가 뜨지 않아서 5분 안에 다시 옮겨 봐요/);
+  assert.match(await status({ gaveUp: '9.9.9' }), /9\.9\.9 판의 서버가 몇 번 뜨지 않아서 그 판으로 옮기기를 그만뒀어요/);
+  assert.match(await status({}), new RegExp(`1분 안에 스스로 ${VERSION.replace(/\./g, '\\.')} 판으로 옮겨요`));
 });
 
 test('이 판으로 옮기기를 그만둔 같은 패키지의 서버는 이 판이 뜨는지 보고 바꿔 띄운다 (같은 주소)', async () => {
@@ -742,6 +804,30 @@ test('포트를 다른 프로그램이 쓰면 비어 있는 포트로 뜨고, �
   }
 });
 
+test('비켜 간 포트를 MUWI_WEB_PORT로 고르면 그 포트를 지키고 원하던 포트를 지운다 (다르다고 알리지 않고, 다시 띄워도 그 포트)', async () => {
+  const dir = tmp('pin');
+  const port = await freePort();
+  writeState(dir, { port, token: TOKEN });
+  const other = await occupy(port);
+  try {
+    const s = await ensureServer(dir);
+    assert.equal(readState(dir)?.preferredPort, port);
+    const pinned = await ensureServer(dir, { ...process.env, MUWI_WEB_PORT: String(s.port) });
+    assert.deepEqual([pinned.started, pinned.pid, pinned.preferredPort], [false, s.pid, undefined]);
+    assert.equal(readState(dir)?.preferredPort, undefined);
+  } finally {
+    await stopServer(dir);
+    await new Promise(r => other.close(r));
+  }
+  const again = await ensureServer(dir);
+  try {
+    assert.notEqual(again.port, port);
+    assert.equal(readState(dir)?.port, again.port);
+  } finally {
+    await stopServer(dir);
+  }
+});
+
 test('MUWI_WEB_PORT로 고른 포트를 다른 프로그램이 쓰면 다른 포트로 가지 않고 알린다', async () => {
   const dir = tmp('chosen');
   writeState(dir, { port: 0, token: TOKEN });
@@ -765,8 +851,9 @@ test('MUWI_WEB_PORT로 고른 포트를 다른 프로그램이 쓰면 다른 포
 
 test('MUWI_WEB_PORT가 포트 번호가 아니면 무엇을 줘야 하는지 알린다', async () => {
   const dir = tmp('badport');
-  for (const bad of ['70000', '-1', '1.5', 'abc']) await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: bad }), /0부터 65535/, bad);
+  for (const bad of ['70000', '-1', '1.5', 'abc', '0x1F', '1e3', '7387.0']) await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: bad }), /0부터 65535/, bad);
   assert.equal(readState(dir), null);
+  assert.deepEqual([chosenPort(' 7387 '), chosenPort('0'), chosenPort('')], [7387, 0, undefined]);
 });
 
 test('그 서버의 파일이 없어졌으면(서버가 돌던 패키지를 지웠다) 판이 같아도 끄고 새로 띄운다', async () => {

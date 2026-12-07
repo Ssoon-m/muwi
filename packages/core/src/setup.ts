@@ -165,12 +165,22 @@ function cmdWrapper(roots: string[]): string {
 
 /** setup이 넣은 명령 파일인가 (그 자리에 다른 프로그램이 있으면 setup은 넣지 않고 건드리지도 않는다). 웹 보기도 이것만 실행한다 */
 export function isOurWrapper(file: string): boolean {
+  return wrapperState(file) === 'ours';
+}
+
+/**
+ * 그 자리의 명령 파일: setup이 넣은 것(ours), 다른 파일(foreign), 없음(missing), 읽지 못함(unread: 백신이나 색인이 잠깐 잡았다).
+ * 뒤에서 도는 웹 보기 서버는 읽지 못한 것을 다른 프로그램으로 보지 않고 다음에 다시 본다 (setup은 다른 파일에 다 적은 뒤 바꿔 넣으므로 반쯤 적힌 글은 없다)
+ */
+export function wrapperState(file: string): 'ours' | 'foreign' | 'missing' | 'unread' {
+  let text: string;
   try {
-    const text = fs.readFileSync(file, 'utf8');
-    return text.includes(WRAPPER_MARK) || text.includes(CMD_MARK);
-  } catch {
-    return false;
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : code === 'EISDIR' ? 'foreign' : 'unread';
   }
+  return text.includes(WRAPPER_MARK) || text.includes(CMD_MARK) ? 'ours' : 'foreign';
 }
 
 export type SetupOptions = {

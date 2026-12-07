@@ -210,6 +210,12 @@ function onlyAllowedTs(pkg) {
   assert.ok(fs.existsSync(path.join(home, '.config', 'herdr-app', 'mods', 'muwi', 'main.js')));
   const wrapper = path.join(home, '.local', 'bin', WIN ? 'muwi.cmd' : 'muwi');
   assert.equal(JSON.parse(run(wrapper, ['board'])).selected.work, 'w');
+  // 웹 보기가 없던 판의 setup이 적은 setup.json(Herdr 앱 보기 하나)이어도 ~/.local/bin/muwi에 웹 보기가 붙고(Herdr 앱 보기가 함께 붙인다),
+  // 그 명령으로 한 setup(훅의 refreshSetup도 같다)이 웹 보기를 함께 적는다
+  fs.writeFileSync(path.join(home, '.muwi', 'setup.json'), JSON.stringify({ ...setup, views: [setup.views[0]] }));
+  assert.match(run(wrapper, ['web', '--status']), /떠 있지 않아요/);
+  run(wrapper, ['setup']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, '.muwi', 'setup.json'), 'utf8')).views.map(v => v.package), ['@muwi/herdr-app', '@muwi/web']);
   // 훅: 모든 도구가 들어오는 입구(tool.sh <도구>)가 지침을 돌려준다 (Windows는 Git Bash의 sh로)
   const start = run(SH, [path.join(core, 'hooks', 'tool.sh'), 'claude'], JSON.stringify({ session_id: 'c1', hook_event_name: 'SessionStart', source: 'startup' }));
   assert.match(JSON.parse(start).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);

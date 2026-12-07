@@ -15,8 +15,24 @@ export const stateFile = (dir: string) => path.join(dir, '.web.json');
 export const logFile = (dir: string) => path.join(dir, '.web.log');
 
 export function readState(dir: string): WebState | null {
+  return parseState(stateText(dir));
+}
+
+/** .web.json의 글. 없으면 null, 읽지 못했으면 undefined (Windows에서 백신이나 색인이 잠깐 잡았다. 서버는 다음 확인에서 다시 본다) */
+export function stateText(dir: string): string | null | undefined {
   try {
-    const s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8'));
+    return fs.readFileSync(stateFile(dir), 'utf8');
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? null : undefined;
+  }
+}
+
+/** .web.json의 글을 푼다. 없거나 모양이 맞지 않으면 null */
+export function parseState(text: string | null | undefined): WebState | null {
+  if (!text) return null;
+  try {
+    const s = JSON.parse(text);
     if (typeof s?.port !== 'number' || typeof s?.token !== 'string' || !s.token) return null;
     if (s.preferredPort !== undefined && typeof s.preferredPort !== 'number') delete s.preferredPort;
     if (s.left !== undefined && typeof s.left?.pid !== 'number') delete s.left;

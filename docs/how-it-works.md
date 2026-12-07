@@ -71,6 +71,7 @@ AI가 일하면서 진행을 파일에 적고, 보기(그래프 칸)가 그 파�
 | `board` | `muwi board`에 더할 값 |
 | `setup`, `remove` | `muwi setup`이 넣고 뺄 것 (Herdr 앱의 그래프 칸, Orca의 그래프 패널 플러그인. 웹 보기는 뺄 때 뒤에서 도는 서버를 끈다) |
 | `removeAlways` | `setup.json`에 그 보기가 적혀 있지 않아도(`setup.json`이 없어도) `muwi setup --remove`가 `remove`를 부른다 (그 보기가 없던 판에서 올리고 setup을 다시 하지 않았을 때. 웹 보기가 켠다) |
+| `companions` | 이 보기와 함께 붙일 보기 모듈의 경로. 이 보기를 불러올 때마다 바로 뒤에 불러오므로 `setup.json`에 적혀 있지 않아도(웹 보기가 없던 판의 setup) `~/.local/bin/muwi`와 훅에서 붙고, 다음 setup이 함께 적는다. Herdr·Orca 앱 보기가 웹 보기를 이렇게 붙인다 |
 
 다른 멀티플렉서(tmux, 직접 만든 것 등)를 쓰려면 이 규격의 터미널 연결을 만들어 붙이면 됩니다. `@muwi/herdr`와 `@muwi/orca`의 `src/terminals.ts`가 예입니다. 그래프 칸(`@muwi/graph`)은 Herdr 앱의 화면 API로 그려집니다. Orca 패널과 웹 보기는 그 API를 HTML로 흉내 낸 것(`@muwi/graph/dom`) 위에서 같은 칸을 돌립니다. 웹 보기는 이 컴퓨터에서만 열리는 작은 서버(`muwi web`)가 그래프 칸을 브라우저에 내놓고 `muwi` 명령을 대신 실행합니다.
 

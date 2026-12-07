@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { combine, connectors, liveTerminals, loadPlugins, pluginPackages, pluginPaths, setTerminals, setViews, type Terminals } from '../src/plugins.ts';
+import { combine, connectors, liveTerminals, loadPlugins, pluginFailures, pluginPackages, pluginPaths, setTerminals, setViews, type Terminals } from '../src/plugins.ts';
 
 /** 주소가 prefix로 시작하는 터미널을 갖는 시험 연결. 부른 동작은 calls에 남는다 */
 function fake(name: string, prefix: string, envKey: string, opts: { list?: string[] | null } = {}): Terminals & { calls: string[] } {
@@ -123,6 +123,33 @@ test('불러오기: 환경 변수로 준 것을 먼저, setup이 적어 둔 것�
     assert.deepEqual(pluginPaths().terminals, [herdrMoved, orca]);
   } finally {
     setTerminals(null);
+    setViews([]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('불러오기: 보기가 함께 붙일 보기(companions)는 setup.json에 없어도 그 보기 바로 뒤에 붙고, 같은 패키지의 것은 한 번만, 불러오지 못하면 까닭이 남는다', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-plugins-'));
+  const mod = (file: string, body: string) => {
+    fs.writeFileSync(path.join(dir, file), body);
+    return path.join(dir, file);
+  };
+  const web = mod('web-view.mjs', "export default { name: '웹 보기', package: '@muwi/web' };\n");
+  const webCopy = mod('web-copy.mjs', "export default { name: '웹 보기', package: '@muwi/web' };\n");
+  const missing = path.join(dir, 'gone.mjs');
+  const herdrView = mod('herdr-view.mjs', `export default { name: 'Herdr 앱', package: '@muwi/herdr-app', companions: [${JSON.stringify(web)}] };\n`);
+  // Orca 패키지는 제 사본의 웹 보기를 함께 붙인다 (두 패키지를 함께 깔았다)
+  const orcaView = mod('orca-view.mjs', `export default { name: 'Orca', package: '@muwi/orca-app', companions: [${JSON.stringify(webCopy)}, ${JSON.stringify(missing)}] };\n`);
+  try {
+    // 웹 보기가 없던 판의 setup이 적은 것: Herdr 앱 보기 하나 (~/.local/bin/muwi와 훅은 환경 변수 없이 이것만 본다)
+    fs.writeFileSync(path.join(dir, 'setup.json'), JSON.stringify({ views: [{ path: herdrView, package: '@muwi/herdr-app' }] }));
+    await loadPlugins(dir, {});
+    assert.deepEqual(pluginPaths().views, [herdrView, web]);
+    // Orca 패키지의 명령: 제 보기와 그 짝을 앞에 두고, 적어 둔 Herdr 앱 보기의 짝(같은 패키지)은 건너뛴다
+    await loadPlugins(dir, { MUWI_VIEWS: orcaView });
+    assert.deepEqual(pluginPaths().views, [orcaView, webCopy, herdrView]);
+    assert.deepEqual(pluginFailures().map(f => f.from), [missing]);
+  } finally {
     setViews([]);
     fs.rmSync(dir, { recursive: true, force: true });
   }
