@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
-import { ANY_WORK, PLAN_NODE, addStarting, agentName, attach, clearAgents, dropStarting, endedRecently, markAgent, markBackground, readSession, recordSkill, refreshAgent, runningAgents, settleBackground, touchSession, whereNow, type Session } from './session.ts';
+import { ANY_WORK, PLAN_NODE, addStarting, agentName, attach, clearAgents, dropStarting, endedRecently, markAgent, markBackground, readSession, recordSkill, refreshAgent, runningAgents, settleBackground, touchSession, whereNow, type Session, UNREAD_NODE } from './session.ts';
 import { VALUED } from './kit.ts';
 import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
@@ -282,6 +282,23 @@ export const detachedIn = (command: unknown) =>
  */
 const unknown = (v: string) =>
   v.includes('$') || v.includes('`') || v.includes('{}') || [...v.matchAll(/\{[^{}]*\}/g)].some(m => m[0].includes(',') || m[0].includes('..'));
+/**
+ * 훅이 읽지 못한 꼴의 노드 시작일 수 있는 명령: muwi 뒤에 낱말 node, 그 뒤에 낱말 start가 있다 (eval 'muwi node a start', npm exec -- muwi node a start).
+ * 셋을 차례로 한 번씩 찾는다 (긴 명령에서도 되짚지 않는다). 경로 뒤의 파일 이름(~/work/muwi node scripts/start.mjs)은 낱말 start가 아니다
+ */
+export function mayStart(command: unknown): boolean {
+  if (typeof command !== 'string') return false;
+  const after = (re: RegExp, from: number) => {
+    re.lastIndex = from;
+    const m = re.exec(command);
+    return m ? m.index + m[0].length : -1;
+  };
+  const muwi = after(/muwi(?=[\s'"\\])/g, 0);
+  if (muwi < 0) return false;
+  const node = after(/(^|[\s'"(])node(?=[\s'"\\])/g, muwi);
+  return node >= 0 && after(/[\s'"]start(?=$|[\s'"`;&|)\\])/g, node) >= 0;
+}
+
 /** 낱말들 중 마지막 MUWI_WORK= 값. 비어 있으면 주지 않은 것이다 (muwi는 빈 MUWI_WORK를 보지 않는다) */
 const workSet = (words: string[]) => words.filter(w => w.startsWith('MUWI_WORK=')).at(-1)?.slice('MUWI_WORK='.length) || undefined;
 
@@ -540,7 +557,8 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
   // 명령이 끝난 뒤의 훅으로는 적지 않는다: 그 명령 앞에서 이미 봤고, 멈춘 서브에이전트의 끊긴 명령이 늦게 알려 와도 되살리지 않게.
   // 방금 끝난 서브에이전트도 다시 적지 않는다: 끝나기 직전에 띄운 훅이 끝(TaskStop 등) 뒤에 처리될 수 있다.
   // 시각을 새로 할 때는 표시를 만들지 않는다 (확인과 새로 하기 사이에 끝났을 수 있다)
-  const afterwards = h.kind === 'after-command' || h.kind === 'after-batch' || h.kind === 'interrupted';
+  // 서브에이전트의 도구 묶음이 끝난 것(PostToolBatch)은 소식이다: 셸 명령·파일 읽기가 없는 서브에이전트(Grep, Edit, WebFetch만 쓴다)도 알아본다
+  const afterwards = h.kind === 'after-command' || (h.kind === 'after-batch' && !agent) || h.kind === 'interrupted';
   if (agent && key && h.kind !== 'subagent-start' && h.kind !== 'subagent-end' && !afterwards) {
     if (runningAgents(dir, key).includes(agentName(agent))) refreshAgent(dir, key, agent);
     else if (!endedRecently(dir, key, agent)) agentStarted(dir, key, agent, undefined, { tool: h.tool, hooked: nowIso() }, env, true);
@@ -554,6 +572,11 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 서브에이전트의 muwi node … start는 세션이 붙은 작업을 바꾸지 않는다 (같은 명령의 다음 시작이 쓸 작업)
     // 작업을 준 muwi plan도 적는다: 서브에이전트가 적는 계획은 세션을 그 작업에 붙이지 않는다 (cmdPlan이 이 항목을 본다)
     const started = key ? nodeStartsIn(h.command, { joins: !agent, plans: true }) : [];
+    // 서브에이전트가 muwi 시작처럼 보이는데 읽지 못한 명령을 실행한다: 그 명령이 도는 동안 적어 둔다.
+    // 그동안 다른 서브에이전트의 항목을 가져간 시작은 이 서브에이전트의 것일 수 있다 (markNode가 후보로 함께 적는다)
+    if (key && agent && !started.length && mayStart(h.command)) {
+      addStarting(dir, key, [{ agent, work: ANY_WORK, node: UNREAD_NODE, ...(h.use ? { use: h.use } : {}), ...(h.background || detachedIn(h.command) ? { bg: true as const } : {}) }]);
+    }
     if (started.length && key) {
       const attached = readSession(dir, key)?.work;
       const list = started.flatMap(s => {

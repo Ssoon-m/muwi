@@ -1,8 +1,8 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { ANY_WORK, PLAN_NODE, pendingStarts, readSession, runningAgents, takeStarting, touchSession, type PendingStart } from './session.ts';
-import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
+import { ANY_WORK, PLAN_NODE, UNREAD_NODE, pendingStarts, readSession, runningAgents, takeStarting, touchSession, type PendingStart } from './session.ts';
+import { appendEvent, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
 /**
@@ -65,9 +65,6 @@ export function plannedWork(dir: string, id: string, key: string | null, o: { su
   return { work: first.work, maybe: [...new Set(planned.flatMap(s => (s.agent !== first.agent ? [s.agent!] : [])))] };
 }
 
-/** 서브에이전트가 남긴 "곧 시작한다"를 가져간 시작이 그 항목을 남긴 명령의 것이라고 믿는 동안 (훅이 명령 바로 앞에 남긴다) */
-const LATE_START_MS = 5_000;
-
 /**
  * 지금 회차를 시작한 이 세션의 서브에이전트. 하는 중이면 계획에 적혀 있고(by), 기다리거나 멈춘 뒤에는 지워졌으므로
  * 이 회차의 마지막 시작 기록에서 읽는다. 세션이 직접 시작했거나 다른 세션이 시작했으면 없다
@@ -92,7 +89,8 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다.
   // 항목은 가져간다(지운다): 같은 노드를 둘이 동시에 시작해도 하나씩 가진다. 작업을 모르고 적은 항목(*)은 반복문의 다음 시작도 쓰므로 두고 쓴다
   const session = key ? readSession(dir, key) : null;
-  const candidates = status === 'doing' && key ? startingFor(pendingStarts(dir, key), work, id, Boolean(o.sub)) : [];
+  const all = status === 'doing' && key ? pendingStarts(dir, key) : [];
+  const candidates = status === 'doing' && key ? startingFor(all, work, id, Boolean(o.sub)) : [];
   // 같은 노드를 시작하겠다고 남긴 서브에이전트가 여럿이면 이 명령이 그중 누구의 것인지 모른다 (명령은 남긴 순서대로 실행되지 않는다:
   // 앞의 것이 권한 확인을 기다리거나 앞 명령이 오래 걸린다). 먼저 남긴 쪽의 것으로 적고, 나머지도 함께 적어 둔다 (그중 하나라도 돌면 멈춤이 아니다).
   // 그때는 항목을 가져가지 않는다: 남의 항목을 가져가면 그쪽의 시작이 항목 없이 세션의 것으로 적힌다. 이 명령의 항목은 명령이 끝나면 훅이 버리고,
@@ -111,13 +109,12 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   // 훅이 서브에이전트를 알려 주는 도구인데 이 시작의 항목이 없다 (훅이 읽지 못하는 꼴의 명령, 12시간 넘게 기다린 시작): 이름을 지어 적고,
   // 그 세션에서 도는 서브에이전트를 후보로 함께 적는다 (그중 하나라도 돌면 멈춤이 아니다). 그 서브에이전트들을 이 노드의 것으로 옮기지는 않는다
   const guessed = declared && key && session?.hooked ? runningAgents(dir, key) : [];
-  // 가져간 서브에이전트의 항목이 남은 지 오래됐다: 그 서브에이전트의 명령은 아직 권한 확인을 기다리고, 이 명령은 다른 쪽이 훅이 읽지 못하는 꼴로
-  // 같은 노드를 시작한 것일 수 있다. 그 서브에이전트의 것으로 적고, 그 세션에서 도는 다른 서브에이전트를 후보로 함께 적는다
-  const late = status === 'doing' && key && session?.hooked && hooked && !unsure && pending && clock.now().getTime() - Date.parse(pending.at) > LATE_START_MS
-    ? runningAgents(dir, key).filter(a => a !== hooked)
-    : [];
+  // 항목을 쓴 시작인데, 훅이 읽지 못한 꼴로 muwi 시작일 수 있는 명령을 지금 실행하는 다른 서브에이전트가 있다 (eval '…' 등. UNREAD_NODE):
+  // 이 명령이 그쪽의 것이고 항목을 남긴 쪽의 명령은 아직 권한 확인을 기다릴 수 있다. 항목대로 적고 그 서브에이전트들을 후보로 함께 적는다
+  const unread = pending ? [...new Set(all.flatMap(s => (s.node === UNREAD_NODE && s.agent && s.agent !== hooked ? [s.agent] : [])))] : [];
+
   // 부른 쪽이 준 후보(o.maybe): 다른 작업에 같은 id를 계획하고 작업 없이 시작하겠다고 남긴 서브에이전트 (plannedWork). 이 노드의 것으로 옮기지는 않는다
-  const maybes = [...new Set([...maybe, ...guessed, ...late, ...(status === 'doing' ? (o.maybe ?? []) : [])])];
+  const maybes = [...new Set([...maybe, ...guessed, ...unread, ...(status === 'doing' ? (o.maybe ?? []) : [])])];
 
   const plan = withLock(workDir(dir, work), () => {
     const plan = readPlan(dir, work);

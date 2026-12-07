@@ -215,7 +215,8 @@ export type WorkView = {
 };
 
 /** maybe: 이 시작이 그쪽의 것일 수도 있는 다른 서브에이전트 (같은 노드를 시작하겠다고 남긴 서브에이전트가 여럿이었다) */
-type Doer = { session: string | null; agent?: string; maybe?: string[]; model?: string };
+/** declared: 후보(maybe)가 짐작이다 (항목 없이 --sub로 밝힌 시작의 후보는 그때 돌던 서브에이전트 전부다) */
+type Doer = { session: string | null; agent?: string; maybe?: string[]; declared?: true; model?: string };
 type Draft = {
   n: number;
   startedAt?: string;
@@ -290,7 +291,7 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
         delete d.endedAt;
         if (d.openFrom === null) d.openFrom = ms(e.at);
         const last = d.doers[d.doers.length - 1];
-        if (!last || last.session !== e.session || last.agent !== e.agent) d.doers.push({ session: e.session, ...(e.agent ? { agent: e.agent } : {}), ...(e.maybe?.length ? { maybe: [...e.maybe] } : {}), ...(e.model ? { model: e.model } : {}) });
+        if (!last || last.session !== e.session || last.agent !== e.agent) d.doers.push({ session: e.session, ...(e.agent ? { agent: e.agent } : {}), ...(e.maybe?.length ? { maybe: [...e.maybe] } : {}), ...(e.declared ? { declared: true as const } : {}), ...(e.model ? { model: e.model } : {}) });
         else {
           // 같은 쪽이 다시 시작하면서 모델이 바뀌었으면 마지막 것
           if (e.model) last.model = e.model;
@@ -370,7 +371,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
         : now;
       const spentMs = d.spent + (running ? Math.max(0, until - d.openFrom!) : 0);
       if (running) spans.push([d.openFrom!, Math.max(d.openFrom!, until)]);
-      const own = [...new Set(d.doers.map(x => x.agent).filter((x): x is string => Boolean(x)))];
+      // 서브에이전트가 시작한 회차의 후보(같은 노드를 시작하겠다고 남긴 다른 서브에이전트. 리뷰어 여럿)도 이 노드를 하는 쪽이다. 짐작한 후보는 넣지 않는다
+      const own = [...new Set(d.doers.flatMap(x => (x.agent ? [x.agent, ...(x.declared ? [] : (x.maybe ?? []))] : [])))];
       // 세션 자신의 시작으로 적었지만 그 서브에이전트의 시작이었을 수도 있다(maybe): 도운 쪽으로 보인다
       const helped = [...new Set([...d.helpers, ...d.doers.flatMap(x => (x.agent ? [] : (x.maybe ?? [])))])].filter(id => !owners.has(id));
       let who: Actor | undefined;

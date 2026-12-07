@@ -133,7 +133,9 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
     if (event === 'PostToolBatch') {
       const calls: any[] = Array.isArray(payload.tool_calls) ? payload.tool_calls : [];
       const uses = calls.filter(c => c?.tool_name === 'Bash' && typeof c.tool_use_id === 'string' && c.tool_use_id).map(c => c.tool_use_id as string);
-      return uses.length ? { ...who, kind: 'after-batch', uses } : null;
+      if (uses.length) return { ...who, kind: 'after-batch', uses };
+      // 셸 명령이 없는 묶음: 서브에이전트의 것이면 그 서브에이전트의 소식이다 (뜬 것을 놓친 서브에이전트를 Grep·Edit만 써도 알아본다)
+      return agent ? { ...who, kind: 'agent-seen' } : null;
     }
     if (event === 'Interrupt') {
       if (agent) return null;
