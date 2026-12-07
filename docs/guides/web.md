@@ -81,14 +81,19 @@ Open the printed address in your local browser.
 
 ## In T3 Code
 
-T3 Code runs Claude Code and Codex with your own settings, so the muwi connectors you set up for them work there too: every T3 thread writes its plan and progress like a terminal session does.
+[T3 Code](https://t3.codes) runs Claude threads through Claude Code with your own Claude Code settings, so the muwi connector you set up for Claude Code works there: a T3 thread gets the muwi instructions when it starts, reads the muwi skill, writes its plan and progress with `muwi`, and its turns are recorded like a terminal session's. T3 Code finds `muwi` through your login shell, so this works when you open T3 Code from the Dock or Finder. Codex threads in T3 Code haven't been checked yet.
 
 Open the graph in T3 Code's browser panel:
 
 1. Run `muwi web --no-open` in a terminal and copy the address.
 2. Open the browser panel in T3 Code and paste the address.
 
-T3 Code's sessions don't run in Herdr or Orca terminals, so the page doesn't know whether a T3 thread is still open, and `muwi run` can't open a T3 thread.
+How T3 threads look in the graph:
+
+- **No terminal.** A T3 thread is a session without a terminal, like an Orca chat session. muwi treats it as open while its agent process runs, and shows its state from the hooks: working while it has the turn, stopped when the turn ends.
+- **Continue opens a terminal session.** **Continue** copies a command that resumes the conversation with the AI tool in a terminal, not in T3 Code.
+- **`muwi run` can't open a T3 thread.** New sessions open in Herdr or Orca terminals only.
+- **Start T3 Code outside your terminal app.** If you run the `t3` command (its server) inside a Herdr or Orca terminal, its threads inherit that terminal, and muwi takes them for sessions in that terminal. The desktop app opened from the Dock or Finder doesn't have this problem.
 
 ## Remove
 
