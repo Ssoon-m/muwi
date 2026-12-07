@@ -38,7 +38,7 @@ const DOM = path.dirname(fileURLToPath(import.meta.resolve('@muwi/graph/dom/gpui
  * 이 서버의 파일이 디스크에 다 있는가. 서버가 돌던 패키지를 지웠거나(npm rm) 옮겼으면(nvm으로 Node를 바꾸고 옛 자리를 지움) 없다.
  * 그러면 서버는 스스로 끝나고, muwi web은 그 서버를 쓰지 않고 새로 띄운다 (페이지는 뜰 때 읽어 둔 것을 내놓지만, 다시 뜰 자리가 없다).
  * 판이 바뀌었으면 이것을 보기 전에 새 판으로 옮긴다 (새 판은 페이지 파일의 자리를 바꿀 수 있다). 옮길 때는 새 판도 이 파일(SELF)의 자리로 띄우므로
- * 이 파일의 자리와 이름(src/server.ts, 배포본은 dist/server.js)은 판이 바뀌어도 그대로 둔다
+ * 이 파일의 자리와 이름(src/server.ts. 배포본은 패키지 뿌리가 빌드한 dist라서 src/server.js)은 판이 바뀌어도 그대로 둔다
  */
 export const filesOk = () => [SELF, PACKAGE_JSON, path.join(APP, 'index.html'), path.join(APP, 'boot.js'), path.join(UI, 'main.js'), path.join(DOM, 'gpui.js')].every(f => fs.existsSync(f));
 
@@ -820,7 +820,18 @@ export function probeServer(dir: string, env: NodeJS.ProcessEnv, script: string 
  *     다음 muwi web이 남은 패키지로 새로 띄운다
  */
 async function main(dir: string, probe = false) {
-  const saved = readState(dir);
+  // .web.json을 잠깐 읽지 못하면(Windows에서 백신이나 색인이 잡았다) 조금 기다린다. 그래도 읽지 못하면 뜨지 않는다:
+  // 없는 것으로 보고 토큰을 새로 만들면 북마크한 주소와 열어 둔 페이지가 깨진다 (muwi web이 까닭을 알린다)
+  let text = stateText(dir);
+  for (let i = 0; text === undefined && i < 10; i++) {
+    await sleep(200);
+    text = stateText(dir);
+  }
+  if (text === undefined) {
+    console.error(`muwi web: ${stateFile(dir)}를 읽지 못해서 뜨지 않아요 (토큰을 새로 만들면 주소가 바뀌어요). 잠시 뒤에 muwi web으로 다시 띄워요`);
+    process.exit(1);
+  }
+  const saved = parseState(text);
   const token = saved?.token ?? newToken();
   // 사람이 고른 포트. 0은 비어 있는 아무 포트 (시험과 패키지 확인에서 쓴다). 읽고 나면 환경에서 지운다 (새 판으로 다시 뜰 때 넘기지 않게)
   const chosen = chosenPort(process.env.MUWI_WEB_PORT);
@@ -981,6 +992,8 @@ async function main(dir: string, probe = false) {
     }
     if (++missing >= MISSING_CHECKS) leave(gone);
   };
+  /** 옮기기를 시작하지도 못한 마지막 까닭 (같은 까닭을 확인마다 적지 않게) */
+  let moveError: string | undefined;
   /** 디스크의 판(latest)으로 옮긴다. 그만뒀거나 다음에 해 볼 때가 아니면 하지 않는다 */
   const move = async (latest: string, began: number) => {
     const before = tried.get(latest);
@@ -1032,6 +1045,7 @@ async function main(dir: string, probe = false) {
         if (now.port !== port) console.error(`muwi web: ${port}번 포트로 다시 듣지 못해서 ${now.port}번 포트로 다시 들어요. 열어 둔 페이지의 주소가 바뀌었어요 (muwi web --status로 봐요)`);
         return 'stay';
       }, 0);
+      moveError = undefined;
       if (next === 'up') {
         console.error(`muwi web: ${VERSION} 판에서 ${latest} 판으로 옮겼어요 (포트 ${now.port})`);
         process.exit(0);
@@ -1039,8 +1053,16 @@ async function main(dir: string, probe = false) {
       if (next === 'quit') quit();
     } catch (e) {
       if (e instanceof Busy) return;
+      const why = String((e as Error)?.message ?? e);
+      // 듣기를 닫기 전에 났다 (잠금 파일을 만들지 못했다: 읽기 전용 폴더, 디스크가 꽉 찼다). 이 서버가 계속 듣고 다음 확인에서 다시 해 본다.
+      // 같은 까닭은 한 번만 적는다
+      if (now.server.listening) {
+        if (why !== moveError) console.error(`muwi web: ${latest} 판으로 옮기지 못했어요 (${why}). ${VERSION} 판이 계속 듣고 다음 확인에서 다시 해 봐요`);
+        moveError = why;
+        return;
+      }
       // 다시 듣지 못했다 (아래 listenAgain이 몇 번 해 봤다). 듣는 서버가 없으니 끝난다. muwi web이 새로 띄운다
-      console.error(`muwi web: 다시 듣지 못해서 끝나요 (${(e as Error)?.message ?? e}). muwi web으로 다시 띄워요`);
+      console.error(`muwi web: 다시 듣지 못해서 끝나요 (${why}). muwi web으로 다시 띄워요`);
       process.exit(1);
     } finally {
       busy = false;

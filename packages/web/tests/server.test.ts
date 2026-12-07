@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { Busy, ROOT, SELF, VERSION, chosenPort, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
-import { cmdWeb, ensureServer, lastLog, releaseServer, running, stopServer } from '../src/web.ts';
+import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, stopServer } from '../src/web.ts';
 import { alive, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
 
@@ -1101,6 +1101,74 @@ test('같은 패키지를 낮은 판으로 되돌렸으면 떠 있는 높은 판
   } finally {
     fake.kill();
   }
+});
+
+test('되돌린 이 판으로 옮기기를 그만둔 높은 판의 서버도 기다리지 않고, 이 판이 뜨는지 보고 바꿔 띄운다 (같은 주소)', async () => {
+  const dir = tmp('rollback-gaveup');
+  const { fake, port } = await fakeServer({ root: ROOT, version: '99.0.0', gaveUp: VERSION });
+  writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '99.0.0', startedAt: new Date().toISOString() });
+  try {
+    const s = await ensureServer(dir);
+    assert.deepEqual([s.started, s.moving, s.stuck, s.port], [true, undefined, undefined, port]);
+    assert.equal(s.version, VERSION);
+    await until(() => fake.exitCode !== null || fake.signalCode !== null);
+  } finally {
+    fake.kill();
+    await stopServer(dir);
+  }
+});
+
+test('.web.json을 읽지 못하면(Windows에서 백신이나 색인이 잡았다) 잠깐 기다리고, 그래도 못 읽으면 서버를 하나 더 띄우지 않고 알린다. 서버도 새 토큰으로 뜨지 않는다', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const dir = tmp('state-locked');
+  writeState(dir, { port: 0, token: TOKEN });
+  fs.chmodSync(stateFile(dir), 0o000);
+  try {
+    const began = Date.now();
+    await assert.rejects(ensureServer(dir), /읽지 못해요/);
+    assert.ok(Date.now() - began >= 1900, '2초는 기다린다');
+    await assert.rejects(stopServer(dir), /읽지 못해요/);
+    assert.equal(fs.existsSync(path.join(dir, '.web.log')), false);
+    // 서버를 직접 띄워도(새 판으로 옮기며 띄운 서버) 토큰을 새로 만들지 않고 끝난다
+    const child = spawn(process.execPath, [SELF, dir], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr!.on('data', d => (err += d));
+    const code = await new Promise(resolve => child.on('exit', resolve));
+    assert.equal(code, 1);
+    assert.match(err, /읽지 못해서 뜨지 않아요/);
+  } finally {
+    fs.chmodSync(stateFile(dir), 0o600);
+  }
+  assert.deepEqual(readState(dir), { port: 0, token: TOKEN });
+  // 기다리는 사이에 읽을 수 있게 되면 그대로 띄운다 (토큰은 그대로)
+  fs.chmodSync(stateFile(dir), 0o000);
+  setTimeout(() => fs.chmodSync(stateFile(dir), 0o600), 500);
+  const s = await ensureServer(dir);
+  try {
+    assert.deepEqual([s.started, s.token, s.fresh], [true, TOKEN, undefined]);
+  } finally {
+    await stopServer(dir);
+  }
+});
+
+test('처음 띄워서 원하던 포트를 비켜 갔으면 북마크한 주소와 다르다고 하지 않는다', async () => {
+  const dir = tmp('fresh');
+  const s = await ensureServer(dir, { ...process.env, MUWI_WEB_PORT: '0' });
+  try {
+    assert.equal(s.fresh, true);
+  } finally {
+    await stopServer(dir);
+  }
+  const again = await ensureServer(dir, { ...process.env, MUWI_WEB_PORT: '0' });
+  try {
+    assert.equal(again.fresh, undefined);
+  } finally {
+    await stopServer(dir);
+  }
+  const moved = { port: 50000, token: TOKEN, preferredPort: 7387 };
+  assert.doesNotMatch(movedText(moved, true) ?? '', /북마크/);
+  assert.match(movedText(moved, true) ?? '', /7387번 포트를 쓸 수 없어서 50000번 포트로 띄웠어요/);
+  assert.match(movedText(moved) ?? '', /북마크한 주소와 달라요/);
+  assert.equal(movedText({ port: 7387, token: TOKEN }, true), null);
 });
 
 test('떠 있는 서버가 더 새 판이면 낮은 판의 muwi web이 끄지 않는다', async () => {

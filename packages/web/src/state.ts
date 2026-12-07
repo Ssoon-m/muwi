@@ -124,7 +124,10 @@ export function grabLock(lock: string, mine: string): boolean {
       fs.writeFileSync(lock, mine, { flag: 'wx' });
       return true;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      const code = (e as NodeJS.ErrnoException).code;
+      // Windows는 지우는 중인 파일(다른 쪽이 방금 풀었는데 백신이나 다른 쪽이 그 파일을 열고 있다)을 만들 때 EPERM·EACCES·EBUSY를 낸다: 잡혀 있는 것으로 본다
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) return false;
+      if (code !== 'EEXIST') throw e;
     }
     const held = readLock(lock);
     if (held === null) continue; // 방금 풀렸다
@@ -156,7 +159,7 @@ export function releaseLock(lock: string, mine: string) {
  * 잡지 못하면(오래 쥐고 있다, 잠금을 만들 수 없다) 잠금 없이 한다 (제거를 막지 않는다).
  * 그 pid가 살아 있었으면 true (재부팅 뒤처럼 서버 없이 pid만 남아 있었으면 false)
  */
-export function releaseServer(dir: string, wait = 15_000): boolean {
+export function releaseServer(dir: string, wait = 30_000): boolean {
   const lock = lockFile(dir);
   const mine = lockMark();
   let got = false;
