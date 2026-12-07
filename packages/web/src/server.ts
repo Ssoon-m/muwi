@@ -453,6 +453,11 @@ export function watchRecords(dir: string, onChange: () => void, mode: 'recursive
   }
   /** 보는 폴더 → 감시와 그 폴더의 inode. Linux의 감시는 inode를 따라간다: 지우고 같은 이름으로 다시 만든 폴더는 새로 걸어야 한다 */
   const watchers = new Map<string, { w: fs.FSWatcher; ino: number }>();
+  /**
+   * 부모 폴더의 감시가 생기거나 없어졌다고 알린 폴더. 다음에 맞출 때 inode가 같아도 새로 건다:
+   * Linux(ext4, tmpfs)는 지운 폴더의 inode 번호를 곧바로 만든 새 폴더에 다시 준다
+   */
+  const touched = new Set<string>();
   const subagents = path.join(dir, '.subagents');
   const inodeOf = (p: string) => {
     try {
@@ -487,10 +492,12 @@ export function watchRecords(dir: string, onChange: () => void, mode: 'recursive
         watchers.delete(p);
       }
     }
+    const renewed = new Set(touched);
+    touched.clear();
     for (const p of want) {
       const ino = inodeOf(p);
       const had = watchers.get(p);
-      if (had && had.ino === ino) continue;
+      if (had && had.ino === ino && !renewed.has(p)) continue;
       // 그 이름의 폴더가 바뀌었다 (지우고 곧바로 다시 만들었다): 옛 폴더를 보던 감시를 닫고 새로 건다
       if (had) {
         had.w.close();
@@ -499,6 +506,7 @@ export function watchRecords(dir: string, onChange: () => void, mode: 'recursive
       try {
         const w = fs.watch(p, (type, file) => {
           if (p === dir || p === subagents) {
+            if (file && type === 'rename') touched.add(path.join(p, String(file)));
             if (again) clearTimeout(again);
             again = setTimeout(sync, 100);
           }

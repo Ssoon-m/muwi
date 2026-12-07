@@ -478,7 +478,7 @@ test('이 컴퓨터의 이름으로, 맞는 토큰으로 부른 것만 받는다
 
 test('muwi만 실행하고, board에는 --terminals를 붙인다. 옛 판이 --terminals를 모르면 빼고 다시 읽는다', async () => {
   const b = await bench();
-  const muwi = path.join(b.home, '.local', 'bin', 'muwi');
+  const muwi = muwiPath(b.home);
   const exec = (body: unknown) => call(b.port, '/api/exec', { headers: { 'x-muwi-token': TOKEN }, body });
   try {
     assert.equal((await exec({ command: '/bin/sh', args: ['-c', 'echo hi'] })).status, 403);
@@ -617,7 +617,7 @@ test('그래프가 읽는 기록만 깨운다 (작업 폴더에 둔 파일, 잠�
 });
 
 for (const mode of ['recursive', 'targeted'] as const) {
-  test(`기록 폴더 감시 (${mode}): 그래프가 읽는 것이 바뀌면 깨우고, 새로 생긴 작업 폴더와 세션 폴더도 본다`, async () => {
+  test(`기록 폴더 감시 (${mode}): 그래프가 읽는 것이 바뀌면 깨우고, 새로 생긴 작업 폴더와 세션 폴더도 본다`, { skip: mode === 'recursive' && process.platform === 'linux' && 'Linux는 targeted로만 본다' }, async () => {
     const dir = tmp(`watch-${mode}`);
     fs.mkdirSync(path.join(dir, 'w1', 'repo'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.sessions'));
@@ -1575,14 +1575,15 @@ test('다른 프로그램이 모든 주소(0.0.0.0, ::)에서 듣는 포트도 �
     }
     try {
       assert.equal(await portUse(port), 'busy', host);
-      const strict = createServer({ dir: tmp(`shadow-strict-${host}`), token: TOKEN });
+      const label = host === '::' ? 'v6' : 'v4';
+      const strict = createServer({ dir: tmp(`shadow-strict-${label}`), token: TOKEN });
       try {
         await assert.rejects(listen(strict, [port], { strict: true }), /다른 프로그램이 쓰고 있어요/, host);
       } finally {
         strict.closeAll();
       }
-      await assert.rejects(ensureServer(tmp(`shadow-chosen-${host}`), { ...process.env, MUWI_WEB_PORT: String(port) }), /다른 프로그램이 쓰고 있어요/, host);
-      const dir = tmp(`shadow-${host}`);
+      await assert.rejects(ensureServer(tmp(`shadow-chosen-${label}`), { ...process.env, MUWI_WEB_PORT: String(port) }), /다른 프로그램이 쓰고 있어요/, host);
+      const dir = tmp(`shadow-${label}`);
       writeState(dir, { port, token: TOKEN });
       const s = await ensureServer(dir);
       try {
