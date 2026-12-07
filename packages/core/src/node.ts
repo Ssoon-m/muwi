@@ -1,25 +1,22 @@
 // 노드의 상태를 적는다. muwi node 명령과, 맡긴 새 세션이 떴을 때의 훅이 같이 쓴다.
 // 시작할 때 "몇 번째 회차인지"와 "누가 하는지"를 계획에 적어 둔다. 훅이 읽은 skill을 기록할 때 이것을 보고 노드를 같이 적는다.
 import crypto from 'node:crypto';
-import { ANY_WORK, markAgent, readSession, startingFresh, startingKey, touchSession, type Session } from './session.ts';
-import { appendEvent, clock, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
+import { ANY_WORK, pendingStarts, readSession, takeStarting, touchSession, type PendingStart } from './session.ts';
+import { appendEvent, nowIso, readEvents, readPlan, withLock, workDir, writePlan } from './store.ts';
 import type { NodeStatus, Plan, PlanNode } from './store.ts';
 
 /**
- * 훅이 적어 둔, 이 노드를 "곧 시작한다"는 항목의 이름과 그 서브에이전트 (도구의 훅이 서브에이전트를 알려 줄 때만 있다).
- * 오래된 항목은 서브에이전트를 믿지 않는다 (이름은 돌려준다: 시작하면서 치운다).
- * 이 작업의 것이 없으면 작업을 모르고 적은 항목(*\/<노드>: 반복문으로 여러 작업의 노드를 시작한다)을 쓴다. 그 항목은 치우지 않는다 (keep: 다음 시작도 쓴다)
+ * 이 시작이 쓸 수 있는 "곧 시작한다" 항목들, 쓸 순서대로 (훅이 명령을 실행하기 전에 적어 둔 것, session.ts의 addStarting).
+ * 이 작업의 그 노드 항목을 먼저 쓰고, 없으면 작업을 모르고 적은 항목(*: 반복문으로 여러 작업의 노드를 시작한다)을 쓴다.
+ * 같은 자리에서는 세션 자신의 항목을 먼저 쓴다 (서브에이전트가 남긴 항목이 있어도 세션 자신의 명령은 세션의 것이다).
+ * 다만 서브에이전트라고 밝혔으면(--sub) 서브에이전트의 항목만 본다. 같은 쪽의 항목이 여럿이면 먼저 적은 것부터 쓴다
+ * (서브에이전트 여럿이 같은 노드를 시작한다)
  */
-function startingFor(session: Session | null | undefined, work: string, id: string): { name: string; agent?: string; keep?: true } | undefined {
-  const all = session?.starting ?? {};
-  const fresh = (name: string) => startingFresh(name, all[name].at, clock.now().getTime());
-  const exact = startingKey(work, id);
-  if (all[exact]) return { name: exact, ...(fresh(exact) ? { agent: all[exact].agent } : {}) };
-  const any = startingKey(ANY_WORK, id);
-  return all[any] && fresh(any) ? { name: any, agent: all[any].agent, keep: true } : undefined;
+function startingFor(list: PendingStart[], work: string, id: string, sub: boolean): PendingStart[] {
+  const at = (w: string) => list.filter(s => s.work === w && s.node === id);
+  const order = (l: PendingStart[]) => (sub ? l.filter(s => s.agent) : [...l.filter(s => !s.agent), ...l.filter(s => s.agent)]);
+  return [...order(at(work)), ...order(at(ANY_WORK))];
 }
-
-const startingAgent = (dir: string, key: string | null, work: string, id: string) => (key ? startingFor(readSession(dir, key), work, id)?.agent : undefined);
 
 /**
  * 이 명령을 서브에이전트가 실행했는가. 서브에이전트는 세션 id가 부모와 같아서 명령만으로는 구분할 수 없다.
@@ -29,7 +26,7 @@ const startingAgent = (dir: string, key: string | null, work: string, id: string
  * 서브에이전트의 명령은 부모 세션이 붙은 작업을 바꾸지 않고, 부모에게 갈 말(바뀐 지침)을 받지 않는다
  */
 export function fromSubagent(dir: string, work: string, id: string, key: string | null, sub = false): boolean {
-  if (sub || startingAgent(dir, key, work, id)) return true;
+  if (sub || (key && startingFor(pendingStarts(dir, key), work, id, false)[0]?.agent)) return true;
   const by = readPlan(dir, work)?.nodes.find(n => n.id === id)?.by;
   return Boolean(by?.agent && by.session === key);
 }
@@ -55,9 +52,10 @@ function attemptAgent(dir: string, work: string, node: PlanNode, key: string | n
  */
 export function markNode(dir: string, work: string, id: string, status: NodeStatus, note: string | undefined, key: string | null, env: NodeJS.ProcessEnv = process.env, o: { sub?: boolean; why?: string } = {}): Plan | null {
   // 서브에이전트가 시작하는 것이면 훅이 방금 그 서브에이전트를 적어 뒀다 (명령에서는 세션 id가 같아 구분할 수 없다).
-  // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다
+  // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다.
+  // 항목은 가져간다(지운다): 같은 노드를 둘이 동시에 시작해도 하나씩 가진다. 작업을 모르고 적은 항목(*)은 반복문의 다음 시작도 쓰므로 두고 쓴다
   const session = key ? readSession(dir, key) : null;
-  const pending = status === 'doing' ? startingFor(session, work, id) : undefined;
+  const pending = status === 'doing' && key ? startingFor(pendingStarts(dir, key), work, id, Boolean(o.sub)).find(s => s.work === ANY_WORK || takeStarting(s.file)) : undefined;
   const hooked = pending?.agent;
   const declared = status === 'doing' && o.sub && !hooked;
 
@@ -102,18 +100,11 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
     return plan;
   });
 
-  // 서브에이전트가 직접 시작했으면 그 서브에이전트의 노드로 적어 둔다. 그 뒤에 읽는 skill이 이 노드에 붙는다
-  if (plan && key && pending) {
-    const node = plan.nodes.find(n => n.id === id);
-    // 지금 값에서 이 노드의 것만 지운다 (그사이 다른 서브에이전트가 적은 것을 덮지 않게)
-    touchSession(dir, key, old => {
-      const starting = { ...(old?.starting ?? {}) };
-      if (!pending.keep) delete starting[pending.name];
-      const agents = hooked && node ? { ...(old?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } : undefined;
-      return { starting, ...(agents ? { agents } : {}) };
-    }, env);
-    // 노드를 시작했으니 그 서브에이전트는 돌고 있다. 뜬 것을 놓쳤을 수 있어서(muwi를 업데이트하기 전에 떴다 등) 여기서도 적는다
-    if (hooked && node) markAgent(dir, key, hooked, true);
+  // 서브에이전트가 직접 시작했으면 그 서브에이전트의 노드로 적어 둔다. 그 뒤에 읽는 skill이 이 노드에 붙고, 그 서브에이전트가 끝나면 끝을 이 작업에 적는다.
+  // 돈다는 표시는 여기서 만들지 않는다: 명령을 실행하기 전에 훅이 이미 적었고, 그사이 끝났으면(멈췄다) 되살리지 않는다
+  const node = plan?.nodes.find(n => n.id === id);
+  if (key && hooked && node) {
+    touchSession(dir, key, old => ({ agents: { ...(old?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } }), env);
   }
   return plan;
 }

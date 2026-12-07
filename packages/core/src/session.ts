@@ -7,7 +7,7 @@ import { terminals } from './plugins.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { appendEvent, nowIso, readEvents, readJson, readPlan, withLock, writeJson } from './store.ts';
+import { appendEvent, clock, nowIso, readEvents, readJson, readPlan, withLock, writeJson } from './store.ts';
 import type { Plan, Where } from './store.ts';
 
 export type Session = {
@@ -43,31 +43,11 @@ export type Session = {
   instructions?: string;
   /** 이 세션에 알린 새 판 (같은 판은 세션마다 한 번만 알린다) */
   toldUpdate?: string;
-  /**
-   * 서브에이전트가 곧 시작할 노드. 명령만 봐서는 누가 실행하는지 알 수 없어서(세션 id가 같다)
-   * 훅이 명령을 보고 적어 두고, muwi node … start가 읽어서 그 서브에이전트가 시작한 것으로 적는다. 이름은 <작업>/<노드> (startingKey).
-   * 작업을 변수로 줘서 명령으로 알 수 없으면 `*` 작업의 <노드> (ANY_WORK, 키는 별표·빗금·노드): 30초 동안 어느 작업의 그 노드든 그 서브에이전트의 것이고, 여러 번 쓴다
-   */
-  starting?: Record<string, { agent: string; at: string }>;
   /** 이 세션의 서브에이전트가 하는 노드(own) 또는 뜰 때 세션이 하고 있던 노드(도운 노드) */
   agents?: Record<string, Where & { work: string; own: boolean }>;
   startedAt: string;
   seenAt: string;
 };
-
-/** 서브에이전트가 곧 시작할 노드를 적어 두는 이름 (Session.starting). 작업마다 같은 id의 노드가 있을 수 있다 */
-export const startingKey = (work: string, node: string) => `${work}/${node}`;
-/** 작업을 알 수 없는 "곧 시작한다"의 작업 자리 (작업 이름에는 쓸 수 없는 글자다) */
-export const ANY_WORK = '*';
-/** 훅이 적어 둔 "곧 시작한다"를 얼마 동안 믿을지 (명령이 실행되지 않았으면 남는다) */
-export const STARTING_MS = 120_000;
-/**
- * 작업을 모르는 "곧 시작한다"(*)는 더 짧게 믿는다: 그동안 세션이 다른 작업에서 같은 id의 노드를 직접 시작하면 서브에이전트의 것으로 적히기 때문이다.
- * 반복문은 보통 곧바로 노드들을 시작한다 (목록을 글자로 적은 반복문은 훅이 작업마다 펼쳐 적는다)
- */
-export const ANY_MS = 30_000;
-/** 적어 둔 "곧 시작한다"가 아직 믿을 만한가 */
-export const startingFresh = (name: string, at: string, now: number) => now - Date.parse(at) < (name.startsWith(`${ANY_WORK}/`) ? ANY_MS : STARTING_MS);
 
 /** muwi 명령을 실행한 세션. 알 수 없으면 null (세션 없이도 기록은 된다) */
 export function sessionKey(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -188,6 +168,107 @@ export function runningAgents(dir: string, key: string): string[] {
 }
 
 /**
+ * "곧 시작한다": 서브에이전트나 세션 자신이 곧 시작할 노드. 서브에이전트는 세션 id가 부모와 같아서 muwi node … start만 봐서는 누가 실행하는지 알 수 없다.
+ * 그래서 훅이 셸 명령을 실행하기 전에 명령을 읽고 적어 두고, 곧 실행될 muwi node … start가 읽어서 그쪽이 시작한 것으로 적는다.
+ * 항목마다 파일 하나(.subagents/<세션>/.starting/<적은 시각>-…): 서브에이전트 여럿이 한꺼번에 적고 가져가도 서로의 것을 덮거나 잃지 않게 세션 파일을 고쳐 쓰지 않는다.
+ * 가져갈 때는 지운 쪽만 가진다 (같은 노드를 둘이 동시에 시작해도 하나씩 가진다). 세션이 끝나거나 다시 열리면 표시와 함께 지워진다.
+ *   - agent가 없으면 세션 자신의 시작이다. 같은 노드의 서브에이전트 항목이 남아 있어도 세션 자신의 명령은 세션의 것으로 적는다.
+ *   - work가 `*`(ANY_WORK)면 작업을 명령으로 알 수 없다 (작업을 변수로 준 반복문). 어느 작업의 그 노드든 쓰고, 가져가지 않는다 (반복문이 여러 작업에서 시작한다)
+ */
+export type Starting = { agent?: string; work: string; node: string; at: string };
+export type PendingStart = Starting & { file: string };
+
+/** 작업을 알 수 없는 "곧 시작한다"의 작업 자리 (작업 이름에는 쓸 수 없는 글자다) */
+export const ANY_WORK = '*';
+/**
+ * 세션 자신의 "곧 시작한다"를 얼마 동안 믿는가. 실행되지 않은 명령(권한 확인에서 거절, 앞 명령이 실패)이 남긴 것은 이만큼 지나면 버린다.
+ * 서브에이전트의 것은 그 서브에이전트가 도는 동안 믿는다 (끝나면 버린다): 권한 확인을 오래 기다리거나 반복문이 오래 돌아도 놓치지 않게
+ */
+export const SELF_MS = 10 * 60_000;
+
+const startingDir = (dir: string, key: string) => path.join(agentsDir(dir, key), '.starting');
+
+/** "곧 시작한다"를 적는다. 한 명령이 여러 노드를 시작하면 여럿이다 (적은 순서대로 쓴다) */
+export function addStarting(dir: string, key: string, list: Omit<Starting, 'at'>[], at = nowIso()) {
+  const folder = startingDir(dir, key);
+  // 이름은 적은 순서대로 늘어서게 마이크로초까지 적은 시각으로 짓는다 (같은 밀리초에 서브에이전트 둘이 적어도 먼저 적은 것이 앞이다)
+  const stamp = `${(performance.timeOrigin + performance.now()).toFixed(3).padStart(17, '0')}-${crypto.randomBytes(4).toString('hex')}`;
+  list.forEach((s, i) => {
+    const name = `${stamp}-${String(i).padStart(3, '0')}`;
+    const tmp = path.join(folder, `.${name}.tmp`);
+    // 폴더를 만든 순간 세션이 다시 열려 표시 폴더가 지워졌을 수 있다: 한 번 더 만든다
+    for (let tries = 0; tries < 2; tries++) {
+      try {
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at }) + '\n');
+        fs.renameSync(tmp, path.join(folder, name));
+        break;
+      } catch {
+        // 적지 못하면 그 시작은 세션의 것으로 적힌다 (서브에이전트가 --sub로 밝혔으면 서브에이전트의 것)
+      }
+    }
+  });
+}
+
+/**
+ * 아직 믿을 만한 "곧 시작한다"들. 적은 순서대로다. 믿지 않는 것(끝난 서브에이전트의 것, 오래된 세션 자신의 것)은 여기서 치운다
+ */
+export function pendingStarts(dir: string, key: string): PendingStart[] {
+  const folder = startingDir(dir, key);
+  let names: string[];
+  try {
+    names = fs.readdirSync(folder).filter(n => !n.startsWith('.')).sort();
+  } catch {
+    return [];
+  }
+  const now = clock.now().getTime();
+  const running = new Set(runningAgents(dir, key));
+  const out: PendingStart[] = [];
+  for (const name of names) {
+    const file = path.join(folder, name);
+    let s: Starting | null = null;
+    try {
+      s = readJson<Starting>(file);
+    } catch {
+      // 읽지 못한 것은 버린다
+    }
+    const age = s ? now - Date.parse(s.at) : NaN;
+    const valid = s?.work && s.node && (s.agent ? running.has(agentName(s.agent)) && age < AGENT_TTL_MS : age < SELF_MS);
+    if (valid) out.push({ ...s!, file });
+    else fs.rmSync(file, { force: true });
+  }
+  return out;
+}
+
+/** "곧 시작한다"를 가져간다 (지운다). 다른 쪽이 먼저 가져갔으면 false */
+export function takeStarting(file: string): boolean {
+  try {
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 끝난 서브에이전트가 남긴 "곧 시작한다"(실행되지 않은 muwi node … start)를 버린다. 남겨 두면 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다 */
+export function dropStarting(dir: string, key: string, agent: string) {
+  const folder = startingDir(dir, key);
+  let names: string[];
+  try {
+    names = fs.readdirSync(folder).filter(n => !n.startsWith('.'));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      if (readJson<Starting>(path.join(folder, name))?.agent === agent) fs.rmSync(path.join(folder, name), { force: true });
+    } catch {
+      // 다음에 다시 본다 (pendingStarts가 끝난 서브에이전트의 것을 치운다)
+    }
+  }
+}
+
+/**
  * 세션이 끝났거나 새 프로세스로 다시 열렸다: 그 세션의 서브에이전트 표시를 모두 지운다 (끝을 알리지 못하고 사라진 서브에이전트가 남지 않게).
  * 다시 연 세션(--resume)의 새 프로세스에는 옛 서브에이전트가 없다
  */
@@ -214,7 +295,8 @@ export function pruneAgents(dir: string, days = 7, now = Date.now()) {
   for (const name of names) {
     const at = path.join(dir, AGENTS, name);
     try {
-      for (const f of fs.readdirSync(at)) if (old(path.join(at, f))) fs.rmSync(path.join(at, f), { force: true });
+      // 오래된 "곧 시작한다" 폴더(.starting)도 같이 치운다: 폴더의 시각은 항목을 적고 지울 때마다 바뀐다
+      for (const f of fs.readdirSync(at)) if (old(path.join(at, f))) fs.rmSync(path.join(at, f), { force: true, recursive: true });
       if (!fs.readdirSync(at).length && old(at)) fs.rmdirSync(at);
     } catch {
       // 다음에 다시 본다
@@ -246,21 +328,45 @@ export function whereNow(plan: Plan, session: Pick<Session, 'key' | 'agents'>, a
 /**
  * 세션 파일을 만들거나 고친다. 환경에서 알 수 있는 것(도구, 폴더, 터미널)을 채운다.
  * 같은 세션의 훅 여럿(한꺼번에 뜬 서브에이전트들)이 동시에 고칠 수 있어서, 읽고 쓰는 동안 잠근다.
- * 지금 값에 더해 고칠 것(starting, agents)은 patch를 함수로 준다: 잠근 뒤 읽은 값을 받는다
+ * 지금 값에 더해 고칠 것(agents, loaded)은 patch를 함수로 준다: 잠근 뒤 읽은 값을 받는다
  */
 export function touchSession(dir: string, key: string, patch: Partial<Session> | ((old: Session | null) => Partial<Session>) = {}, env: NodeJS.ProcessEnv = process.env): Session {
+  // 오래 걸릴 수 있는 것(터미널 연결에 묻기, ps로 에이전트 프로세스 찾기)은 잠그기 전에 구한다. 잠금은 읽고 합치고 쓰는 동안만 쥔다
+  const place = terminals().place(env);
+  const pre = readSession(dir, key);
+  const given = typeof patch === 'function' ? undefined : patch;
+  const tool = toolFor(pre, given, env);
+  const found = needsProc(key, tool, pre, given) ? { tool, proc: agentProcess(toolById(tool)?.command) } : undefined;
   // 세션마다 따로 잠근다 (.sessions/.<세션>.lock). 쥔 프로세스가 죽었으면 바로 넘겨받는다 (withLock). 쓰는 데 몇 ms면 되므로 오래 기다리지 않는다:
   // 3초 안에 잡지 못하면 잠그지 않고 쓴다 (훅이 늦거나 실패하는 것보다 낫다. 훅에 10초 제한을 거는 도구가 있다).
-  // 5초 넘은 잠금은 넘겨받는다 (쥔 쪽이 느릴 때(ps가 늦다) 넘겨받지 않게 넉넉히 둔다)
-  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env), { name: `.${fileName(key)}.lock`, orRun: true, wait: 3000, stale: 5000 });
+  // 5초 넘은 잠금은 넘겨받는다
+  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env, place, found), { name: `.${fileName(key)}.lock`, orRun: true, wait: 3000, stale: 5000 });
 }
 
-function writeSession(dir: string, key: string, given: Partial<Session> | ((old: Session | null) => Partial<Session>), env: NodeJS.ProcessEnv): Session {
+/** 세션 파일에 적힐 도구: 고칠 것에 있으면 그것, 환경에서 알 수 있으면 그것, 아니면 적혀 있던 것 */
+function toolFor(old: Session | null, patch: Partial<Session> | undefined, env: NodeJS.ProcessEnv): string {
+  const tool = patch?.tool ?? old?.tool ?? toolOf(env);
+  return tool === 'unknown' && old?.tool && old.tool !== 'unknown' ? old.tool : tool;
+}
+
+/**
+ * 에이전트 프로세스를 찾아야 하나: 세션이 시작될 때(다시 연 때는 프로세스가 바뀐다), 아직 모르면 처음 적을 때, 적어 둔 프로세스가 없어졌는데
+ * 이 세션이 다시 적을 때(시작 훅 없이 새 프로세스에서 이어진 대화). 터미널을 세션으로 보는 도구는 터미널이 곧 세션이라 찾지 않는다
+ */
+function needsProc(key: string, tool: string, old: Session | null, patch: Partial<Session> | undefined): boolean {
+  if (key.startsWith(TERMINAL_KEY) || tool === 'unknown') return false;
+  const fresh = patch?.startedAt !== undefined && patch.startedAt !== old?.startedAt;
+  return fresh || old?.proc === undefined || (Boolean(old?.proc) && procGone(old!.proc!));
+}
+
+function writeSession(
+  dir: string, key: string, given: Partial<Session> | ((old: Session | null) => Partial<Session>), env: NodeJS.ProcessEnv,
+  place: { terminal: string; pane?: string } | null, found: { tool: string; proc: Proc | null } | undefined,
+): Session {
   const at = nowIso();
   const old = readSession(dir, key);
   const patch = typeof given === 'function' ? given(old) : given;
   const fromEnv: Partial<Session> = {};
-  const place = terminals().place(env);
   if (place?.terminal) fromEnv.terminal = place.terminal;
   if (place?.pane) fromEnv.pane = place.pane;
   const next: Session = {
@@ -274,16 +380,17 @@ function writeSession(dir: string, key: string, given: Partial<Session> | ((old:
     seenAt: at,
   };
   if (next.tool === 'unknown' && old?.tool && old.tool !== 'unknown') next.tool = old.tool;
-  // 에이전트 프로세스: 세션이 시작될 때(다시 연 때는 프로세스가 바뀐다), 아직 모르면 처음 적을 때, 적어 둔 프로세스가 없어졌는데
-  // 이 세션이 다시 적을 때(시작 훅 없이 새 프로세스에서 이어진 대화) 찾는다. 터미널을 세션으로 보는 도구는 터미널이 곧 세션이라 찾지 않는다
-  const fresh = patch.startedAt !== undefined && patch.startedAt !== old?.startedAt;
-  const stale = Boolean(old?.proc) && procGone(old!.proc!);
-  if (!key.startsWith(TERMINAL_KEY) && next.tool !== 'unknown' && (fresh || stale || old?.proc === undefined)) {
-    const found = agentProcess(toolById(next.tool)?.command);
+  // 옛 판이 세션 파일에 적던 "곧 시작한다" (이제는 항목마다 파일이다: addStarting)
+  delete (next as { starting?: unknown }).starting;
+  if (needsProc(key, next.tool, old, patch)) {
+    const fresh = patch.startedAt !== undefined && patch.startedAt !== old?.startedAt;
+    const stale = Boolean(old?.proc) && procGone(old!.proc!);
+    // 잠그기 전에 찾아 둔 것을 쓴다. 그사이 바뀌어 찾아야 할 것이 달라졌으면(드물다) 여기서 찾는다
+    const proc = found?.tool === next.tool ? found.proc : agentProcess(toolById(next.tool)?.command);
     // 다시 찾다가 못 찾았으면(프로세스 번호를 따로 쓰는 곳 등) 적어 둔 것을 지우지 않는다
-    next.proc = found ?? (stale && !fresh ? old!.proc : null);
+    next.proc = proc ?? (stale && !fresh ? old!.proc : null);
     // 시작 훅 없이 새 프로세스에서 이어진 대화: 옛 프로세스의 서브에이전트는 이제 없다. 끝을 알리지 못한 표시를 치운다
-    if (stale && found && !sameProc(found, old!.proc)) clearAgents(dir, key);
+    if (stale && proc && !sameProc(proc, old!.proc)) clearAgents(dir, key);
   }
   writeJson(sessionFile(dir, key), next);
   return next;

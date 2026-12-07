@@ -1791,8 +1791,10 @@ export default class Muwi extends View {
     if (!w) return w;
     if (!w.between) return this.shownQuiet(w);
     const mine = live.filter((a) => links.get(a.address) === w.work);
+    // 세션이 말을 멈췄어도 뒤에서 도는 서브에이전트를 기다리면(subLive) 작업 중이다
     const between = mine.some((a) => a.status === "working") ? "working"
       : mine.some((a) => a.status === "blocked") ? "asking"
+      : mine.length && w.subLive ? "working"
       : mine.length ? "stopped"
       : w.between === "unknown" ? "unknown" : "gone";
     const state = BETWEEN_STATE[between];

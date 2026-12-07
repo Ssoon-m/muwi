@@ -177,6 +177,8 @@ export type WorkView = {
   quiet?: Quiet;
   /** 하는 노드가 없을 때(앞 노드를 끝내고 다음 노드를 아직 시작하지 않음), 그 작업에 붙어 있는 세션이 하는 일 */
   between?: Between;
+  /** 하는 노드가 없을 때, 그 작업에 붙어 있는 세션이 뒤에서 도는 서브에이전트를 기다린다 (세션이 말을 멈췄어도 멈춘 것이 아니다) */
+  subLive?: boolean;
   /**
    * 맡은 세션이 없는(gone) 작업에서, 이 작업을 직접 하던 세션이 살아서 다른 작업에 붙어 있으면 그 작업.
    * 같은 대화에서 새 일을 시키면 세션은 새 작업으로 넘어가고, 남긴 노드는 그대로 남는다. 어디로 갔는지 보여 준다
@@ -454,8 +456,9 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     // 세션이 직접 하는 노드도 같다: 그 세션이 띄운 서브에이전트가 하나라도 아직 돌면 세션은 그것을 기다린다 (어느 작업의 노드를 맡았든).
     // 차례를 끝낸 세션에 남은 서브에이전트는 뒤에서 도는 것이고(앞에서 도는 서브에이전트가 있으면 차례가 끝나지 않는다), 끝나면 세션이 알아서 이어 간다.
     // 어느 노드를 돕는지는 따지지 않는다: 뜰 때 하던 노드로 짐작한 것이 틀릴 수 있다 (노드 여럿, 이어 시킨 서브에이전트)
+    // 서브에이전트 여럿이 같은 회차를 시작했으면(같은 노드를 나눠 맡은 리뷰어들) 그중 하나라도 돌면 멈춘 것이 아니다
     const by = doer?.session ? sessions[doer.session] : undefined;
-    const ownLive = Boolean(doer?.agent && by?.agents?.includes(agentName(doer.agent)));
+    const ownLive = (list[list.length - 1]?.doers ?? []).some(x => x.agent && x.session && sessions[x.session]?.agents?.includes(agentName(x.agent)));
     const helperLive = !doer?.agent && Boolean(by?.agents?.length);
     const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
     if (subLive) view.subLive = true;
@@ -489,6 +492,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     : null;
   // 하는 노드가 없다: 앞 노드를 끝내고 다음 노드를 아직 시작하지 않았다. 그 작업에 붙어 있는 세션이 지금 하는 일로 정한다
   const between = base ? undefined : betweenOf(plan.work, sessions, closed);
+  // 그 작업에 붙어 있는 세션이 뒤에서 도는 서브에이전트를 기다린다: 보기가 세션 상태를 새로 볼 때(멈춤) 이것을 보고 작업 중으로 둔다
+  const subLive = between ? Object.entries(sessions).some(([key, s]) => s.work === plan.work && !closed.has(key) && s.agents?.length) : false;
   const state: WorkState = base ?? BETWEEN_STATE[between!];
   // 맡은 세션이 없다: 이 작업을 직접 한 세션(계획이나 노드를 서브에이전트 없이 적은 세션) 중 가장 늦게 적은, 살아 있는 세션이 다른 작업에 붙어 있으면 그리로 간 것이다.
   // 다른 작업의 세션이 서브에이전트로 노드 하나를 도운 것은 따르지 않는다
@@ -519,6 +524,7 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     updatedAt: lastAt > plan.updatedAt ? lastAt : plan.updatedAt,
     state,
     ...(between ? { between } : {}),
+    ...(subLive ? { subLive: true } : {}),
     ...(movedTo ? { movedTo } : {}),
     ...(quiet ? { quiet } : {}),
     ...(unread ? { unread: true } : {}),
@@ -580,6 +586,8 @@ function betweenOf(work: string, sessions: Record<string, SessionInfo>, closed: 
   if (!mine.length) return 'gone';
   if (mine.some(s => s.status === 'working')) return 'working';
   if (mine.some(s => s.status === 'blocked')) return 'asking';
+  // 차례를 끝낸 세션이 뒤에서 도는 서브에이전트를 기다린다 (노드를 끝내고 다음 일을 맡겼다). 끝나면 세션이 알아서 이어 간다
+  if (mine.some(s => s.agents?.length)) return 'working';
   if (mine.some(s => s.status)) return 'stopped';
   return 'unknown';
 }
@@ -657,7 +665,7 @@ const isLeft = (e: Event) => e.type === 'session' && e.what === 'left';
 /** 이만큼 지나도록 바뀐 것이 없으면 "지난 작업"으로 접는다. 지우지는 않는다 */
 export const PAST_DAYS = 7;
 
-export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' | 'between' | 'movedTo' | 'quiet' | 'unread' | 'archived' | 'createdAt' | 'updatedAt' | 'counts' | 'spentMs'> & {
+export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' | 'between' | 'subLive' | 'movedTo' | 'quiet' | 'unread' | 'archived' | 'createdAt' | 'updatedAt' | 'counts' | 'spentMs'> & {
   /** 이 작업을 한 대화(세션)들: 계획을 낸 대화 먼저, 나머지는 최근에 본 순. 보기가 누를 때 그 대화로 간다 */
   talks?: string[];
   /**
@@ -714,6 +722,7 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
         request: v.request,
         state: v.state,
         ...(v.between ? { between: v.between } : {}),
+        ...(v.subLive ? { subLive: true } : {}),
         ...(v.movedTo ? { movedTo: v.movedTo } : {}),
         ...(v.quiet ? { quiet: v.quiet } : {}),
         talks: talksOf(v),

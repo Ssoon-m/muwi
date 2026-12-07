@@ -2,7 +2,7 @@
 # 모든 AI 도구의 훅(또는 플러그인)이 부른다: tool.sh <도구> [command]. Claude Code도 tool.sh claude로 들어온다
 # 입력(JSON)을 읽고, 볼 필요가 있는 것만 muwi hook에 넘긴다. muwi가 낸 출력과 종료 코드를 그대로 돌려준다.
 # 그 도구의 형식으로 읽고 답하는 것은 그 도구의 커넥터(src/connectors)가 한다. 도구를 쓴 사건만 거르고, 다른 사건(세션 시작·끝, 말함 …)은 다 넘긴다.
-# 대부분의 호출(skill과 상관없는 파일 읽기, 서브에이전트가 아닌 쪽의 명령, 이미 본 서브에이전트의 명령·읽기, 이미 계획을 적은 세션의 파일 수정)은 여기서 끝나서 node를 띄우지 않는다.
+# 대부분의 호출(skill과 상관없는 파일 읽기, 노드를 시작하지 않는 명령, 이미 본 서브에이전트의 명령·읽기)은 여기서 끝나서 node를 띄우지 않는다.
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 tool="${1:-}"
 [ -n "$tool" ] || exit 0
@@ -23,56 +23,72 @@ name() {
   [ ${#n} -le 200 ] || n=$(printf '%s' "$n" | cut -c1-200)
   case "$n" in .*) n="_$n" ;; esac
 }
+# 세션 id(s)와 서브에이전트 id(a)를 입력에서 한 번에 찾는다 (Claude Code만. JSON을 다 읽지 않고 글자로 찾는다. 틀리게 찾으면 node에 한 번 더 넘길 뿐이다).
+# 서브에이전트 id가 없거나 비었으면 a도 비어 있다 (메인 스레드). 세션 id를 찾지 못하면 s가 비어 있다
+ids() {
+  out=$(printf '%s\n' "$payload" | LC_ALL=C sed -n -e h -e 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/S\1/p' -e g -e 's/.*"agent_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/A\1/p')
+  s=
+  a=
+  case "$out" in
+    S*)
+      s=${out%%"$nl"*}
+      s=${s#S}
+      ;;
+  esac
+  case "$out" in
+    *"$nl"A*) a=${out##*"$nl"A} ;;
+    A*) a=${out#A} ;;
+  esac
+}
+nl='
+'
 # 서브에이전트를 처음 보는가: 그 세션에 이 서브에이전트가 돈다는 표시가 아직 없다 (Claude Code만. 다른 도구는 처음 본 것을 적지 않는다).
 # 뜬 것을 놓친 서브에이전트(muwi를 업데이트하기 전에 떴다 등)는 이렇게 처음 볼 때 muwi가 뜬 것으로 적는다.
-# 이미 본 서브에이전트는 node를 띄우지 않고 표시의 시각만 새로 한다 (소식이 온 때. 12시간 소식이 없는 표시는 믿지 않는다).
-# 세션과 서브에이전트 id는 입력을 한 번 읽어 찾는다 (JSON을 다 읽지 않고 글자로 찾는다. 틀리게 찾으면 node에 한 번 더 넘길 뿐이다)
+# 이미 본 서브에이전트는 node를 띄우지 않는다. 표시의 시각은 10분이 지났을 때만 새로 한다 (소식이 온 때. 12시간 소식이 없는 표시는 믿지 않는다.
+# 도구를 쓸 때마다 고치면 기록 폴더를 지켜보는 보기가 그때마다 다시 읽는다). 서브에이전트가 아니면(메인 스레드) 처음 볼 것이 없다
 unseen() {
   [ "$tool" = claude ] || return 1
-  set -f
-  # shellcheck disable=SC2046
-  set -- $(printf '%s\n' "$payload" | LC_ALL=C sed -n -e h -e 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' -e g -e 's/.*"agent_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-  set +f
-  # id를 읽지 못했으면 처음 본 것으로 보고 넘긴다 (muwi가 JSON으로 다시 읽는다)
-  [ $# -eq 2 ] || return 0
-  name "$1"
-  s=$n
-  name "$2"
-  mark="${MUWI_DIR:-$HOME/.muwi}/.subagents/$s/$n"
+  ids
+  [ -n "$a" ] || return 1
+  # 세션 id를 읽지 못했으면 처음 본 것으로 보고 넘긴다 (muwi가 JSON으로 다시 읽는다)
+  [ -n "$s" ] || return 0
+  name "$s"
+  sn=$n
+  name "$a"
+  mark="${MUWI_DIR:-$HOME/.muwi}/.subagents/$sn/$n"
   [ -f "$mark" ] || return 0
-  touch -c "$mark" 2>/dev/null
+  find "$mark" -mmin +10 -exec touch -c {} + 2>/dev/null
   return 1
 }
-# Claude Code가 준 셸 명령 (tool_input의 command 값. 찾지 못하면 tool_input 뒤 전부)을 c에 둔다
+# Claude Code가 준 셸 명령 (tool_input의 command 값. 찾지 못하면 tool_input 뒤 전부)을 c에 둔다.
+# 값의 끝은 다음 키가 시작하는 '","'나 tool_input이 끝나고 다음 키가 오는 '"},"'에서 자른다. 명령 안의 따옴표는 \"로 오므로 이 두 글자열은 명령 안에 나올 수 없다
+# ('"}'는 명령 안의 \"}에도 들어 있어서 자르지 않는다. 명령이 마지막 값이면 뒤에 '"}}' 따위가 남을 뿐이다)
 command_text() {
   c=${payload#*'"tool_input"'}
   c=${c#*'"command"'}
   c=${c%%'","'*}
-  c=${c%%'"}'*}
+  c=${c%%'"},"'*}
+}
+# 노드를 시작할 수 있는 명령인가: muwi와 낱말 start가 함께 든다 (restart, startingKey, pnpm start의 앞 낱말처럼 글자에 붙은 start는 아니다)
+starts() {
+  case "$1" in
+    *muwi*[!A-Za-z0-9_]start | *muwi*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
+  esac
+  return 1
 }
 case "${1:-}" in
   command | guard)
-    # 서브에이전트가 노드를 시작할 수 있는 명령(muwi와 start가 함께 든 명령)을 실행할 때만 넘긴다 (서브에이전트가 맡은 노드를 잇는다). 명령을 막지 않는다.
-    # 정말 시작하는 명령인지는 muwi가 명령을 읽고 가린다. 여기서는 muwi를 띄울지만 거른다.
-    # Claude Code는 명령을 tool_input의 command로 준다. 그 밖(폴더 이름 cwd·transcript_path, 명령 설명 description)에 든 muwi와 start는 보지 않는다.
-    # 서브에이전트 id는 도구마다 이름이 다르다 (agent_id, subagent_id, subagentId)
-    case "$payload" in
-      *'"agent_id"'* | *'"subagent_id"'* | *'"subagentId"'*)
-        if [ "$tool" = claude ]; then
-          command_text
-          case "$c" in
-            *muwi*start*) ;;
-            *) unseen || skip ;;
-          esac
-        else
-          case "$payload" in
-            *muwi*start*) ;;
-            *) skip ;;
-          esac
-        fi
-        ;;
-      *) skip ;;
-    esac
+    # 노드를 시작할 수 있는 명령(muwi와 start가 함께 든 명령)을 실행할 때 넘긴다: 누가 시작하는지(서브에이전트, 세션 자신) 적어 둔다. 명령을 막지 않는다.
+    # 정말 시작하는 명령인지는 muwi가 명령을 읽고 가린다. 여기서는 muwi를 띄울지만 거른다. 그 밖에는 처음 보는 서브에이전트의 명령만 넘긴다.
+    if [ "$tool" = claude ]; then
+      # Cursor는 Claude Code의 설정에 건 훅도 돌린다. 그건 Cursor 커넥터가 따로 본다
+      case "$payload" in *'"cursor_version"'*) skip ;; esac
+      # Claude Code는 명령을 tool_input의 command로 준다. 그 밖(폴더 이름 cwd·transcript_path, 명령 설명 description)에 든 muwi와 start는 보지 않는다
+      command_text
+      starts "$c" || unseen || skip
+    else
+      starts "$payload" || skip
+    fi
     ;;
   nudge)
     # 0.5.x의 훅 설정이 부르던 갈래 (계획 없이 고칠 때 알림). 0.6.0에서 뺐다. 조용히 지나간다
@@ -84,6 +100,7 @@ case "${1:-}" in
       *'"tool_name"'*)
         case "$payload" in
           *SKILL.md* | *'"skill"'* | *'"Skill"'* | *'"TaskStop"'*) ;;
+          *'"cursor_version"'*) skip ;;
           *'"agent_id"'*) unseen || skip ;;
           *) skip ;;
         esac

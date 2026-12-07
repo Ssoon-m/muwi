@@ -146,13 +146,54 @@ const statOf = (p: string): fs.Stats | null => {
 /** 같은 폴더인가 (지우고 같은 이름으로 새로 만든 폴더는 다르다) */
 const sameDir = (a: fs.Stats | null, b: fs.Stats) => Boolean(a && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs);
 
-/** 잠금을 쥔 프로세스 (잠금 안에 적은 번호). 적혀 있지 않으면(막 잡았다, 옛 판이 잡았다) null */
-function lockHolder(lock: string): number | null {
+/**
+ * 잠금을 쥔 프로세스를 적는 파일: 잠금 폴더 옆의 <잠금>.pid에 "번호 잠금 폴더의 ino"를 적는다.
+ * 폴더 안에 두지 않는다: 옛 판(0.18.0 이하)은 오래된 잠금을 빈 폴더로 보고 rmdir로 넘겨받는데, 안에 파일이 있으면 넘겨받지 못하고 돈다
+ */
+const pidFile = (lock: string) => `${lock}.pid`;
+
+/** 잠금을 쥔 프로세스. 적혀 있지 않거나(막 잡았다, 옛 판이 잡았다) 지금 잠금 폴더의 것이 아니면(앞서 쥔 쪽이 남긴 것) null */
+function lockHolder(lock: string, now: fs.Stats): number | null {
   try {
-    const pid = fs.readdirSync(lock).map(Number).find(n => Number.isInteger(n) && n > 0);
-    return pid ?? null;
+    const [pid, ino] = fs.readFileSync(pidFile(lock), 'utf8').trim().split(' ').map(Number);
+    return Number.isInteger(pid) && pid > 0 && ino === now.ino ? pid : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * 죽었거나 오래된 잠금(seen)을 지운다. 넘겨받기도 잠근다(<잠금>.take): 기다리던 쪽 여럿이 같은 죽은 잠금을 보고 동시에 넘겨받으면,
+ * 늦은 쪽이 먼저 넘겨받은 쪽의 새 잠금을 지워 둘이 함께 쓰게 된다. 그래서 넘겨받기를 잡은 뒤 잠금이 아직 그 잠금인지(폴더, 시각, 쥔 쪽) 다시 보고 지운다.
+ * 지웠으면(또는 이미 없으면) true. 다른 쪽이 넘겨받는 중이면 false (조금 기다렸다 다시 본다)
+ */
+function takeOver(lock: string, seen: fs.Stats, holder: number | null): boolean {
+  const guard = `${lock}.take`;
+  try {
+    fs.mkdirSync(guard);
+  } catch {
+    // 넘겨받다가 죽은 쪽이 남긴 것: 넘겨받기는 몇 ms면 끝나므로 2초 넘은 것은 치운다
+    try {
+      if (Date.now() - fs.statSync(guard).mtimeMs > 2000) fs.rmdirSync(guard);
+    } catch {
+      // 그사이 치워졌다
+    }
+    return false;
+  }
+  try {
+    const now = statOf(lock);
+    if (!now) return true;
+    if (!sameDir(now, seen) || now.mtimeMs !== seen.mtimeMs || lockHolder(lock, now) !== holder) return false;
+    // 쥔 쪽의 번호를 먼저 지운다: 새로 잡은 쪽의 폴더가 같은 ino를 받아도 옛 번호를 그 쪽의 것으로 읽지 않게
+    fs.rmSync(pidFile(lock), { force: true });
+    fs.rmSync(lock, { recursive: true, force: true });
+    return true;
+  } finally {
+    try {
+      fs.rmdirSync(guard);
+    } catch {
+      // 다른 쪽이 오래된 것으로 보고 치웠다
+    }
   }
 }
 
@@ -170,7 +211,7 @@ function pidAlive(pid: number): boolean {
  * 같은 작업을 여러 세션이 동시에 고쳐도 계획 파일이 깨지지 않게 잠근다.
  * name: 잠금 폴더의 이름 (한 폴더 안의 파일마다 따로 잠글 때). orRun: 기다려도 잡지 못하면 잠그지 않고 실행한다 (훅이 실패하는 것보다 낫다).
  * wait: 얼마나 기다리는가. stale: 이보다 오래된 잠금은 죽은 프로세스가 남긴 것으로 보고 넘겨받는다 (잠그고 하는 일이 짧은 곳은 줄인다).
- * 쥔 프로세스(잠금 안에 적은 번호)가 죽었으면 바로 넘겨받는다
+ * 쥔 프로세스(잠금 옆에 적은 번호)가 죽었으면 바로 넘겨받는다
  */
 export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orRun?: boolean; wait?: number; stale?: number } = {}): T {
   fs.mkdirSync(folder, { recursive: true });
@@ -184,9 +225,9 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
       fs.mkdirSync(lock);
       held = true;
       mine = statOf(lock);
-      // 쥔 프로세스를 잠금 안에 적는다: 그 프로세스가 죽었으면(훅이 시간 제한에 잘렸다) 기다리지 않고 넘겨받는다
+      // 쥔 프로세스를 적는다: 그 프로세스가 죽었으면(훅이 시간 제한에 잘렸다) 기다리지 않고 넘겨받는다
       try {
-        fs.writeFileSync(path.join(lock, String(process.pid)), '');
+        if (mine) fs.writeFileSync(pidFile(lock), `${process.pid} ${mine.ino}\n`);
       } catch {
         // 적지 못해도 잠금은 잡았다 (오래되면 넘겨받는다)
       }
@@ -198,18 +239,13 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
         continue;
       }
       if (e.code !== 'EEXIST') throw e;
-      // 쥔 프로세스가 죽었거나, 오래된 잠금(기본 10초. 쥔 번호를 다른 프로세스가 다시 받았을 수 있다)이면 넘겨받는다.
-      // 둘이 같은 순간에 넘겨받으면 겹칠 수 있다 (폴더 잠금으로는 다 막지 못한다). 그래서 stale은 잠그고 하는 일보다 넉넉히 준다
-      try {
-        const holder = lockHolder(lock);
-        const dead = holder !== null && holder !== process.pid && !pidAlive(holder);
-        if (dead || Date.now() - fs.statSync(lock).mtimeMs > (o.stale ?? 10_000)) {
-          fs.rmSync(lock, { recursive: true, force: true });
-          continue;
-        }
-      } catch {
-        continue;
-      }
+      // 쥔 프로세스가 죽었거나, 오래된 잠금(기본 10초. 쥔 번호를 다른 프로세스가 다시 받았을 수 있다)이면 넘겨받는다 (takeOver: 넘겨받기가 겹치지 않게).
+      // 쥔 쪽이 느려서(stale보다 오래 쥐었다) 넘겨받으면 둘이 함께 쓸 수 있다. 그래서 stale은 잠그고 하는 일보다 넉넉히 준다
+      const seen = statOf(lock);
+      if (!seen) continue;
+      const holder = lockHolder(lock, seen);
+      const dead = holder !== null && holder !== process.pid && !pidAlive(holder);
+      if ((dead || Date.now() - seen.mtimeMs > (o.stale ?? 10_000)) && takeOver(lock, seen, holder)) continue;
       if (Date.now() > deadline) {
         if (o.orRun) break;
         throw new Error('다른 muwi 명령이 같은 작업을 쓰고 있어요. 잠시 뒤 다시 실행하세요.');
@@ -223,7 +259,8 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
     // 내 잠금일 때만 푼다. 오래 쥐고 있는 사이에 다른 쪽이 넘겨받아 새로 잡았으면 그 잠금은 그대로 둔다
     try {
       if (held && (!mine || sameDir(statOf(lock), mine))) {
-        fs.rmSync(path.join(lock, String(process.pid)), { force: true });
+        // 번호를 먼저 지운다 (폴더를 먼저 지우면 그사이 새로 잡은 쪽의 번호를 지울 수 있다)
+        if (mine && lockHolder(lock, mine) === process.pid) fs.rmSync(pidFile(lock), { force: true });
         fs.rmdirSync(lock);
       }
     } catch {

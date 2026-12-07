@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
-import { ANY_WORK, agentName, attach, clearAgents, markAgent, readSession, recordSkill, runningAgents, startingFresh, startingKey, touchSession, whereNow, type Session } from './session.ts';
+import { ANY_WORK, addStarting, agentName, attach, clearAgents, dropStarting, markAgent, readSession, recordSkill, runningAgents, touchSession, whereNow, type Session } from './session.ts';
 import { VALUED } from './kit.ts';
 import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
@@ -126,12 +126,32 @@ function simpleCommands(command: string): string[][] {
     const c = command[i];
     if (quote) {
       if (c === quote) quote = null;
+      // 큰따옴표 안의 역슬래시와 줄바꿈은 줄 이음이다 (아무것도 아니다)
+      else if (c === '\\' && quote === '"' && command[i + 1] === '\n') i++;
       else if (c === '\\' && quote === '"' && i + 1 < command.length) word += command[++i];
       else word += c;
+    } else if (c === '\\' && command[i + 1] === '\n') {
+      // 줄 이음 (역슬래시와 줄바꿈): 셸은 둘 다 지운다
+      i++;
+    } else if (c === '$' && command[i + 1] === '(' && command[i + 2] === '(') {
+      // 산술 $((…)): 안의 <<, (, ;는 명령이 아니다. 낱말의 일부로 둔다 ($가 있어서 알 수 없는 값이 된다)
+      let depth = 0;
+      let j = i + 1;
+      for (; j < command.length; j++) {
+        if (command[j] === '(') depth++;
+        else if (command[j] === ')' && --depth === 0) break;
+      }
+      word += command.slice(i, j + 1);
+      has = true;
+      i = j;
     } else if (c === '#' && !has) {
       // 주석: 줄 끝까지 버린다
       while (i + 1 < command.length && command[i + 1] !== '\n') i++;
-    } else if (c === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
+    } else if (c === '<' && command[i + 1] === '<' && command[i + 2] === '<') {
+      // here-string (<<< 낱말): 뒤의 낱말은 입력이다. 본문을 건너뛰는 heredoc이 아니다
+      end();
+      i += 2;
+    } else if (c === '<' && command[i + 1] === '<') {
       // heredoc (<<END, <<-'END'): 끝 낱말을 읽어 두고, 이 줄이 끝나면 본문을 건너뛴다 (본문은 명령이 아니다)
       end();
       i += 2;
@@ -178,7 +198,11 @@ function simpleCommands(command: string): string[][] {
 }
 
 /** muwi 앞에 와도 그 명령을 muwi로 실행하는 낱말 (반복문·조건문의 낱말, 감싸 실행하는 명령) */
-const LEADS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'env', 'command', 'exec', 'time', 'nohup']);
+const LEADS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'sudo', 'npx', 'timeout']);
+/** muwi 앞의 낱말들이 그 명령을 muwi로 실행하나: 위 낱말, 변수 주기(MUWI_WORK=…), timeout의 시간 */
+const leadsTo = (words: string[]) => words.every((w, i) => LEADS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || (words[i - 1] === 'timeout' && /^\d+(\.\d+)?[smhd]?$/.test(w)));
+/** 셸을 새로 띄워 명령 글을 실행한다 (sh -c '…', bash -lc "…"). 그 글도 읽는다 */
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
 /** 명령을 보고 알 수 없는 값 (변수, 명령 치환) */
 const unknown = (v: string) => v.includes('$') || v.includes('`');
 
@@ -202,6 +226,22 @@ export function nodeStartsIn(command: unknown): { node: string; work?: string; a
     return unknown(v) ? null : [v];
   };
   for (const words of simpleCommands(command)) {
+    // 변수에 값을 준다 (w=a): 그 뒤에 쓰는 $w는 그 값이다 (값을 알 수 없으면 모른다)
+    if (words.length && words.every(w => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))) {
+      for (const w of words) {
+        const [name, value] = [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)];
+        if (name !== 'MUWI_WORK') loops.set(name, value && !unknown(value) ? [value] : null);
+      }
+      continue;
+    }
+    const shell = words.findIndex(w => SHELLS.has(w) || [...SHELLS].some(x => w.endsWith(`/${x}`)));
+    if (shell >= 0 && leadsTo(words.slice(0, shell))) {
+      const flag = words.findIndex((w, i) => i > shell && /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
+      if (flag > 0 && words[flag + 1] !== undefined) {
+        for (const s of nodeStartsIn(words[flag + 1])) found.push(s.work === undefined && !s.anyWork && exported !== undefined ? { ...s, work: exported } : s);
+        continue;
+      }
+    }
     if (words[0] === 'for' && words[2] === 'in' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[1] ?? '')) {
       const list = words.slice(3);
       loops.set(words[1], list.length && list.every(w => !unknown(w) && !/[*?[]/.test(w)) ? list : null);
@@ -213,7 +253,7 @@ export function nodeStartsIn(command: unknown): { node: string; work?: string; a
     }
     if (words[0] === 'unset' && words.includes('MUWI_WORK')) exported = undefined;
     const at = words.findIndex(w => w === 'muwi' || w.endsWith('/muwi'));
-    if (at < 0 || !words.slice(0, at).every(w => LEADS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))) continue;
+    if (at < 0 || !leadsTo(words.slice(0, at))) continue;
     const pos: string[] = [];
     let flag: string | undefined;
     const rest = words.slice(at + 1);
@@ -367,23 +407,19 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
   if (h.kind === 'agent-seen') return {};
 
   if (h.kind === 'before-command') {
-    // 서브에이전트가 노드를 시작하면 그 노드를 그 서브에이전트가 한 것으로 적는다.
-    // 명령만 봐서는 누가 실행했는지 알 수 없어서(세션 id가 부모와 같다) 여기서 잇는다
-    const started = agent && key ? nodeStartsIn(h.command) : [];
-    if (started.length && agent && key) {
-      // 명령이 실행되기 전에 불린다. 여기 적어 두면 곧 실행될 muwi node … start가 읽는다. --work가 없으면 세션이 붙은 작업에 적힌다.
-      // 작업을 변수로 줬으면 작업을 모르는 것으로 적는다 (반복문이면 그 노드를 여러 작업에서 시작한다). 실행되지 않아 오래 남은 것은 여기서 치운다
-      const at = nowIso();
-      touchSession(dir, key, old => {
-        const now = Date.parse(at);
-        const starting = Object.fromEntries(Object.entries(old?.starting ?? {}).filter(([name, v]) => startingFresh(name, v.at, now)));
-        for (const s of started) {
-          // muwi 명령처럼 고른다: --work, 명령 앞의 MUWI_WORK, 도구가 넘긴 환경의 MUWI_WORK, 세션이 붙은 작업
-          const work = s.anyWork ? ANY_WORK : (s.work ?? (env.MUWI_WORK || undefined) ?? old?.work);
-          if (work) starting[startingKey(work, s.node)] = { agent, at };
-        }
-        return { starting, hooked: at };
-      }, env);
+    // 노드를 시작하는 명령이면 누가 시작하는지 적어 둔다. 명령만 봐서는 누가 실행했는지 알 수 없어서(서브에이전트는 세션 id가 부모와 같다) 여기서 잇는다.
+    // 명령이 실행되기 전에 불린다. 여기 적어 두면 곧 실행될 muwi node … start가 읽는다 (node.ts의 markNode).
+    // 세션 자신의 명령도 적는다: 같은 노드를 시작하겠다고 남긴 서브에이전트의 항목이 있어도 세션 자신의 시작은 세션의 것으로 적게
+    const started = key ? nodeStartsIn(h.command) : [];
+    if (started.length && key) {
+      const attached = readSession(dir, key)?.work;
+      const list = started.flatMap(s => {
+        // muwi 명령처럼 고른다: --work, 명령 앞의 MUWI_WORK, 도구가 넘긴 환경의 MUWI_WORK, 세션이 붙은 작업.
+        // 작업을 변수로 줬으면 작업을 모르는 것으로 적는다 (반복문이면 그 노드를 여러 작업에서 시작한다)
+        const w = s.anyWork ? ANY_WORK : (s.work ?? (env.MUWI_WORK || undefined) ?? attached);
+        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node }] : [];
+      });
+      if (list.length) addStarting(dir, key, list);
     }
     return {};
   }
@@ -463,8 +499,9 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
 function agentEnded(dir: string, key: string, agent: string, kind: string | undefined, patch: Partial<Session>, env: NodeJS.ProcessEnv) {
   const had = markAgent(dir, key, agent, false);
   // 끝난 서브에이전트가 "곧 시작한다"고 남긴 것(실행되지 않은 muwi node … start)은 버린다.
-  // 남겨 두면 부모가 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다
-  const session = touchSession(dir, key, old => (old?.starting ? { ...patch, starting: Object.fromEntries(Object.entries(old.starting).filter(([, v]) => v.agent !== agent)) } : patch), env);
+  // 남겨 두면 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다
+  dropStarting(dir, key, agent);
+  const session = touchSession(dir, key, patch, env);
   // 끝은 그 서브에이전트가 노드에 붙었던 작업에 적는다 (그사이 세션이 다른 작업으로 옮겼어도). 모르면 세션이 붙은 작업
   const work = (session.agents?.[agent]?.work && readPlan(dir, session.agents[agent].work) ? session.agents[agent].work : undefined) ?? session.work;
   const plan = work ? readPlan(dir, work) : null;

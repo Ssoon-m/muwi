@@ -28,25 +28,39 @@ export const installHooks = (settingsFile: string, hookCommand: string) => insta
 export const uninstallHooks = (settingsFile: string) => uninstallEntries(settingsFile);
 
 /**
- * 그 서브에이전트가 끊겨 끝났는가: 대화 기록의 마지막 줄이 "[Request interrupted by user]"다 (사람이 Esc로 끊었거나 세션이 TaskStop으로 멈췄다.
+ * 그 서브에이전트가 끊겨 끝났는가: 대화 기록의 마지막 메시지가 "[Request interrupted by user]"다 (사람이 Esc로 끊었거나 세션이 TaskStop으로 멈췄다.
  * 이때는 SubagentStop이 오지 않는다). 서브에이전트의 대화 기록은 세션의 기록(<세션>.jsonl) 옆 <세션>/subagents/agent-<id>.jsonl에 있다.
- * 이어 시키면 그 뒤에 줄이 붙는다. 기록이 없거나 읽지 못하면 모른다(false). 서브에이전트가 그 글을 인용한 답은 끊긴 것이 아니다 (사람 쪽 줄만 본다)
+ * 메시지가 아닌 줄(훅 결과 같은 attachment, system)은 건너뛰고 마지막 user·assistant 줄을 본다. 이어 시키면 그 뒤에 메시지가 붙는다.
+ * 기록이 없거나 읽지 못하면 모른다(false). 서브에이전트가 그 글을 인용한 답은 끊긴 것이 아니다 (사람 쪽 줄만 본다)
  */
 const INTERRUPTED = '[Request interrupted by user';
+/** 끝에서 얼마나 읽는가. 메시지 줄 하나가 이보다 길면(큰 도구 결과) 그 줄은 모른다 */
+const TAIL = 65_536;
 export function interruptedAgent(transcript: string, agent: string): boolean {
   const file = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${agent}.jsonl`);
   let fd: number | undefined;
   try {
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
-    const length = Math.min(size, 16_384);
+    const length = Math.min(size, TAIL);
     const buf = Buffer.alloc(length);
     fs.readSync(fd, buf, 0, length, size - length);
-    const last = JSON.parse(buf.toString('utf8').split('\n').map(l => l.trim()).filter(Boolean).at(-1) ?? 'null');
-    if (last?.type !== 'user') return false;
-    const content: unknown = last.message?.content;
-    const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.map(c => (c?.type === 'text' ? c.text : undefined)) : [];
-    return texts.some(t => typeof t === 'string' && t.startsWith(INTERRUPTED));
+    const lines = buf.toString('utf8').split('\n').map(l => l.trim()).filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let line: any;
+      try {
+        line = JSON.parse(lines[i]);
+      } catch {
+        // 앞이 잘린 첫 줄
+        continue;
+      }
+      if (line?.type !== 'user' && line?.type !== 'assistant') continue;
+      if (line.type !== 'user') return false;
+      const content: unknown = line.message?.content;
+      const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.map(c => (c?.type === 'text' ? c.text : undefined)) : [];
+      return texts.some(t => typeof t === 'string' && t.startsWith(INTERRUPTED));
+    }
+    return false;
   } catch {
     return false;
   } finally {
