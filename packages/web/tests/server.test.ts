@@ -13,7 +13,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, inlineHashes, localHost, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, stopServer } from '../src/web.ts';
-import { alive, stateFile, stateText } from '../src/state.ts';
+import { alive, grabLock, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
 
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `muwi-web-${name}-`));
@@ -263,6 +263,19 @@ test('페이지: 알림 연결이 닫히면(서버가 꺼진 사이 다른 프�
     page.sources[1].fire('error');
     await sleep(1300);
     assert.equal(page.sources.length, 2);
+  } finally {
+    page.restore();
+  }
+});
+
+test('페이지: muwi 명령의 실행 결과에 웹 보기에 맞는 안내를 붙인다 (그래프 칸의 기본 안내는 Herdr 칸의 것이다)', async () => {
+  const page = await pageModule(path => (path === '/api/hello' ? helloAnswer() : new Response(JSON.stringify({ code: 1, stdout: '', stderr: 'broken record' }), { status: 200, headers: { 'content-type': 'application/json' } })));
+  try {
+    await page.mod.ready();
+    const r = await page.mod.exec('muwi', ['board']);
+    assert.equal(r.code, 1);
+    assert.match(r.hint, /muwi status in a terminal/);
+    assert.doesNotMatch(r.hint, /pane/);
   } finally {
     page.restore();
   }
@@ -854,7 +867,7 @@ test('muwi web --status도 새 판으로 옮기는 형편(다시 해 볼 때, �
   };
   assert.match(await status({ retryAt: Date.now() + 3.5 * 60_000 }), /새 판의 서버가 뜨지 않아서 5분 안에 다시 옮겨 봐요/);
   assert.match(await status({ gaveUp: '9.9.9' }), /9\.9\.9 판의 서버가 몇 번 뜨지 않아서 그 판으로 옮기기를 그만뒀어요/);
-  assert.match(await status({}), new RegExp(`2분 안에 스스로 ${VERSION.replace(/\./g, '\\.')} 판으로 옮겨요`));
+  assert.match(await status({}), new RegExp(`2~3분 안에 스스로 ${VERSION.replace(/\./g, '\\.')} 판으로 옮겨요`));
 });
 
 test('muwi web --status는 다른 쪽이 서버를 띄우거나 옮기는 중이면 끝날 때까지 기다린다 (그 틈에 떠 있지 않다고 하지 않는다)', async () => {
@@ -1427,6 +1440,24 @@ test('.web.json을 읽지 못하면(Windows에서 백신이나 색인이 잡았�
   }
 });
 
+test('기록 폴더가 없으면 muwi web stop은 떠 있는 서버가 없다고 하고 그 폴더를 만들지 않는다', async () => {
+  const dir = path.join(tmp('nodir'), 'typo');
+  assert.equal(await stopServer(dir), false);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('오래된 잠금(쥔 프로세스가 없다)은 치우고 잡는다. 치우며 옮겨 둔 파일을 남기지 않고, 산 프로세스의 잠금은 잡지 않는다', () => {
+  const dir = tmp('stale-lock');
+  const lock = path.join(dir, '.web.lock');
+  const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
+  fs.writeFileSync(lock, `${dead} old`);
+  assert.equal(grabLock(lock, `${process.pid} mine`), true);
+  assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid} mine`);
+  assert.deepEqual(fs.readdirSync(dir), ['.web.lock']);
+  assert.equal(grabLock(lock, `${process.pid} again`), false);
+  assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid} mine`);
+});
+
 test('처음 띄워서 원하던 포트를 비켜 갔으면 북마크한 주소와 다르다고 하지 않는다', async () => {
   const dir = tmp('fresh');
   const s = await ensureServer(dir, { ...process.env, MUWI_WEB_PORT: '0' });
@@ -1444,7 +1475,9 @@ test('처음 띄워서 원하던 포트를 비켜 갔으면 북마크한 주소�
   const moved = { port: 50000, token: TOKEN, preferredPort: 7387 };
   assert.doesNotMatch(movedText(moved, true) ?? '', /북마크/);
   assert.match(movedText(moved, true) ?? '', /7387번 포트를 쓸 수 없어서 50000번 포트로 띄웠어요/);
-  assert.match(movedText(moved) ?? '', /북마크한 주소와 달라요/);
+  // 그 뒤에도 전에 원하던 포트로 뜬 적이 있는지 모른다 (늘 다른 프로그램이 쥐고 있었을 수 있다): 북마크를 단정하지 않는다
+  assert.doesNotMatch(movedText(moved) ?? '', /북마크/);
+  assert.match(movedText(moved) ?? '', /7387번 포트를 쓸 수 없어서 50000번 포트로 떠 있어요 \(7387번 포트의 주소로는 열리지 않아요\)/);
   assert.equal(movedText({ port: 7387, token: TOKEN }, true), null);
 });
 

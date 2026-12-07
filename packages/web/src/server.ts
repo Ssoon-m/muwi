@@ -902,9 +902,11 @@ export const PROBE_MARK = 'MUWI_WEB_PROBE_OK';
 /**
  * 이 판의 서버가 뜨는지 본다: 서버와 같은 길(main)로 듣기까지 해 보고 끝난다 (.web.json에는 적지 않고, 비어 있는 아무 포트로 듣는다).
  * muwi web이 떠 있는 서버를 끄기 전에 부른다. 끄고 나면 되살릴 서버가 없을 때 (같은 패키지: 그 서버의 파일은 이미 이 판이다).
- * 뜨면 null, 아니면 그 까닭. script: 띄울 서버 (시험에서 바꾼다)
+ * 뜨면 null, 아니면 그 까닭. script: 띄울 서버 (시험에서 바꾼다).
+ * 30초까지 기다린다: 새로 깐 파일을 처음 열 때 백신이 훑으면 10초를 넘기기도 한다 (뜨지 않은 것으로 보면 옮기기를 몇 번 미루다 그만둔다).
+ * 듣기를 끊기 전에 보므로 오래 기다려도 열어 둔 페이지가 끊기지 않는다
  */
-export function probeServer(dir: string, env: NodeJS.ProcessEnv, script: string = SELF, ms = 10_000): Promise<string | null> {
+export function probeServer(dir: string, env: NodeJS.ProcessEnv, script: string = SELF, ms = 30_000): Promise<string | null> {
   return new Promise(resolve => {
     try {
       execFile(nodeBin(env), [script, '--probe', dir], { cwd: homeOf(env), env: serverEnv(env, dir), timeout: ms, windowsHide: true, encoding: 'utf8' }, (err, stdout, stderr) => {
@@ -1165,7 +1167,8 @@ async function main(dir: string, probe = false) {
         let child: ChildProcess | undefined;
         try {
           child = spawnServer(dir, process.env, undefined, port, SELF, false);
-          const up = await waitUp(dir, child);
+          // 뜨는 것을 본 판이라 보통 곧 뜬다. 느린 첫 실행도 probe처럼 30초까지 기다린다 (끝나 버리면 바로 돌아온다)
+          const up = await waitUp(dir, child, 30_000);
           if (up) {
             movedPort = up.port;
             return 'up';

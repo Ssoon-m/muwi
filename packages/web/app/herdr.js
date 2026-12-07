@@ -154,10 +154,15 @@ export async function ready() {
   addEventListener("blur", changed);
 }
 
+/**
+ * 그래프 칸이 muwi 명령의 실패나 읽을 수 없는 출력을 보여 줄 때의 안내. 칸의 기본 안내는 Herdr 칸의 것이다 (setup으로 칸 배치를 다시 적는다)
+ */
+const EXEC_HINT = "Run muwi status in a terminal to see the same error, and muwi setup if muwi itself doesn't run there. If muwi was just updated, run muwi web so this page catches up.";
+
 /** 프로그램을 실행한다. 서버는 muwi 명령만 실행한다 (~/.local/bin/muwi) */
-export function exec(command, args = [], options = {}) {
+export async function exec(command, args = [], options = {}) {
   const timeout = Math.min(Math.max(Number(options.timeout) || 30_000, 1000), 600_000);
-  return api("/api/exec", { command, args, timeout });
+  return { ...(await api("/api/exec", { command, args, timeout })), hint: EXEC_HINT };
 }
 
 export const home = () => state.home;

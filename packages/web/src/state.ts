@@ -139,7 +139,23 @@ export function grabLock(lock: string, mine: string): boolean {
       continue; // 방금 풀렸다
     }
     if (!stale) return false;
-    if (readLock(lock) === held) fs.rmSync(lock, { force: true });
+    // 읽은 것과 같은지 보고 지우는 사이에 다른 쪽이 그 잠금을 치우고 새로 잡을 수 있다: 먼저 내 이름으로 옮기고(옮기기는 한 번에 된다) 옮긴 것을 본다.
+    // 다른 쪽의 새 잠금을 옮겼으면 그 자리가 비어 있을 때 되돌린다
+    const aside = `${lock}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+    try {
+      fs.renameSync(lock, aside);
+    } catch {
+      continue; // 다른 쪽이 먼저 치웠다
+    }
+    const moved = readLock(aside);
+    if (moved !== null && moved !== held) {
+      try {
+        fs.writeFileSync(lock, moved, { flag: 'wx' });
+      } catch {
+        // 그새 또 다른 쪽이 잡았다
+      }
+    }
+    fs.rmSync(aside, { force: true });
   }
   return false;
 }

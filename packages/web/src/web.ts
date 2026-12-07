@@ -117,6 +117,8 @@ async function readable(dir: string, then = '잠시 뒤에 다시 해요.') {
  * 껐거나 답하는 서버가 없으면 끝나라고 한 서버(left)도 지운다 (그 번호를 나중에 다른 프로세스가 받으면 살아 있는 서버로 보게 된다)
  */
 export async function stopServer(dir: string): Promise<boolean> {
+  // 기록 폴더가 없으면 띄운 적이 없다. 잠그려고 폴더를 만들지 않는다 (MUWI_DIR를 잘못 쳤을 때 빈 폴더가 생긴다)
+  if (!fs.existsSync(dir)) return false;
   return locked(dir, async () => {
     await readable(dir);
     const before = readState(dir);
@@ -332,17 +334,20 @@ const minutesUntil = (at: number) => Math.max(1, Math.ceil((at - Date.now()) / 6
 function movingText(s: Found, dir: string): string | null {
   if (s.gaveUp) return `${s.gaveUp} 판의 서버가 몇 번 뜨지 않아서 그 판으로 옮기기를 그만뒀어요. ${s.version} 판이 계속 들어요 (까닭은 ${logFile(dir)}에 있어요). muwi web을 치면 그 판이 뜨는지 보고 바꿔 띄워요.`;
   if (s.retryAt) return `새 판의 서버가 뜨지 않아서 ${minutesUntil(s.retryAt)}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`;
-  if (samePackage(s.root) && s.version !== VERSION) return `2분 안에 스스로 ${VERSION} 판으로 옮겨요 (주소는 그대로).`;
+  if (samePackage(s.root) && s.version !== VERSION) return `2~3분 안에 스스로 ${VERSION} 판으로 옮겨요 (주소는 그대로).`;
   return null;
 }
 
-/** 원하던 포트를 다른 프로그램이 써서 다른 포트로 떴으면 알린다 (북마크한 주소와 다르다. 처음 띄웠으면 아직 북마크한 주소가 없다) */
+/**
+ * 원하던 포트를 다른 프로그램이 써서 다른 포트로 떴으면 알린다. 처음 띄웠으면 아직 열어 둔 주소가 없다.
+ * 그 뒤에는 전에 원하던 포트로 뜬 적이 있는지 모른다 (그 포트를 늘 다른 프로그램이 쥐고 있었을 수 있다): 북마크가 그 포트라고 단정하지 않는다
+ */
 export const movedText = (s: WebState, fresh = false) =>
   !s.preferredPort || s.preferredPort === s.port
     ? null
     : fresh
       ? `${s.preferredPort}번 포트를 쓸 수 없어서 ${s.port}번 포트로 띄웠어요. 그 포트를 쓰는 프로그램을 끈 뒤 muwi web stop, muwi web으로 ${s.preferredPort}번 포트로 옮길 수 있어요.`
-      : `${s.preferredPort}번 포트를 쓸 수 없어서 ${s.port}번 포트로 띄웠어요. 북마크한 주소와 달라요. 그 포트를 쓰는 프로그램을 끈 뒤 muwi web stop, muwi web으로 원래 주소로 돌아가요.`;
+      : `${s.preferredPort}번 포트를 쓸 수 없어서 ${s.port}번 포트로 떠 있어요 (${s.preferredPort}번 포트의 주소로는 열리지 않아요). 그 포트를 쓰는 프로그램을 끈 뒤 muwi web stop, muwi web으로 ${s.preferredPort}번 포트로 옮길 수 있어요.`;
 
 export async function cmdWeb(argv: string[], given: string) {
   // 서버는 홈 폴더에서 뜬다. MUWI_DIR가 상대 경로여도 같은 폴더를 보게 절대 경로로 바꾼다
@@ -404,7 +409,7 @@ export async function cmdWeb(argv: string[], given: string) {
     out(
       s.retryAt
         ? `떠 있는 서버는 ${s.version} 판이에요. ${s.moving} 판의 서버가 뜨지 않아서 ${minutesUntil(s.retryAt)}분 안에 다시 옮겨 봐요 (까닭은 ${logFile(dir)}에 있어요). 그때까지 ${s.version} 판이 계속 들어요.`
-        : `떠 있는 서버는 ${s.version} 판이에요. 2분 안에 스스로 ${s.moving} 판으로 옮겨요 (주소는 그대로, 열어 둔 페이지는 다시 불러와요). 옮기지 못하면 옛 판이 계속 듣고 까닭을 ${logFile(dir)}에 적어요.`,
+        : `떠 있는 서버는 ${s.version} 판이에요. 2~3분 안에 스스로 ${s.moving} 판으로 옮겨요 (주소는 그대로, 열어 둔 페이지는 다시 불러와요). 옮기지 못하면 옛 판이 계속 듣고 까닭을 ${logFile(dir)}에 적어요.`,
     );
   }
   if (s.stuck) out(`떠 있는 서버는 ${s.version} 판이에요. ${VERSION} 판의 서버가 뜨지 않아서 그 서버를 그대로 둬요 (${s.stuck}). 까닭을 고친 뒤 muwi web을 다시 쳐요.`);

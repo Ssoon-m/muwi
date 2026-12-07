@@ -188,3 +188,12 @@ test('자식 맞추기: id는 id로, id 없는 것은 같은 종류끼리 자리
   // 같은 id가 둘이면 하나만 쓴다
   assert.deepEqual(matchChildren([{ kind: 'div', key: 'x' }, { kind: 'div', key: 'x' }], [{ kind: 'div', key: 'x' }, { kind: 'div', key: 'x' }]), [0, -1]);
 });
+
+test('main.js가 읽을 수 있는 board 형식 판(BOARD_FORMAT)은 코어의 BOARD_VERSION과 같고, 더 새 형식은 그리지 않고 알린다', () => {
+  const main = fs.readFileSync(MAIN, 'utf8');
+  const board = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'core', 'src', 'board.ts'), 'utf8');
+  const format = /const BOARD_FORMAT = (\d+);/.exec(main)?.[1];
+  assert.ok(format, 'main.js에 BOARD_FORMAT이 없다');
+  assert.equal(format, /export const BOARD_VERSION = (\d+);/.exec(board)?.[1]);
+  assert.match(main, /data\.version > BOARD_FORMAT/);
+});

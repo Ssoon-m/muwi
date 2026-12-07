@@ -22,6 +22,11 @@ import {
 } from "herdr";
 
 const SELECTED = "muwi.selected";
+/**
+ * 이 칸이 읽을 수 있는 muwi board 출력의 형식 판 (코어의 BOARD_VERSION과 같다). 더 새 형식은 뜻이 바뀌었을 수 있어 그리지 않고 알린다
+ * (muwi 명령만 새 판이다: 칸을 다시 넣지 않았다, 웹 보기 서버가 옛 판에 남았다). 옛 형식은 지금처럼 읽는다
+ */
+const BOARD_FORMAT = 2;
 /** 사람이(또는 따라가기가) 작업을 고른 때. 다른 칸이 계획 없는 세션의 빈 화면을 풀 때 본다 */
 const PICKED = "muwi.picked";
 /**
@@ -668,8 +673,13 @@ export default class Muwi extends View {
           this.oldBoard = Date.now();
           r = await runMuwi(args, { timeout: 20000 });
         }
-        if (r.code !== 0) throw new Error(r.stderr.trim() || `muwi exited with code ${r.code}`);
+        // 흉내 모듈(웹 보기)은 실행 결과에 그 화면에 맞는 안내(hint)를 붙여 준다
+        const hint = typeof r.hint === "string" ? { hint: r.hint } : {};
+        if (r.code !== 0) throw Object.assign(new Error(r.stderr.trim() || `muwi exited with code ${r.code}`), hint);
         const data = JSON.parse(r.stdout);
+        if (typeof data.version === "number" && data.version > BOARD_FORMAT) {
+          throw Object.assign(new Error(`muwi is newer than this view (records format ${data.version}, this view reads up to ${BOARD_FORMAT}).`), hint);
+        }
         // 고른 작업이 없어졌으면 보는 중으로, 보는 중인 작업이 없어졌으면 보는 중을 비운다.
         // 읽는 사이 사람이 다른 작업을 골랐으면(보는 중이 바뀜) 그 선택을 지우지 않는다
         if (main && !data.selected && data.works.length) {
