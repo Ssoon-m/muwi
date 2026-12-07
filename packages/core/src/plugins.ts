@@ -74,6 +74,11 @@ export type View = {
   setup?(o: { root: string; dir: string; env: NodeJS.ProcessEnv; log: (line: string) => void; report?: boolean }): ViewInstall | null;
   /** muwi setup --remove: setup이 넣은 것을 뺀다 */
   remove?(installed: ViewInstall, o: { dir: string; log: (line: string) => void }): void;
+  /**
+   * setup.json에 이 보기가 적혀 있지 않아도 setup --remove에서 remove를 부른다 (installed는 빈 값).
+   * 이 보기가 없던 판에서 올리고 setup을 다시 하지 않았어도 뺄 것이 있는 보기 (웹 보기: 뒤에서 도는 서버)
+   */
+  removeAlways?: boolean;
 };
 
 /** 불러오지 못한 모듈과 그 까닭 */

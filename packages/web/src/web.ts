@@ -6,9 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Fail, out, parseArgs, VALUED } from '@muwi/core/kit';
-import { olderThan } from '@muwi/core/setup';
+import { isOurWrapper, olderThan } from '@muwi/core/setup';
 import {
-  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, alive, chosenPort, comspecOf, hello, locked as lockedOr, logFile, muwiPath, newToken, portUse, readState, refusedText, spawnServer, waitUp, writeState,
+  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, alive, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, logFile, muwiPath, newToken, portUse, readState, refusedText, spawnServer, waitUp, writeState,
   type WebState,
 } from './server.ts';
 
@@ -16,7 +16,7 @@ export const addressOf = (s: Pick<WebState, 'port' | 'token'>) => `http://127.0.
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-type Found = WebState & { pid: number; version: string; current: boolean; ok: boolean; root?: string };
+type Found = WebState & { pid: number; version: string; current: boolean; ok: boolean; root?: string; gaveUp?: string };
 
 /**
  * 적어 둔 서버 프로세스가 아직 살아 있나. 컴퓨터를 다시 켜기 전에 뜬 서버면 살아 있지 않다
@@ -36,7 +36,7 @@ async function find(dir: string): Promise<Found | null> {
   const s = readState(dir);
   if (!s) return null;
   const h = (await hello(s.port, s.token)) ?? (serverAlive(s) ? await hello(s.port, s.token, 5000) : null);
-  return h ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok, ...(h.root ? { root: h.root } : {}) } : null;
+  return h ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok, ...(h.root ? { root: h.root } : {}), ...(h.gaveUp ? { gaveUp: h.gaveUp } : {}) } : null;
 }
 
 /** 떠 있는 이 기록 폴더의 지금 서버. 없으면 null */
@@ -89,13 +89,23 @@ async function locked<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** 서버를 끈다. 적어 둔 포트에서 적어 둔 토큰으로 답하는 서버만 끈다 (같은 pid나 포트를 다른 프로그램이 받았을 수 있다). 껐으면 true */
+/**
+ * 서버를 끈다. 적어 둔 포트에서 적어 둔 토큰으로 답하는 서버만 끈다 (같은 pid나 포트를 다른 프로그램이 받았을 수 있다). 껐으면 true.
+ * 껐거나 답하는 서버가 없으면 끝나라고 한 서버(left)도 지운다 (그 번호를 나중에 다른 프로세스가 받으면 살아 있는 서버로 보게 된다)
+ */
 export async function stopServer(dir: string): Promise<boolean> {
   return locked(dir, async () => {
     const f = await find(dir);
     forget(dir);
-    if (!f) return false;
-    return kill(f);
+    const stopped = f ? await kill(f) : false;
+    if (!f || stopped) {
+      const s = readState(dir);
+      if (s?.left) {
+        const { left: _left, ...rest } = s;
+        writeState(dir, rest);
+      }
+    }
+    return stopped;
   });
 }
 
@@ -149,6 +159,8 @@ export type Ensured = WebState & {
  * MUWI_WEB_PORT를 주면 그 포트로 띄운다 (쓸 수 없으면 떠 있는 서버를 그대로 두고 실패. 0은 비어 있는 아무 포트)
  */
 export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<Ensured> {
+  // 서버는 홈 폴더에서 뜬다. 상대 경로면 서버와 이쪽이 다른 폴더를 보게 된다
+  dir = path.resolve(dir);
   const chosen = chosenPort(env.MUWI_WEB_PORT);
   if (chosen === null) throw new Fail(`MUWI_WEB_PORT는 0부터 65535 사이의 정수로 줘요 (지금: ${env.MUWI_WEB_PORT}).`, 2);
   return locked(dir, async () => {
@@ -156,15 +168,17 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const fits = chosen === undefined || chosen === 0 || chosen === now?.port;
     if (now?.current && now.ok && fits) {
       if (!olderThan(now.version, VERSION)) return { ...now, started: false };
-      if (samePackage(now.root)) return { ...now, started: false, moving: VERSION };
+      // 이 판으로 옮기기를 그만둔 서버(몇 번 해도 뜨지 않았다)는 기다리지 않고 바꿔 띄운다 (그사이 까닭을 고쳤을 수 있다)
+      if (samePackage(now.root) && now.gaveUp !== VERSION) return { ...now, started: false, moving: VERSION };
     }
     // 고른 포트를 쓸 수 없으면 떠 있는 서버를 끄기 전에 알린다
     if (chosen && chosen !== now?.port) {
       const use = await portUse(chosen);
       if (use !== 'free') throw new Fail(`${refusedText(chosen, use)}. 다른 포트를 주거나 MUWI_WEB_PORT를 빼요.${now ? ` 떠 있는 서버(포트 ${now.port})는 그대로 둬요.` : ''}`);
     }
-    // 다른 패키지가 띄운 서버를 바꿔 띄운다: 새 서버가 뜨지 못하면 그 서버를 다시 띄운다 (그 패키지의 파일은 그대로 있다)
-    const back = now?.current && now.ok && now.root ? path.join(now.root, path.relative(ROOT, SELF)) : undefined;
+    // 다른 패키지가 띄운 서버를 바꿔 띄운다: 새 서버가 뜨지 못하면 그 서버를 다시 띄운다 (그 패키지의 파일은 그대로 있다.
+    // 같은 패키지면 그 파일이 이미 이 판이라 다시 띄울 옛 서버가 없다)
+    const back = now?.current && now.ok && now.root && !samePackage(now.root) ? path.join(now.root, path.relative(ROOT, SELF)) : undefined;
     if (now) await kill(now);
     // 토큰을 먼저 적어 둔다 (서버는 이 파일에서 토큰과 포트를 읽는다)
     const saved = readState(dir);
@@ -177,13 +191,7 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const up = await waitUp(dir, child);
     if (up) return { ...up, started: true };
     // 10초 안에 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)
-    if (child.exitCode === null && child.signalCode === null && child.pid) {
-      try {
-        process.kill(child.pid, 'SIGTERM');
-      } catch {
-        // 이미 끝났다
-      }
-    }
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     const why = lastLog(dir, from) || '10초 안에 뜨지 않았어요';
     if (back && fs.existsSync(back)) {
       const again = await waitUp(dir, spawnServer(dir, env, chosen, keep, back));
@@ -220,7 +228,9 @@ const movedText = (s: WebState) =>
     ? `포트 ${s.preferredPort}을 쓸 수 없어서 ${s.port}로 띄웠어요. 북마크한 주소와 달라요. 그 포트를 쓰는 프로그램을 끈 뒤 muwi web stop, muwi web으로 원래 주소로 돌아가요.`
     : null;
 
-export async function cmdWeb(argv: string[], dir: string) {
+export async function cmdWeb(argv: string[], given: string) {
+  // 서버는 홈 폴더에서 뜬다. MUWI_DIR가 상대 경로여도 같은 폴더를 보게 절대 경로로 바꾼다
+  const dir = path.resolve(given);
   const a = parseArgs(argv, VALUED, { cmd: 'web', flags: FLAGS });
   const sub = a.pos[0];
   if (sub === 'stop') {
@@ -241,10 +251,14 @@ export async function cmdWeb(argv: string[], dir: string) {
     }
     return;
   }
-  // 페이지는 muwi setup이 넣은 명령으로 기록을 읽는다. 없으면 서버를 띄워도 목록이 비므로 먼저 알린다
-  const muwi = muwiPath(os.homedir());
+  // 페이지는 muwi setup이 넣은 명령으로 기록을 읽는다. 없으면 서버를 띄워도 목록이 비므로 먼저 알린다.
+  // 그 자리에 다른 프로그램이 있으면(setup이 넣지 않고 건너뛰었다) 그 프로그램을 실행하지 않는다
+  const muwi = muwiPath(homeOf());
   if (!fs.existsSync(muwi)) {
     throw new Fail(`웹 보기는 muwi setup이 넣는 ${muwi}로 기록을 읽어요. 먼저 setup을 해요: muwi-web setup (Herdr 패키지는 muwi setup, Orca 패키지는 muwi-orca setup).`);
+  }
+  if (!isOurWrapper(muwi)) {
+    throw new Fail(`${muwi}는 muwi setup이 넣은 파일이 아니에요 (다른 프로그램이에요). 웹 보기는 setup이 넣은 명령만 실행해요. 그 파일을 옮기거나 지운 뒤 setup을 다시 해요.`);
   }
   const s = await ensureServer(dir);
   const url = addressOf(s);

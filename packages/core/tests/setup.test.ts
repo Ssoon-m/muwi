@@ -10,7 +10,7 @@ import {
 } from '../src/setup.ts';
 import { installHooks, mergeHooks, uninstallHooks } from '../src/connectors/claude.ts';
 import { toolCommand } from '../src/connectors/settings-hooks.ts';
-import { setTerminals, setViews, type Terminals } from '../src/plugins.ts';
+import { setTerminals, setViews, type Terminals, type View } from '../src/plugins.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 /** sh 래퍼는 Windows에서도 슬래시 경로로 적는다 (Git Bash가 읽기 쉽게) */
@@ -436,5 +436,32 @@ test('Windows: 다른 자리의 muwi.cmd는 그 이름을 bin에 거는 패키�
     assert.deepEqual(newerElsewhere('0.17.0', env, 'win32', ['muwi', 'muwi-orca']), { bin: path.join(tmp, 'muwi-orca.cmd'), version: '0.19.0' });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('setup --remove: 늘 빼는 보기(removeAlways)는 setup.json에 적혀 있지 않아도 부르고, 적혀 있으면 적힌 것으로 한 번만 부른다', () => {
+  const h = home();
+  const calls: string[] = [];
+  const view = (name: string, removeAlways?: true): View => ({
+    name,
+    setup: () => ({ server: name }),
+    remove: installed => void calls.push(`${name} ${JSON.stringify(installed)}`),
+    ...(removeAlways ? { removeAlways } : {}),
+  });
+  const froms = [path.join(h.dir, 'pkg', 'web.js'), path.join(h.dir, 'pkg', 'plain.js')];
+  try {
+    // 그 보기들이 없던 판에서 setup을 했다 (setup.json에 보기가 없다)
+    setViews([]);
+    runSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env });
+    setViews([view('web', true), view('plain')], froms);
+    removeSetup(h.records);
+    assert.deepEqual(calls, ['web {}']);
+    calls.length = 0;
+    runSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env });
+    removeSetup(h.records);
+    assert.deepEqual(calls.sort(), ['plain {"server":"plain"}', 'web {"server":"web"}']);
+  } finally {
+    setViews([]);
+    fs.rmSync(h.dir, { recursive: true, force: true });
   }
 });

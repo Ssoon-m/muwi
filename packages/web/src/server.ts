@@ -8,10 +8,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TOOLS } from '@muwi/core/connectors/tools';
+import { isOurWrapper, places } from '@muwi/core/setup';
 import { forDom } from '@muwi/graph/dom/imports.js';
 
 const WIN = process.platform === 'win32';
@@ -75,6 +75,9 @@ export const newToken = () => crypto.randomBytes(24).toString('hex');
 /** 그래프 칸이 부르는 muwi 명령. 웹 보기는 이것만 실행한다 (주소의 토큰이 새도 훅을 넣거나 세션을 띄우는 명령은 부르지 못하게) */
 export const PAGE_COMMANDS: ReadonlySet<string> = new Set(['board', 'title', 'archive', 'unarchive', 'delete', 'restore', 'viewed']);
 
+/** 홈 폴더. setup과 같은 규칙으로 본다 (HOME이 먼저. Windows의 os.homedir()는 HOME을 보지 않아서, HOME을 따로 둔 사람의 muwi.cmd를 놓친다) */
+export const homeOf = (env: NodeJS.ProcessEnv = process.env) => places(env).home;
+
 export const muwiPath = (home: string, win: boolean = WIN) => (win ? path.win32.join(home, '.local', 'bin', 'muwi.cmd') : path.posix.join(home, '.local', 'bin', 'muwi'));
 /** Windows의 cmd.exe. 이름만 주면 Windows는 지금 폴더에서 먼저 찾으므로 늘 온전한 경로로 부른다 */
 export const comspecOf = () => process.env.ComSpec || path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
@@ -87,7 +90,7 @@ type Place = { home?: string; win?: boolean; comspec?: string };
  * Windows에서는 cmd가 명령으로 읽을 글자(& | < > ^ % ! " 줄바꿈)가 든 인자는 받지 않는다 (muwiCall이 cmd를 거쳐 실행한다)
  */
 export function muwiArgs(command: string, args: string[], o: Place & { anyChars?: boolean } = {}): string[] | null {
-  const home = o.home ?? os.homedir();
+  const home = o.home ?? homeOf();
   const win = o.win ?? WIN;
   // 같은 파일인지는 경로를 고르게 한 뒤 본다 (HOME이 /로 끝나면 페이지는 //.local/bin/muwi를 보낸다). Windows는 대소문자를 가리지 않는다
   const same = (a: string | undefined, b: string) =>
@@ -116,7 +119,7 @@ export type Call = { program: string; args: string[]; verbatim: boolean };
  * 빈칸이 든 경로(C:\Users\John Doe)와 인자("New title")가 그대로 간다. 따옴표가 든 인자는 muwiArgs가 받지 않는다
  */
 export function muwiCall(args: string[], o: Place = {}): Call {
-  const home = o.home ?? os.homedir();
+  const home = o.home ?? homeOf();
   const win = o.win ?? WIN;
   const muwi = muwiPath(home, win);
   if (!win) return { program: muwi, args, verbatim: false };
@@ -205,6 +208,8 @@ export type ServeOptions = {
   exec?: (args: string[], o: RunOptions) => Promise<Ran>;
   /** 기록 폴더를 어떻게 감시하나 (시험에서 바꾼다). 기본은 macOS·Windows는 recursive, Linux는 targeted (watchRecords) */
   watch?: 'recursive' | 'targeted';
+  /** 옮기기를 그만둔 새 판 (몇 번 해도 뜨지 않았다). /api/hello로 알려서 muwi web이 이 서버를 바꿔 띄우게 한다 */
+  gaveUp?: () => string | undefined;
 };
 
 /**
@@ -332,7 +337,7 @@ export function watchRecords(dir: string, onChange: () => void, mode: 'recursive
 
 /** 웹 보기 서버를 만든다. 듣기는 부른 쪽이 한다 (listen) */
 export function createServer(o: ServeOptions): http.Server & { closeAll(): void } {
-  const home = o.home ?? os.homedir();
+  const home = o.home ?? homeOf();
   const exec = o.exec ?? ((args: string[], r: RunOptions) => run(muwiCall(args, { home }), r));
   const clients = new Set<http.ServerResponse>();
   const tokenBytes = Buffer.from(o.token);
@@ -390,7 +395,8 @@ export function createServer(o: ServeOptions): http.Server & { closeAll(): void 
       // 페이지와 muwi web이 서버의 판과 pid를 본다. ok: 이 서버의 파일이 다 있다 (서버가 돌던 패키지를 지웠으면 false)
       if (url.pathname === '/api/hello') {
         const platform = WIN ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
-        return json(res, 200, { home: path.resolve(home), platform, version: VERSION, pid: process.pid, root: ROOT, ok: filesOk() });
+        const gaveUp = o.gaveUp?.();
+        return json(res, 200, { home: path.resolve(home), platform, version: VERSION, pid: process.pid, root: ROOT, ok: filesOk(), ...(gaveUp ? { gaveUp } : {}) });
       }
       if (url.pathname === '/api/exec' && req.method === 'POST') {
         let input: any;
@@ -445,15 +451,20 @@ export function createServer(o: ServeOptions): http.Server & { closeAll(): void 
     return send(res, 200, type, fs.readFileSync(file));
   }
 
-  // 기록 폴더 감시. 한꺼번에 바뀌는 것(여러 파일)은 모아서 한 번 알린다. 무엇이 바뀌었는지는 보내지 않는다 (페이지는 다시 읽기만 한다)
+  // 기록 폴더 감시. 한꺼번에 바뀌는 것(여러 파일)은 모아서 한 번 알린다. 무엇이 바뀌었는지는 보내지 않는다 (페이지는 다시 읽기만 한다).
+  // 쉬지 않고 바뀌어도(서브에이전트 여럿이 촘촘히 적는다) 첫 바뀜에서 1초 안에는 알린다
   let timer: NodeJS.Timeout | null = null;
+  let since = 0;
   try {
     fs.mkdirSync(o.dir, { recursive: true });
   } catch {
     // 감시를 걸지 못하면 페이지는 15초마다 다시 읽는다
   }
   const watcher = watchRecords(o.dir, () => {
-    if (timer) clearTimeout(timer);
+    const t = Date.now();
+    if (!timer) since = t;
+    else if (t - since >= 850) return;
+    else clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       // 데이터가 빈 알림은 브라우저가 버린다
@@ -484,14 +495,20 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
  * 그 포트에서 이 토큰의 웹 서버(같은 기록 폴더의 서버)가 답하는가. 답하면 그 서버의 판과 pid,
  * 그 서버의 파일이 다 있는지(ok. 그 서버가 돌던 패키지를 지웠으면 false. 이것을 알리기 전의 판은 true로 본다)
  */
-export async function hello(port: number, token: string, ms = 1500): Promise<{ version: string; pid: number; ok: boolean; root?: string } | null> {
+export async function hello(port: number, token: string, ms = 1500): Promise<{ version: string; pid: number; ok: boolean; root?: string; gaveUp?: string } | null> {
   if (!port) return null;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/hello`, { headers: { 'x-muwi-token': token }, signal: AbortSignal.timeout(ms) });
     if (!r.ok) return null;
-    const j = (await r.json()) as { version?: unknown; pid?: unknown; ok?: unknown; root?: unknown };
+    const j = (await r.json()) as { version?: unknown; pid?: unknown; ok?: unknown; root?: unknown; gaveUp?: unknown };
     if (typeof j.version !== 'string' || typeof j.pid !== 'number') return null;
-    return { version: j.version, pid: j.pid, ok: j.ok !== false, ...(typeof j.root === 'string' ? { root: j.root } : {}) };
+    return {
+      version: j.version,
+      pid: j.pid,
+      ok: j.ok !== false,
+      ...(typeof j.root === 'string' ? { root: j.root } : {}),
+      ...(typeof j.gaveUp === 'string' ? { gaveUp: j.gaveUp } : {}),
+    };
   } catch {
     return null;
   }
@@ -526,35 +543,64 @@ export function chosenPort(given: string | undefined): number | undefined | null
 /** 다른 쪽이 잠금을 쥐고 있어서 기다리다 그만뒀다 */
 export class Busy extends Error {}
 
+/** 잠금 파일의 내용. 없으면 null */
+const readLock = (lock: string): string | null => {
+  try {
+    return fs.readFileSync(lock, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+/** 잡고 있는 동안 잠금의 시각을 이만큼마다 새로 한다. 이보다 훨씬 오래(LOCK_STALE) 그대로인 잠금은 잡은 쪽이 멈춘 것이다 */
+const LOCK_BEAT = 5_000;
+const LOCK_STALE = 30_000;
+
 /**
  * 서버를 띄우거나 끄는 일은 한 번에 하나만 한다 (muwi web 둘, 새 판으로 옮기는 서버와 muwi web이 겹치면 늦은 쪽이 다른 포트로 떠서 주소가 바뀐다).
- * 잡은 쪽이 끝났는데 남은 잠금(그 pid가 없거나 30초 지남)은 치운다. wait 안에 잡지 못하면 Busy
+ * 잡고 있는 동안은 잠금의 시각을 새로 한다 (서버를 바꿔 띄우는 일은 30초를 넘길 수 있다). 잡은 쪽이 끝났거나 멈춰서 남은 잠금
+ * (그 pid가 없거나 30초 넘게 그대로)은 치운다. 풀 때와 치울 때는 그 잠금이 읽은 그대로일 때만 지운다 (그사이 다른 쪽이 새로 잡은 것을 지우지 않게).
+ * wait 안에 잡지 못하면 Busy
  */
 export async function locked<T>(dir: string, fn: () => Promise<T>, wait = 20_000): Promise<T> {
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, '.web.lock');
+  // 한 프로세스 안에서도 잡을 때마다 다르게 적는다
+  const mine = `${process.pid} ${crypto.randomBytes(6).toString('hex')}`;
   for (const until = Date.now() + wait; ; ) {
     try {
-      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+      fs.writeFileSync(lock, mine, { flag: 'wx' });
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
     }
+    const held = readLock(lock);
+    if (held === null) continue; // 방금 풀렸다
     let stale = false;
     try {
-      const pid = Number(fs.readFileSync(lock, 'utf8'));
-      stale = (pid > 0 && !alive(pid)) || Date.now() - fs.statSync(lock).mtimeMs > 30_000;
+      const pid = Number(held.split(' ')[0]);
+      stale = (pid > 0 && !alive(pid)) || Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE;
     } catch {
       continue; // 방금 풀렸다
     }
-    if (stale) fs.rmSync(lock, { force: true });
-    else if (Date.now() >= until) throw new Busy(lock);
+    if (stale) {
+      if (readLock(lock) === held) fs.rmSync(lock, { force: true });
+    } else if (Date.now() >= until) throw new Busy(lock);
     else await sleep(100);
   }
+  const beat = setInterval(() => {
+    try {
+      if (readLock(lock) === mine) fs.utimesSync(lock, new Date(), new Date());
+    } catch {
+      // 다음에 다시 한다
+    }
+  }, LOCK_BEAT);
+  beat.unref();
   try {
     return await fn();
   } finally {
-    fs.rmSync(lock, { force: true });
+    clearInterval(beat);
+    if (readLock(lock) === mine) fs.rmSync(lock, { force: true });
   }
 }
 
@@ -642,12 +688,13 @@ export function serverEnv(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEn
  * 서버를 뒤에서 띄운다. 홈 폴더에서 띄운다 (처음 muwi web을 친 폴더를 계속 잡고 있지 않게: 지우거나 옮길 수 있게).
  * port: 사람이 고른 포트 (MUWI_WEB_PORT. 그 포트로만 듣는다, 0은 아무 포트). keep: 떠 있던 서버를 바꿔 띄울 때 그 서버의 포트.
  * 새 서버는 keep을 먼저 해 본다 (열어 둔 페이지가 같은 주소로 이어지게. 원래 원하던 포트가 그사이 비었어도 옮기지 않는다).
- * script: 띄울 서버 (다른 패키지의 서버를 다시 띄울 때). 기록(.web.log)이 1MB를 넘으면 .web.log.1로 넘기고 새로 쓴다
+ * script: 띄울 서버 (다른 패키지의 서버를 다시 띄울 때). 기록(.web.log)이 1MB를 넘으면 .web.log.1로 넘기고 새로 쓴다.
+ * 서버가 스스로 새 판으로 옮길 때는 넘기지 않는다 (rotate: false. 옛 서버는 지금 기록 파일에 계속 쓰므로, 넘기면 옮긴 줄과 실패한 줄이 .web.log.1로 간다)
  */
-export function spawnServer(dir: string, env: NodeJS.ProcessEnv, port?: number, keep?: number, script: string = SELF): ChildProcess {
+export function spawnServer(dir: string, env: NodeJS.ProcessEnv, port?: number, keep?: number, script: string = SELF, rotate = true): ChildProcess {
   fs.mkdirSync(dir, { recursive: true });
   try {
-    if (fs.statSync(logFile(dir)).size > 1_000_000) fs.renameSync(logFile(dir), `${logFile(dir)}.1`);
+    if (rotate && fs.statSync(logFile(dir)).size > 1_000_000) fs.renameSync(logFile(dir), `${logFile(dir)}.1`);
   } catch {
     // 아직 없다
   }
@@ -656,7 +703,7 @@ export function spawnServer(dir: string, env: NodeJS.ProcessEnv, port?: number, 
     const child = spawn(nodeBin(env), [script, dir], {
       detached: true,
       stdio: ['ignore', log, log],
-      cwd: os.homedir(),
+      cwd: homeOf(env),
       env: {
         ...serverEnv(env, dir),
         ...(port === undefined ? {} : { MUWI_WEB_PORT: String(port) }),
@@ -678,7 +725,7 @@ export function spawnServer(dir: string, env: NodeJS.ProcessEnv, port?: number, 
 function nodeBin(env: NodeJS.ProcessEnv): string {
   if (fs.existsSync(process.execPath)) return process.execPath;
   try {
-    const cached = fs.readFileSync(path.join(env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'muwi', 'node'), 'utf8').split('\n')[0].trim();
+    const cached = fs.readFileSync(places(env).nodeCache, 'utf8').split('\n')[0].trim();
     if (cached && cached !== 'none' && fs.existsSync(cached)) return cached;
   } catch {
     // 찾아 둔 것이 없다
@@ -707,7 +754,7 @@ const MISSING_CHECKS = 2;
  * 60초마다 본다:
  *   - .web.json의 pid가 내가 아니면(다른 서버가 떴거나 setup --remove) 끝난다.
  *   - 이 서버의 파일이 없어졌으면(패키지를 지웠다) 끝난다. 다음 muwi web이 남은 패키지로 새로 띄운다.
- *   - 페이지가 부르는 ~/.local/bin/muwi가 없어졌으면(setup --remove) 끝난다 (setup.json에 웹 보기가 적혀 있지 않아 remove가 불리지 않았어도).
+ *   - 페이지가 부르는 ~/.local/bin/muwi가 없어졌거나 setup이 넣은 파일이 아니면(setup --remove, 다른 프로그램이 그 자리에 들어옴) 끝난다.
  *   - 이 패키지의 판이 바뀌었으면(npm이 파일을 바꿨다. 되돌렸어도) 그 판의 서버를 이 포트로 띄우고, 그 서버가 같은 주소에서 답하면 끝난다 (열어 둔 페이지가 그대로 이어진다).
  *     뜨지 못하면 이 서버가 다시 듣고, 간격을 늘려 몇 번만 더 해 본다
  */
@@ -728,8 +775,19 @@ async function main(dir: string) {
   const preferred = chosen ?? saved?.preferredPort ?? saved?.port ?? DEFAULT_PORT;
   const ports = chosen !== undefined ? [chosen] : [...(keep ? [keep] : []), preferred, saved?.port ?? preferred];
 
+  /** 새 판마다 옮기기를 해 본 횟수와 다음에 해 볼 때 */
+  const tried = new Map<string, { count: number; next: number }>();
+  /** 디스크의 판으로 옮기기를 그만뒀으면 그 판 (/api/hello로 알린다: muwi web이 이 서버를 바꿔 띄운다) */
+  const gaveUp = () => {
+    try {
+      const latest = readVersion();
+      return latest !== VERSION && (tried.get(latest)?.count ?? 0) >= UPGRADE_TRIES ? latest : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const start = async (list: number[], strict: boolean) => {
-    const server = createServer({ dir, token });
+    const server = createServer({ dir, token, gaveUp });
     const port = await listen(server, list, { token, strict });
     // 듣기 시작한 뒤의 오류(연결을 받지 못함 등)로 서버가 죽지 않게 한다
     server.on('error', e => console.error(`muwi web: ${(e as Error)?.message ?? e}`));
@@ -753,14 +811,14 @@ async function main(dir: string) {
 
   let busy = false;
   let missing = 0;
-  /** 새 판마다 옮기기를 해 본 횟수와 다음에 해 볼 때 */
-  const tried = new Map<string, { count: number; next: number }>();
   const check = async () => {
     const began = Date.now();
     if (busy) return;
     if (readState(dir)?.pid !== process.pid) return quit();
+    const muwi = muwiPath(homeOf());
     const gone = !filesOk() ? `${ROOT}의 파일이 없어져서 끝나요 (패키지를 지웠거나 옮겼어요). muwi web으로 다시 띄워요`
-      : !fs.existsSync(muwiPath(os.homedir())) ? `페이지가 부르는 ${muwiPath(os.homedir())}가 없어져서 끝나요 (setup --remove를 했어요). 다시 쓰려면 setup 뒤에 muwi web으로 띄워요`
+      : !fs.existsSync(muwi) ? `페이지가 부르는 ${muwi}가 없어져서 끝나요 (setup --remove를 했어요). 다시 쓰려면 setup 뒤에 muwi web으로 띄워요`
+      : !isOurWrapper(muwi) ? `페이지가 부르는 ${muwi}가 muwi setup이 넣은 파일이 아니어서 끝나요 (다른 프로그램이에요). muwi setup이 넣은 명령만 실행해요`
       : null;
     if (gone) {
       if (++missing < MISSING_CHECKS) return;
@@ -794,14 +852,17 @@ async function main(dir: string) {
           now.server.once('close', () => resolve());
           now.server.closeAll();
         });
-        const child = spawnServer(dir, process.env, undefined, port);
-        if (await waitUp(dir, child)) return 'up';
-        // 새 판의 서버가 뜨지 못했다 (npm이 아직 파일을 바꾸는 중, 새 판이 더 높은 Node를 바란다 등). 이 서버가 같은 포트로 다시 듣는다
+        // 무엇이 던져져도(기록 파일을 열지 못함, spawn 실패) 이 서버가 다시 듣는다. 기록은 넘기지 않는다 (이 서버는 지금 기록 파일에 계속 쓴다)
+        let child: ChildProcess | undefined;
         try {
-          if (child.pid) process.kill(child.pid, 'SIGTERM');
-        } catch {
-          // 이미 끝났다
+          child = spawnServer(dir, process.env, undefined, port, SELF, false);
+          if (await waitUp(dir, child)) return 'up';
+        } catch (e) {
+          console.error(`muwi web: ${latest} 판의 서버를 띄우지 못했어요 (${(e as Error)?.message ?? e})`);
         }
+        // 새 판의 서버가 뜨지 못했다 (npm이 아직 파일을 바꾸는 중, 새 판이 더 높은 Node를 바란다 등). 이 서버가 같은 포트로 다시 듣는다.
+        // 아직 돌고 있을 때만 끈다 (이미 끝난 자식의 번호는 Windows가 금방 다른 프로세스에 준다)
+        if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
         const count = (before?.count ?? 0) + 1;
         // 이 확인을 시작한 때부터 센다 (뜨기를 기다린 시간 때문에 다음 확인 하나를 건너뛰지 않게)
         tried.set(latest, { count, next: began + 60_000 * 2 ** count - 5_000 });

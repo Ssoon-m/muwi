@@ -9,8 +9,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { Busy, VERSION, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, portUse, readState, serverEnv, watchRecords, withTerminals, writeState } from '../src/server.ts';
-import { ensureServer, lastLog, releaseServer, running, stopServer } from '../src/web.ts';
+import { Busy, ROOT, VERSION, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, readState, serverEnv, spawnServer, watchRecords, withTerminals, writeState } from '../src/server.ts';
+import { cmdWeb, ensureServer, lastLog, releaseServer, running, stopServer } from '../src/web.ts';
 import webView from '../src/view.ts';
 
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `muwi-web-${name}-`));
@@ -218,6 +218,36 @@ test('기록 폴더가 바뀌면 페이지에 알린다 (바뀐 경로는 보내
   }
 });
 
+test('기록이 쉬지 않고 바뀌어도 첫 바뀜에서 1초 안에는 페이지에 알린다', async () => {
+  const b = await bench();
+  const writer = setInterval(() => {
+    fs.mkdirSync(path.join(b.dir, 'busy'), { recursive: true });
+    fs.appendFileSync(path.join(b.dir, 'busy', 'events.jsonl'), '{}\n');
+  }, 40);
+  try {
+    const took = await new Promise<number>((resolve, reject) => {
+      let began = 0;
+      const req = http.request({ host: '127.0.0.1', port: b.port, path: `/api/events?t=${TOKEN}`, headers: { host: `127.0.0.1:${b.port}` } }, res => {
+        res.setEncoding('utf8');
+        began = Date.now();
+        res.on('data', c => {
+          if (String(c).includes('event: changed')) {
+            resolve(Date.now() - began);
+            req.destroy();
+          }
+        });
+      });
+      req.on('error', e => (e.message.includes('socket hang up') ? null : reject(e)));
+      req.end();
+      setTimeout(() => reject(new Error('no change event while writes keep coming')), 3000);
+    });
+    assert.ok(took < 1600, `took ${took}ms`);
+  } finally {
+    clearInterval(writer);
+    b.server.closeAll();
+  }
+});
+
 test('그래프가 읽는 기록만 깨운다 (작업 폴더에 둔 파일, 잠금, 임시 파일, 서버의 파일은 빼고)', () => {
   for (const p of ['w1', 'w1/plan.json', 'w1/events.jsonl', '.sessions/s1.json', '.subagents/s1', '.subagents/s1/a1', '.trash/2026-w1', 'config.json']) assert.equal(graphReads(p), true, p);
   for (const p of ['.web.json', '.web.log', '.web.lock', 'w1/notes.md', 'w1/repo/a.ts', 'w1/plan.json.123.tmp', '.sessions/.s1.lock', '.sessions/s1.json.9.tmp', '.trash/2026-w1/plan.json', '.spawns/t.json', '.orca-plugin/x']) {
@@ -286,9 +316,9 @@ test('muwi web: 서버를 뒤에서 띄우고, 다시 부르면 떠 있는 것�
     assert.equal(await stopServer(dir), true);
   }
   assert.equal(await running(dir), null);
-  // 포트와 토큰은 남고, 끈 서버는 끝나라고 한 서버(left)로 남는다 (그 포트에서 다른 프로그램이 답해도 그 pid를 끄지 않게)
+  // 포트와 토큰은 남는다. 끈 것을 확인했으므로 끝나라고 한 서버(left)도 남기지 않는다 (그 번호를 나중에 다른 프로세스가 받는다)
   const left = readState(dir);
-  assert.deepEqual([left?.port, left?.token, left?.pid, left?.left?.pid], [s.port, TOKEN, undefined, s.pid]);
+  assert.deepEqual([left?.port, left?.token, left?.pid, left?.left], [s.port, TOKEN, undefined, undefined]);
   assert.equal(await stopServer(dir), false);
 });
 
@@ -346,11 +376,11 @@ test('muwi web 둘을 동시에 쳐도 서버는 하나, 주소는 그대로다'
   }
 });
 
-/** 낮은 판의 서버를 흉내 낸다 (root: 그 서버가 도는 패키지) */
-async function fakeServer(o: { version?: string; root?: string; pid?: number } = {}) {
+/** 낮은 판의 서버를 흉내 낸다 (root: 그 서버가 도는 패키지, gaveUp: 옮기기를 그만둔 판) */
+async function fakeServer(o: { version?: string; root?: string; pid?: number; gaveUp?: string } = {}) {
   const fake = spawn(process.execPath, ['-e', `
     const http = require('node:http');
-    const answer = ${JSON.stringify({ version: o.version ?? '0.0.1', ok: true, ...(o.root ? { root: o.root } : {}) })};
+    const answer = ${JSON.stringify({ version: o.version ?? '0.0.1', ok: true, ...(o.root ? { root: o.root } : {}), ...(o.gaveUp ? { gaveUp: o.gaveUp } : {}) })};
     const s = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ ...answer, pid: ${o.pid ?? 'process.pid'} })); });
     s.listen(0, '127.0.0.1', () => console.log(s.address().port));
     process.on('SIGTERM', () => process.exit(0));
@@ -370,6 +400,66 @@ test('업데이트한 뒤 muwi web은 같은 패키지의 낮은 판 서버를 �
     assert.equal(readState(dir)?.pid, fake.pid);
   } finally {
     fake.kill();
+  }
+});
+
+test('이 판으로 옮기기를 그만둔 같은 패키지의 서버는 기다리지 않고 바꿔 띄운다 (같은 주소)', async () => {
+  const dir = tmp('gaveup');
+  const { fake, port } = await fakeServer({ root: ROOT, gaveUp: VERSION });
+  writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+  try {
+    const s = await ensureServer(dir);
+    assert.deepEqual([s.started, s.moving, s.port], [true, undefined, port]);
+    await until(() => fake.exitCode !== null || fake.signalCode !== null);
+  } finally {
+    fake.kill();
+    await stopServer(dir);
+  }
+  // 다른 판을 그만뒀으면(디스크의 판이 또 바뀌었다) 이 판으로는 스스로 옮긴다
+  const other = await fakeServer({ root: ROOT, gaveUp: '0.0.2' });
+  writeState(dir, { port: other.port, token: TOKEN, pid: other.fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+  try {
+    const s = await ensureServer(dir);
+    assert.deepEqual([s.started, s.moving], [false, VERSION]);
+  } finally {
+    other.fake.kill();
+  }
+});
+
+test('MUWI_DIR가 상대 경로여도 서버는 같은 기록 폴더를 본다 (서버는 홈 폴더에서 뜬다)', async () => {
+  const base = tmp('relative');
+  const was = process.cwd();
+  process.chdir(base);
+  try {
+    writeState(path.join(base, 'rel'), { port: 0, token: TOKEN });
+    // 서버가 뜨는 홈 폴더도 시험 폴더로 둔다 (상대 경로를 홈 폴더 기준으로 풀면 그 아래에 기록 폴더가 생긴다)
+    const s = await ensureServer('rel', { ...process.env, HOME: tmp('relative-home') });
+    try {
+      assert.equal(s.started, true);
+      assert.equal(readState(path.join(base, 'rel'))?.pid, s.pid);
+    } finally {
+      assert.equal(await stopServer('rel'), true);
+    }
+  } finally {
+    process.chdir(was);
+  }
+});
+
+test('muwi web: ~/.local/bin/muwi가 setup이 넣은 파일이 아니면(다른 프로그램) 서버를 띄우지 않는다', { skip: process.platform === 'win32' }, async () => {
+  const home = tmp('foreign');
+  const dir = tmp('foreign-records');
+  const muwi = muwiPath(home);
+  fs.mkdirSync(path.dirname(muwi), { recursive: true });
+  fs.writeFileSync(muwi, '#!/bin/sh\necho another muwi\n', { mode: 0o755 });
+  const was = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    await assert.rejects(cmdWeb(['--no-open'], dir), /setup이 넣은 파일이 아니에요/);
+    assert.equal(readState(dir), null);
+  } finally {
+    process.env.HOME = was;
+    // 띄웠으면 끈다 (그 서버는 그 파일이 남아 있는 동안 끝나지 않는다)
+    await stopServer(dir).catch(() => false);
   }
 });
 
@@ -563,12 +653,41 @@ test('그 서버의 파일이 없어졌으면(서버가 돌던 패키지를 지�
 
 test('서버를 띄우거나 끄는 일은 한 번에 하나만 한다: 기다리지 않을 때는 잡혀 있으면 바로 Busy', async () => {
   const dir = tmp('lock');
-  fs.writeFileSync(path.join(dir, '.web.lock'), String(process.pid));
+  const lock = path.join(dir, '.web.lock');
+  fs.writeFileSync(lock, String(process.pid));
   await assert.rejects(locked(dir, async () => 1, 0), Busy);
   // 끝난 pid가 남긴 잠금은 치우고 잡는다
-  fs.writeFileSync(path.join(dir, '.web.lock'), '999999');
+  fs.writeFileSync(lock, '999999');
   assert.equal(await locked(dir, async () => 2, 0), 2);
-  assert.equal(fs.existsSync(path.join(dir, '.web.lock')), false);
+  assert.equal(fs.existsSync(lock), false);
+  // 살아 있는 pid라도 30초 넘게 그대로인 잠금(잡은 쪽이 멈췄다)은 치운다
+  fs.writeFileSync(lock, `${process.pid} other`);
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(lock, old, old);
+  assert.equal(await locked(dir, async () => 3, 0), 3);
+  // 풀 때는 내 잠금만 지운다 (그사이 다른 쪽이 낡았다고 치우고 새로 잡았다)
+  assert.equal(
+    await locked(dir, async () => {
+      fs.writeFileSync(lock, `${process.pid} someone-else`);
+      return 4;
+    }, 0),
+    4,
+  );
+  assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid} someone-else`);
+});
+
+test('서버가 스스로 새 판으로 옮길 때는 기록(.web.log)을 넘기지 않는다 (옛 서버가 지금 기록 파일에 계속 쓴다)', async () => {
+  const dir = tmp('rotate');
+  const script = path.join(tmp('script'), 'quit.mjs');
+  fs.writeFileSync(script, 'process.exit(0);\n');
+  const log = path.join(dir, '.web.log');
+  const big = () => fs.writeFileSync(log, 'x'.repeat(1_000_001));
+  const ended = (c: ReturnType<typeof spawnServer>) => until(() => c.exitCode !== null);
+  big();
+  await ended(spawnServer(dir, process.env, 0, undefined, script, false));
+  assert.equal(fs.existsSync(`${log}.1`), false);
+  await ended(spawnServer(dir, process.env, 0, undefined, script));
+  assert.equal(fs.statSync(`${log}.1`).size, 1_000_001);
 });
 
 test('떠 있는 서버가 더 새 판이면 낮은 판의 muwi web이 끄지 않는다', async () => {

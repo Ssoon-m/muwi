@@ -20,6 +20,8 @@ const webView: View = {
     if (o.report) o.log('  웹 보기: muwi web으로 그래프를 브라우저에서 봐요 (이 컴퓨터에서만 열리는 주소).');
     return { server: 'muwi web' };
   },
+  // 웹 보기가 없던 판에서 올리고 setup을 다시 하지 않았어도(setup.json에 적혀 있지 않다) 서버는 끝내야 한다
+  removeAlways: true,
   remove: (_installed, o) => {
     // 서버는 .web.json의 pid가 자기가 아니면 1분 안에 스스로 끝난다. 기다리지 않고 끝나게 하려고 pid만 지운다.
     // 적지 못해도(읽기 전용, 다른 프로그램이 파일을 잡았다) 나머지 제거는 이어 간다: 서버는 muwi 명령이 없어진 것을 보고 2분 안에 끝난다

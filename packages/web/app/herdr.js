@@ -73,6 +73,8 @@ export async function ready() {
     const leave = () => {
       events?.close();
       events = null;
+      // 처음 붙기 전에 가렸어도, 다시 보이면 그동안 바뀐 기록과 서버의 판을 본다
+      first = false;
     };
     document.addEventListener("visibilitychange", () => (document.visibilityState === "hidden" ? leave() : listen()));
     if (document.visibilityState !== "hidden") listen();

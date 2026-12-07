@@ -163,7 +163,8 @@ function cmdWrapper(roots: string[]): string {
   ].join('\r\n');
 }
 
-function isOurWrapper(file: string): boolean {
+/** setup이 넣은 명령 파일인가 (그 자리에 다른 프로그램이 있으면 setup은 넣지 않고 건드리지도 않는다). 웹 보기도 이것만 실행한다 */
+export function isOurWrapper(file: string): boolean {
   try {
     const text = fs.readFileSync(file, 'utf8');
     return text.includes(WRAPPER_MARK) || text.includes(CMD_MARK);
@@ -346,13 +347,18 @@ export function removeSetup(dir: string, log: (line: string) => void = () => {})
   // 경로가 맞지 않으면 적어 둔 패키지 이름으로 찾는다
   const loaded = views();
   const paths = pluginPaths().views;
+  const removed = new Set<(typeof loaded)[number]>();
   for (const v of install.views ?? []) {
     if (!v.installed) continue;
     const i = paths.indexOf(v.path);
     const view = i >= 0 ? loaded[i] : v.package ? loaded.find(x => x.package === v.package) : undefined;
-    if (view?.remove) view.remove(v.installed, { dir, log });
-    else log(`보기를 불러오지 못해서 그 보기가 넣은 것은 빼지 못했어요: ${v.path}`);
+    if (view?.remove) {
+      view.remove(v.installed, { dir, log });
+      removed.add(view);
+    } else log(`보기를 불러오지 못해서 그 보기가 넣은 것은 빼지 못했어요: ${v.path}`);
   }
+  // 적혀 있지 않아도 늘 빼는 보기 (그 보기가 없던 판에서 올리고 setup을 다시 하지 않았다)
+  for (const view of loaded) if (view.removeAlways && view.remove && !removed.has(view)) view.remove({}, { dir, log });
   for (const [id, done] of Object.entries(install.tools ?? {})) removeTool(id, done);
   fs.rmSync(installFile(dir), { force: true });
   log('muwi setup으로 넣은 것을 뺐어요. 기록 폴더는 그대로 있어요.');
