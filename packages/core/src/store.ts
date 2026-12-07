@@ -94,7 +94,7 @@ export type EventBody =
   /** agent: 서브에이전트가 읽었으면 그 id. node·attempt: 읽을 때 하고 있던 노드 (없으면 어느 노드도 하고 있지 않았다) */
   | ({ type: 'skill'; skill: string; via: 'tool' | 'file'; carried?: boolean; agent?: string } & Where)
   /** 서브에이전트가 시작하고 끝난 것. 훅이 적는다. node·attempt: 뜰 때 그 세션이 하고 있던 노드 (그 노드를 도운 것으로 본다) */
-  | ({ type: 'agent'; agent: string; what: 'start' | 'stop'; kind?: string } & Where)
+  | ({ type: 'agent'; agent: string; what: 'start' | 'stop'; kind?: string; late?: boolean } & Where)
   /**
    * 노드를 맡길 새 세션을 띄웠다 (muwi run). id: 이번에 띄운 것의 이름표 (뜬 세션이 환경 변수로 받는다).
    * terminal: 터미널 연결이 알려 준 주소, from: 띄운 쪽의 터미널 (맡은 세션이 muwi tell로 알릴 곳), task: 그 세션에 맡긴 말

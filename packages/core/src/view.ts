@@ -327,8 +327,9 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     } else if (e.type === 'agent') {
       seenAgents.add(e.agent);
       if (e.kind) kinds.set(e.agent, e.kind);
-      // 늦게 본 서브에이전트(guess)는 언제 떴는지 몰라서 그 노드를 도왔다고 하지 않는다 (그 서브에이전트가 읽은 skill은 확실하지 않다고 붙는다)
-      if (e.what === 'start' && !e.guess) find(e.node, e.attempt)?.helpers.add(e.agent);
+      // 늦게 본 서브에이전트(late)는 언제 떴는지 몰라서 그 노드를 도왔다고 하지 않는다 (그 서브에이전트가 읽은 skill은 확실하지 않다고 붙는다).
+      // 세션이 노드 여럿을 동시에 하는 중에 뜬 서브에이전트(guess)는 제때 뜬 것이라 센다
+      if (e.what === 'start' && !e.late) find(e.node, e.attempt)?.helpers.add(e.agent);
     } else if (e.type === 'join') {
       if (e.session) joined.add(e.session);
     } else if (e.type === 'spawn') {
@@ -367,7 +368,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
       const spentMs = d.spent + (running ? Math.max(0, until - d.openFrom!) : 0);
       if (running) spans.push([d.openFrom!, Math.max(d.openFrom!, until)]);
       const own = [...new Set(d.doers.map(x => x.agent).filter((x): x is string => Boolean(x)))];
-      const helped = [...d.helpers].filter(id => !owners.has(id));
+      // 세션 자신의 시작으로 적었지만 그 서브에이전트의 시작이었을 수도 있다(maybe): 도운 쪽으로 보인다
+      const helped = [...new Set([...d.helpers, ...d.doers.flatMap(x => (x.agent ? [] : (x.maybe ?? [])))])].filter(id => !owners.has(id));
       let who: Actor | undefined;
       if (owner) {
         // 서브에이전트가 직접 시작했으면 서브에이전트의 것. 세션이 시작해 놓고 서브에이전트를 띄운 경우는,

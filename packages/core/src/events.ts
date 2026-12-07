@@ -210,6 +210,19 @@ const KEYWORDS = new Set(['do', 'then', 'else', 'elif', '{', '!']);
 /** muwi 앞의 낱말들이 그 명령을 muwi로 실행하나: 위 낱말, 그 옵션(-y, -I{})과 짧은 옵션의 값(env -u X, nice -n 10), 변수 주기(MUWI_WORK=…), 시간(timeout 10s) */
 const leadsTo = (words: string[]) =>
   words.every((w, i) => LEADS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w.startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(w) || (i > 0 && /^-[A-Za-z]$/.test(words[i - 1]) && LEADS.has(words[0])));
+/** muwi 앞의 xargs가 인자를 채우는 자리 표시 (-I %, -I%, -J %, --replace=%, --replace·-i는 {}). 없으면 undefined */
+function xargsFills(words: string[]): string | undefined {
+  const at = words.indexOf('xargs');
+  if (at < 0) return undefined;
+  for (let i = at + 1; i < words.length; i++) {
+    const w = words[i];
+    const glued = /^-[IJ](.+)$/.exec(w) ?? /^--replace=(.+)$/.exec(w);
+    if (glued) return glued[1];
+    if ((w === '-I' || w === '-J') && words[i + 1] !== undefined) return words[i + 1];
+    if (w === '-i' || w === '--replace') return '{}';
+  }
+  return undefined;
+}
 /** 셸을 새로 띄워 명령 글을 실행한다 (sh -c '…', bash -lc "…"). 그 글도 읽는다 */
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
 /**
@@ -249,10 +262,12 @@ function scanStarts(command: string, exported: string | undefined, at: { joins: 
   /** 목록을 글자로 적은 반복문의 변수 (for w in a b). 목록을 알 수 없으면 null */
   const loops = new Map<string, string[] | null>();
   /** 값을 명령에서 알 수 있으면 그 값들 (반복문 변수면 목록), 알 수 없으면 null */
+  /** 이 단순 명령의 xargs가 채우는 자리 표시 (-I %, -J %, --replace=%, -i는 {}) */
+  let filled: string | undefined;
   const values = (v: string): string[] | null => {
     const ref = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(v);
     if (ref && loops.get(ref[1])) return loops.get(ref[1])!;
-    return unknown(v) ? null : [v];
+    return unknown(v) || (filled !== undefined && v.includes(filled)) ? null : [v];
   };
   for (const all of simpleCommands(command)) {
     // 반복문·조건문의 낱말 뒤가 명령이다 (do for n in …, then export …)
@@ -288,6 +303,7 @@ function scanStarts(command: string, exported: string | undefined, at: { joins: 
     if (words[0] === 'unset' && words.includes('MUWI_WORK')) exported = undefined;
     const atMuwi = words.findIndex(w => w === 'muwi' || w.endsWith('/muwi'));
     if (atMuwi < 0 || !leadsTo(words.slice(0, atMuwi))) continue;
+    filled = xargsFills(words.slice(0, atMuwi));
     const pos: string[] = [];
     let flag: string | undefined;
     let sub = false;
@@ -423,6 +439,8 @@ export type Happened = {
        * 뒤에서 도는 서브에이전트가 앞에서 띄운 서브에이전트는 background에 없다. 부모가 돌면 그 서브에이전트도 돈다
        */
       parentOf?: (agent: string) => string | undefined;
+      /** 차례 끝의 목록에 넣지 않는 종류로 떴고 끝났다고 적히지 않았다 (Claude Code의 teammate) */
+      unlisted?: (agent: string) => boolean;
     }
   /** 세션이 끝났다 (도구를 닫았거나 /clear) */
   | { kind: 'session-end' }
@@ -563,8 +581,10 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 도는 서브에이전트는 표시 시각을 새로 한다 (셸·읽기 없이 오래 도는 서브에이전트를 12시간 뒤에 끝난 것으로 보지 않게). 끝난 뒤로 간 명령이 남긴 시작도 버린다
     if (h.kind === 'turn-end' && h.background) {
       const listed = new Set(h.background.map(agentName));
+      // 목록에 있는 서브에이전트는 표시가 오래돼 믿지 않게 됐어도(셸·읽기 없이 12시간 넘게 돈다) 시각을 새로 한다
+      for (const a of listed) refreshAgent(dir, key, a);
       const alive = (a: string, depth = 0): boolean => {
-        if (listed.has(a)) return true;
+        if (listed.has(a) || h.unlisted?.(a)) return true;
         const parent = depth < 8 ? h.parentOf?.(a) : undefined;
         return parent !== undefined && alive(agentName(parent), depth + 1);
       };
@@ -635,7 +655,9 @@ function agentStarted(dir: string, key: string, agent: string, kind: string | un
   if (!session.work || !plan) return;
   const now = whereNow(plan, session);
   const where = late && now.node ? { ...now, guess: true } : now;
-  appendEvent(dir, session.work, { type: 'agent', agent, what: 'start', ...(kind ? { kind } : {}), ...where }, key);
+  // late: 언제 떴는지 모른다 (그 노드를 도왔다고 세지 않는다). guess는 어느 노드인지 확실하지 않다는 뜻이라 따로 적는다
+  // (세션이 노드 여럿을 동시에 하는 중에 제때 뜬 서브에이전트도 guess가 붙는다)
+  appendEvent(dir, session.work, { type: 'agent', agent, what: 'start', ...(kind ? { kind } : {}), ...where, ...(late ? { late: true } : {}) }, key);
   const work = session.work;
   if (where.node) touchSession(dir, key, old => (old?.agents?.[agent]?.own ? {} : { agents: { ...(old?.agents ?? {}), [agent]: { work, ...where, own: false } } }), env);
 }

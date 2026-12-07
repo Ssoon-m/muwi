@@ -69,7 +69,11 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   const unsure = Boolean(first?.agent) && new Set(candidates.flatMap(s => (s.agent && s.work === first.work ? [s.agent] : []))).size > 1;
   const pending = unsure ? first : candidates.find(s => s.work === ANY_WORK || takeStarting(s.file));
   const hooked = pending?.agent;
-  const maybe = hooked ? [...new Set(candidates.flatMap(s => (s.agent && s.agent !== hooked ? [s.agent] : [])))] : [];
+  // 세션 자신의 항목을 썼는데 같은 자리에 서브에이전트의 항목도 있으면, 이 명령이 그 서브에이전트의 것이었을 수 있다
+  // (세션 자신의 시작 명령은 앞 명령이 오래 걸리거나 권한 확인을 기다려 아직 실행되지 않았다). 세션의 것으로 적고 그 서브에이전트들을 함께 적어 둔다
+  const maybe = hooked
+    ? [...new Set(candidates.flatMap(s => (s.agent && s.agent !== hooked ? [s.agent] : [])))]
+    : pending ? [...new Set(candidates.flatMap(s => (s.agent && s.work === pending.work ? [s.agent] : [])))] : [];
   const declared = status === 'doing' && o.sub && !hooked;
 
   const plan = withLock(workDir(dir, work), () => {

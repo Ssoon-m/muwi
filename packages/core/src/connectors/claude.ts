@@ -91,6 +91,20 @@ export function runningParent(transcript: string, agent: string): string | undef
   }
 }
 
+/**
+ * 차례 끝의 뒤에서 도는 일 목록에 넣지 않는 종류로 떴고 끝났다고 적히지 않았나. Claude Code의 teammate(taskKind in_process_teammate)는
+ * 일의 id가 서브에이전트의 id와 달라서 목록에 없다. teammate의 meta.json에는 끝났다는 표시가 남지 않는다: 그 teammate는 끝을 알리는 훅,
+ * 세션의 끝, 12시간 소식 없음으로 끝난다
+ */
+export function unlistedAgent(transcript: string, agent: string): boolean {
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${agent}.meta.json`), 'utf8'));
+    return meta?.taskKind === 'in_process_teammate' && meta.finished !== true && meta.stoppedByUser !== true;
+  } catch {
+    return false;
+  }
+}
+
 /** Claude Code 훅 입력 → 공통 사건. 코어가 볼 일이 아니면 null */
 export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv = process.env): Happened | null {
   if (payload == null || typeof payload !== 'object') return null;
@@ -130,7 +144,7 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
   // 세션이 말을 시작하거나 마칠 때 끊겨 끝난 서브에이전트를 대화 기록으로 알아본다
   const transcript = !agent && typeof payload.transcript_path === 'string' && payload.transcript_path.endsWith('.jsonl') ? payload.transcript_path : undefined;
   const ended = transcript ? { endedAgent: (id: string) => interruptedAgent(transcript, id) } : {};
-  const nested = transcript ? { parentOf: (id: string) => runningParent(transcript, id) } : {};
+  const nested = transcript ? { parentOf: (id: string) => runningParent(transcript, id), unlisted: (id: string) => unlistedAgent(transcript, id) } : {};
   if (event === 'UserPromptSubmit') return { ...who, ...ended, kind: 'prompt' };
   if (event === 'Stop') {
     // 그때 뒤에서 도는 일 (서브에이전트는 그 id가 훅의 agent_id다). 알려 주지 않는 판이면 모른다

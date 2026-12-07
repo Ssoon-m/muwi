@@ -196,6 +196,22 @@ test('세션이 직접 하는 노드에서 서브에이전트가 잠깐 떠도 �
   assert.deepEqual([(start as any).node, (start as any).attempt, (start as any).guess], ['branch', 1, undefined]);
 });
 
+test('노드 여럿을 동시에 하는 중에 제때 뜬 서브에이전트는 그 노드를 도운 것으로 센다 (늦게 본 것만 뺀다)', () => {
+  const s = setup([{ id: 'a' }, { id: 'b', run: 'subagent' }]);
+  at(1); s.node('a', 'doing', 'lead');
+  at(2); s.node('b', 'doing', 'lead');
+  at(3); s.sub.start('A');
+  at(4); s.sub.stop('A'); s.node('b', 'done', 'lead');
+  const b = s.of('b');
+  assert.deepEqual([b.who?.kind, b.offPlan, b.who?.agents.map(x => x.id)], ['subagent', undefined, ['A']]);
+  // 늦게 본 서브에이전트(뜬 훅 없이 처음 본 명령)는 언제 떴는지 몰라서 세지 않는다
+  const t = setup([{ id: 'c', run: 'subagent' }]);
+  at(1); t.node('c', 'doing', 'lead');
+  at(2); t.sub.runs('L', 'ls');
+  at(3); t.node('c', 'done', 'lead');
+  assert.deepEqual([t.of('c').who?.kind, t.of('c').who?.agents.map(x => x.id)], ['me', []]);
+});
+
 test('같은 쪽이 노드 여러 개를 동시에 하고 있으면 가장 늦게 시작한 노드에 적고, 확실하지 않다고 표시한다', () => {
   const s = setup([{ id: 'a' }, { id: 'b' }]);
   at(1); s.node('a', 'doing', 'lead');
@@ -306,6 +322,10 @@ test('명령에서 노드 시작을 읽는다', () => {
   assert.deepEqual(nodeStartsIn('env -u X muwi node a start'), [{ node: 'a' }]);
   assert.deepEqual(nodeStartsIn('stdbuf -oL muwi node a start; caffeinate -i muwi node b start --work w; nice -n 10 muwi node c start'), [{ node: 'a' }, { node: 'b', work: 'w' }, { node: 'c', joined: 'w' }]);
   assert.deepEqual(nodeStartsIn('grep -e muwi node a start'), []);
+  // xargs가 채우는 자리 표시는 모르는 값이다
+  for (const c of ['ls | xargs -I % muwi node a start --work %', 'ls | xargs -I% muwi node a start --work %', 'ls | xargs --replace=@ muwi node a start --work @', 'ls | xargs -i muwi node a start --work {}']) {
+    assert.deepEqual(nodeStartsIn(c), [{ node: 'a', anyWork: true }], c);
+  }
   // 한 명령으로 여러 작업의 노드를 시작한다. --work는 그 시작의 것만 본다
   assert.deepEqual(nodeStartsIn('muwi node check start --sub --work a; muwi node check start --sub --work b && muwi node impl start'), [
     { node: 'check', work: 'a' },
@@ -1724,6 +1744,48 @@ test('서브에이전트가 셸에서 떼어 낸(&, nohup) 명령의 시작은 �
   s.hook({ hook_event_name: 'PostToolUseFailure', ...call, tool_use_id: 'tuD', agent_id: 'agC' }, 'after');
   s.hook({ hook_event_name: 'PostToolUse', ...call, tool_use_id: 'tuE', agent_id: undefined }, 'after');
   assert.deepEqual(starting(s.dir, 'lead'), []);
+});
+
+test('세션 자신의 시작 명령이 아직 실행되지 않았는데 서브에이전트가 같은 노드를 시작하면, 세션의 것으로 적되 그 서브에이전트를 후보로 함께 적는다 (도운 쪽으로 보인다)', () => {
+  const s = setup([{ id: 'review', run: 'subagent' }]);
+  at(1);
+  s.hook({ hook_event_name: 'UserPromptSubmit' });
+  s.hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'pnpm test && muwi node review start' }, tool_use_id: 'tuS' }, 'command');
+  s.sub.start('A');
+  s.hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'muwi node review start' }, tool_use_id: 'tuA', agent_id: 'A' }, 'command');
+  assert.ok(markNode(s.dir, 'w1', 'review', 'doing', undefined, 'lead', ENV));
+  const start = readEvents(s.dir, 'w1').filter(e => e.type === 'node' && e.status === 'doing').at(-1) as { agent?: string; maybe?: string[] };
+  assert.deepEqual([start.agent, start.maybe], [undefined, ['A']]);
+  at(2); s.hook({ hook_event_name: 'Stop', background_tasks: [{ id: 'A', type: 'subagent', status: 'running', description: 'r' }] });
+  assert.deepEqual([s.of('review').quiet, s.of('review').subLive, s.of('review').who?.agents.map(x => x.id)], [undefined, true, ['A']]);
+  at(3); s.sub.stop('A');
+  assert.equal(s.of('review').quiet, 'stopped');
+});
+
+test('차례 끝의 목록에 넣지 않는 teammate는 끝났다고 적히지 않았으면 차례 끝에 끝내지 않는다. 목록에 있는 서브에이전트는 오래된 표시도 새로 한다', () => {
+  const s = setup([{ id: 'x' }]);
+  const talks = fs.mkdtempSync(path.join(os.tmpdir(), 'muwi-transcript-'));
+  const transcript = path.join(talks, 'lead.jsonl');
+  fs.writeFileSync(transcript, '{}\n');
+  const metas = path.join(talks, 'lead', 'subagents');
+  fs.mkdirSync(metas, { recursive: true });
+  fs.writeFileSync(path.join(metas, 'agent-mate-1.meta.json'), JSON.stringify({ agentType: 'mate', spawnDepth: 0, taskKind: 'in_process_teammate', teamName: 'session-x' }));
+  fs.writeFileSync(path.join(metas, 'agent-sub-1.meta.json'), JSON.stringify({ agentType: 'general-purpose', spawnDepth: 0, finished: true }));
+  const stop = (...listed: string[]) => s.hook({ hook_event_name: 'Stop', transcript_path: transcript, background_tasks: listed.map(id => ({ id, type: 'subagent', status: 'running', description: id })) });
+  at(1);
+  s.node('x', 'doing', 'lead');
+  s.sub.start('mate-1');
+  s.sub.start('sub-1');
+  s.sub.start('long-1');
+  // 셸·읽기 없이 12시간 넘게 돈 서브에이전트: 표시는 믿지 않게 됐지만 Claude Code가 돈다고 알려 준다
+  const old = new Date(Date.now() - 13 * 3600_000);
+  fs.utimesSync(path.join(s.dir, '.subagents', 'lead', 'long-1'), old, old);
+  stop('task-of-mate', 'long-1');
+  assert.deepEqual(runningAgents(s.dir, 'lead').sort(), ['long-1', 'mate-1']);
+  // 끝났다고 적힌 teammate는 끝낸다
+  fs.writeFileSync(path.join(metas, 'agent-mate-1.meta.json'), JSON.stringify({ agentType: 'mate', taskKind: 'in_process_teammate', finished: true }));
+  stop('long-1');
+  assert.deepEqual(runningAgents(s.dir, 'lead'), ['long-1']);
 });
 
 test('세션이 차례를 마칠 때 도구가 알려 준 뒤에서 도는 일 목록에 없는 서브에이전트는 끝난 것으로 적고(끝은 한 번), 끝난 서브에이전트의 명령 훅이 늦게 와도 되살리지 않는다', () => {
