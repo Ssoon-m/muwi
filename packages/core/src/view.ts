@@ -214,7 +214,8 @@ export type WorkView = {
   counts: Record<NodeStatus, number> & { total: number };
 };
 
-type Doer = { session: string | null; agent?: string; model?: string };
+/** maybe: 이 시작이 그쪽의 것일 수도 있는 다른 서브에이전트 (같은 노드를 시작하겠다고 남긴 서브에이전트가 여럿이었다) */
+type Doer = { session: string | null; agent?: string; maybe?: string[]; model?: string };
 type Draft = {
   n: number;
   startedAt?: string;
@@ -289,9 +290,12 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
         delete d.endedAt;
         if (d.openFrom === null) d.openFrom = ms(e.at);
         const last = d.doers[d.doers.length - 1];
-        if (!last || last.session !== e.session || last.agent !== e.agent) d.doers.push({ session: e.session, ...(e.agent ? { agent: e.agent } : {}), ...(e.model ? { model: e.model } : {}) });
-        // 같은 쪽이 다시 시작하면서 모델이 바뀌었으면 마지막 것
-        else if (e.model) last.model = e.model;
+        if (!last || last.session !== e.session || last.agent !== e.agent) d.doers.push({ session: e.session, ...(e.agent ? { agent: e.agent } : {}), ...(e.maybe?.length ? { maybe: [...e.maybe] } : {}), ...(e.model ? { model: e.model } : {}) });
+        else {
+          // 같은 쪽이 다시 시작하면서 모델이 바뀌었으면 마지막 것
+          if (e.model) last.model = e.model;
+          if (e.maybe?.length) last.maybe = [...new Set([...(last.maybe ?? []), ...e.maybe])];
+        }
         if (e.agent) {
           owners.add(e.agent);
           seenAgents.add(e.agent);
@@ -459,7 +463,8 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     // 서브에이전트 여럿이 같은 회차를 시작했으면(같은 노드를 나눠 맡은 리뷰어들) 그중 하나라도 돌면 멈춘 것이 아니다
     // 세션이 직접 시작한 회차는 서브에이전트가 같은 회차를 이어 시작했어도 그 세션의 것이기도 하다: 그 세션이 띄운 서브에이전트가 하나라도 돌면 멈춘 것이 아니다
     const doers = list[list.length - 1]?.doers ?? [];
-    const ownLive = doers.some(x => x.agent && x.session && sessions[x.session]?.agents?.includes(agentName(x.agent)));
+    // 그 노드를 시작한 서브에이전트가 돈다. 누구의 시작인지 모르는 후보(maybe)가 돌아도 그렇다
+    const ownLive = doers.some(x => x.agent && x.session && [x.agent, ...(x.maybe ?? [])].some(a => sessions[x.session!]?.agents?.includes(agentName(a))));
     const helperLive = doers.some(x => !x.agent && x.session && Boolean(sessions[x.session]?.agents?.length));
     const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
     if (subLive) view.subLive = true;

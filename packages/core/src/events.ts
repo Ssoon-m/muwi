@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
-import { ANY_WORK, addStarting, agentName, attach, clearAgents, dropStarting, markAgent, markBackground, readSession, recordSkill, runningAgents, settleBackground, touchSession, whereNow, type Session } from './session.ts';
+import { ANY_WORK, addStarting, agentName, attach, clearAgents, dropStarting, endedRecently, markAgent, markBackground, readSession, recordSkill, refreshAgent, runningAgents, settleBackground, touchSession, whereNow, type Session } from './session.ts';
 import { VALUED } from './kit.ts';
 import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
@@ -456,11 +456,13 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
 
   // 뜬 것을 놓친 서브에이전트가 있다 (muwi를 업데이트하기 전에 떴다, 다시 연 세션에서 표시가 지워진 뒤에도 돈다).
   // 그 서브에이전트의 훅(셸 명령, 파일 읽기, muwi 명령)을 처음 보면 뜬 것으로 적는다. 이미 적혀 있으면 표시의 시각만 새로 한다 (오래 소식이 없는 표시는 믿지 않는다).
-  // 명령이 끝난 뒤의 훅으로는 적지 않는다: 그 명령 앞에서 이미 봤고, 멈춘 서브에이전트의 끊긴 명령이 늦게 알려 와도 되살리지 않게
+  // 명령이 끝난 뒤의 훅으로는 적지 않는다: 그 명령 앞에서 이미 봤고, 멈춘 서브에이전트의 끊긴 명령이 늦게 알려 와도 되살리지 않게.
+  // 방금 끝난 서브에이전트도 다시 적지 않는다: 끝나기 직전에 띄운 훅이 끝(TaskStop 등) 뒤에 처리될 수 있다.
+  // 시각을 새로 할 때는 표시를 만들지 않는다 (확인과 새로 하기 사이에 끝났을 수 있다)
   const afterwards = h.kind === 'after-command' || h.kind === 'after-batch' || h.kind === 'interrupted';
   if (agent && key && h.kind !== 'subagent-start' && h.kind !== 'subagent-end' && !afterwards) {
-    if (!runningAgents(dir, key).includes(agentName(agent))) agentStarted(dir, key, agent, undefined, { tool: h.tool, hooked: nowIso() }, env, true);
-    else markAgent(dir, key, agent, true);
+    if (runningAgents(dir, key).includes(agentName(agent))) refreshAgent(dir, key, agent);
+    else if (!endedRecently(dir, key, agent)) agentStarted(dir, key, agent, undefined, { tool: h.tool, hooked: nowIso() }, env, true);
   }
   if (h.kind === 'agent-seen') return {};
 
@@ -559,7 +561,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
         return parent !== undefined && alive(agentName(parent), depth + 1);
       };
       for (const a of runningAgents(dir, key)) {
-        if (alive(a)) markAgent(dir, key, a, true);
+        if (alive(a)) refreshAgent(dir, key, a);
         else agentEnded(dir, key, a, undefined, patch, env);
       }
       settleBackground(dir, key, new Set(h.background));

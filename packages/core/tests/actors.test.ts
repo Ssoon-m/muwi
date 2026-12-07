@@ -656,6 +656,26 @@ test('서브에이전트가 하는 노드: 서브에이전트가 끝나기 전�
   assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], [undefined, true]);
 });
 
+test('같은 노드를 시작하겠다고 남긴 서브에이전트가 여럿이면 누구의 시작인지 모른다: 후보를 함께 적고, 그중 하나라도 돌면 멈춤이 아니다 (먼저 남긴 쪽이 거절됐거나 먼저 끝나도)', () => {
+  for (const aRuns of [false, true]) {
+    const s = setup([{ id: 'x', run: 'subagent' }]);
+    at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.sub.start('agA'); s.sub.start('agB');
+    // A가 먼저 남겼지만 권한 확인을 기다리는 사이 B가 먼저 실행한다
+    at(2); s.sub.runs('agA', 'muwi node x start --sub --work w1'); s.sub.runs('agB', 'muwi node x start --sub --work w1');
+    assert.ok(markNode(s.dir, s.work, 'x', 'doing', undefined, 'lead', ENV, { sub: true }));
+    const start = readEvents(s.dir, s.work).findLast(e => e.type === 'node' && e.status === 'doing') as { agent?: string; maybe?: string[] };
+    assert.deepEqual([start.agent, start.maybe], ['agA', ['agB']]);
+    // A는 거절됐거나(aRuns false) 뒤늦게 실행했다
+    if (aRuns) assert.ok(markNode(s.dir, s.work, 'x', 'doing', undefined, 'lead', ENV, { sub: true }));
+    // A가 먼저 끝났다. 실제로 시작한 B는 아직 돈다
+    at(3); s.hook({ hook_event_name: 'Stop' }); s.sub.stop('agA');
+    assert.deepEqual([s.of('x').quiet, s.of('x').subLive, s.view().state], [undefined, true, 'doing'], String(aRuns));
+    // B도 끝났는데 노드를 끝내지 않았다: 그때는 멈춘 것이다
+    at(4); s.sub.stop('agB');
+    assert.deepEqual([s.of('x').quiet, s.of('x').subLive], ['stopped', undefined], String(aRuns));
+  }
+});
+
 test('서브에이전트가 다른 작업의 노드를 맡아도(--work), 그 서브에이전트가 끝나기 전에는 멈춤이 아니다', () => {
   const s = setup([{ id: 'main' }]);
   writePlan(s.dir, { work: 'w2', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), nodes: [{ id: 'x', title: 'x', after: [], status: 'todo' }] });
@@ -1098,6 +1118,25 @@ test('TaskStop으로 멈춘 서브에이전트의 끝 훅(SubagentStop)이 뒤�
   assert.deepEqual(what, ['start', 'stop']);
 });
 
+test('끝난 서브에이전트의 훅이 끝 뒤에 늦게 처리돼도 다시 뜬 것으로 적지 않고, 차례 끝의 목록도 표시를 만들지 않는다. 다시 뜨는 훅(이어 시켰다)은 적는다', () => {
+  const s = setup([{ id: 'main' }]);
+  at(1); s.node('main', 'doing', 'lead'); s.sub.start('ag1');
+  s.hook({ hook_event_name: 'PostToolUse', tool_name: 'TaskStop', tool_input: { task_id: 'ag1' }, tool_response: {} });
+  // 멈추기 직전에 띄운 훅이 늦게 처리된다
+  at(2); s.sub.runs('ag1', 'ls'); s.sub.reads('ag1', 'muwi');
+  assert.deepEqual(runningAgents(s.dir, 'lead'), []);
+  // 차례 끝의 목록을 만든 뒤에 끝났다: 목록에 있어도 표시를 다시 만들지 않는다
+  s.hook({ hook_event_name: 'Stop', background_tasks: [{ id: 'ag1', type: 'subagent', status: 'running', description: 'r' }] });
+  assert.deepEqual(runningAgents(s.dir, 'lead'), []);
+  assert.ok(!s.of('main').subLive);
+  const what = () => readEvents(s.dir, s.work).filter(e => e.type === 'agent').map(e => `${(e as { what: string }).what}:${(e as { agent: string }).agent}`);
+  assert.deepEqual(what(), ['start:ag1', 'stop:ag1']);
+  // 끝난 서브에이전트를 이어 시켰다 (같은 id로 다시 뜬다)
+  at(3); s.sub.start('ag1');
+  assert.deepEqual(runningAgents(s.dir, 'lead'), ['ag1']);
+  assert.deepEqual(what(), ['start:ag1', 'stop:ag1', 'start:ag1']);
+});
+
 test('뜬 것을 늦게 본 서브에이전트는 그 노드를 도운 서브에이전트로 세지 않는다', () => {
   const s = setup([{ id: 'q' }]);
   at(1); s.node('q', 'doing', 'lead');
@@ -1172,6 +1211,17 @@ test('tool.sh: 서브에이전트의 명령은 muwi와 start가 함께 들어 �
   assert.equal(passes('claude', main('"$HOME/.local/bin/muwi" node rev start')), true);
   assert.equal(passes('claude', main('muwi\tnode rev start')), true);
   assert.equal(passes('claude', main('cd "/x/muwi" && pnpm test')), false);
+  // 작은따옴표 친 muwi 경로, muwi 바로 뒤의 줄 이음, 옛 꼴의 탭
+  assert.equal(passes('claude', main("'/usr/local/bin/muwi' node rev start")), true);
+  assert.equal(passes('claude', main('muwi \\\n  node rev start')), true);
+  assert.equal(passes('claude', main('muwi start\trev')), true);
+  assert.equal(passes('claude', main("cd '/x/muwi' && pnpm start")), false);
+  // 긴 명령(체크리스트를 적는 heredoc)도 금방 거른다 (sh의 패턴은 되짚느라 길이의 세제곱으로 느려졌다: 7KB에 수십 초)
+  const list = Array.from({ length: 300 }, (_, i) => `- muwi node r${i} done "ok"`).join('\n');
+  const began = Date.now();
+  assert.equal(passes('claude', main(`cat > plan.md <<EOF\n${list}\nEOF\necho restart`)), false);
+  assert.equal(passes('claude', main(`cat > plan.md <<EOF\n${list}\nEOF\nmuwi node zz start`)), true);
+  assert.ok(Date.now() - began < 3000, `${Date.now() - began}ms`);
   // Cursor가 Claude Code의 훅을 돌린 것은 Cursor 커넥터가 본다
   assert.equal(passes('claude', { ...bash('ls'), cursor_version: '1.0', agent_id: undefined, subagent_id: 'agC' }), false);
   // Cursor는 서브에이전트 id를 subagent_id로 준다
@@ -1204,6 +1254,12 @@ test('tool.sh claude after: 명령이 끝난 뒤·한 묶음이 끝난 뒤·차�
   assert.equal(passes(done), true);
   assert.equal(passes(batch), true);
   assert.equal(passes(interrupt), true);
+  // 명령 하나가 끝난 것은 그 명령이 남긴 항목이 있을 때만 (다른 명령의 항목이 오래 남아 있어도 셸 명령마다 node를 띄우지 않는다).
+  // 명령의 출력에 든 id(따옴표가 \"로 온다)는 보지 않는다
+  assert.equal(passes({ ...done, tool_use_id: 'tu2', tool_input: { command: 'ls' } }), false);
+  assert.equal(passes({ ...done, tool_use_id: 'tu2', tool_response: { stdout: '{"tool_use_id":"tu1"}' } }), false);
+  assert.equal(passes({ ...done, hook_event_name: 'PostToolUseFailure' }), true);
+  assert.equal(passes({ ...done, hook_event_name: 'PostToolUseFailure', tool_use_id: 'tu2' }), false);
   // 다른 세션의 것은 상관없다
   assert.equal(passes({ ...batch, session_id: 's2' }), false);
 });

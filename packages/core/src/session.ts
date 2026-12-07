@@ -105,6 +105,34 @@ export const AGENT_TTL_MS = 12 * 3_600_000;
 const recent = (file: string, now = Date.now()) => now - fs.statSync(file).mtimeMs < AGENT_TTL_MS;
 
 /**
+ * 끝난 서브에이전트의 표시(.ended/<id>)를 이만큼 둔다. 그 서브에이전트가 끝나기 직전에 띄운 훅은 따로 도는 프로세스라 끝(TaskStop, SubagentStop,
+ * 차례 끝의 목록) 뒤에 처리될 수 있다. 그 훅이 끝난 서브에이전트를 처음 보는 서브에이전트로 보고 다시 뜬 것으로 적지 않게 한다.
+ * 짧게 둔다: 끝난 서브에이전트를 이어 시키면(같은 id) 그동안은 뜨는 훅(SubagentStart)으로만 다시 적힌다
+ */
+export const ENDED_MS = 2 * 60_000;
+const ENDED = '.ended';
+const endedFile = (dir: string, key: string, agent: string) => path.join(agentsDir(dir, key), ENDED, fileName(agent));
+
+/** 그 서브에이전트가 방금 끝났는가 (끝난 뒤 ENDED_MS 안) */
+export function endedRecently(dir: string, key: string, agent: string, now = Date.now()): boolean {
+  try {
+    return now - fs.statSync(endedFile(dir, key, agent)).mtimeMs < ENDED_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** 도는 서브에이전트의 표시 시각만 새로 한다. 표시가 없으면(그사이 끝났다) 만들지 않는다 */
+export function refreshAgent(dir: string, key: string, agent: string) {
+  try {
+    const now = new Date();
+    fs.utimesSync(path.join(agentsDir(dir, key), fileName(agent)), now, now);
+  } catch {
+    // 끝났거나 다음 사건에서 다시 한다
+  }
+}
+
+/**
  * 그 세션의 서브에이전트가 떴다(up) 또는 끝났다. 뜬 것을 새로 적었으면 true다. 이미 돌고 있다고 적혀 있었으면 시각만 새로 하고 false
  * (같은 서브에이전트의 첫 훅이 동시에 와도 뜬 것을 한 번만 적게). 끝난 것은 표시가 있었으면 true (끝을 두 번 알려도 한 번만 적게).
  * 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다)
@@ -113,6 +141,22 @@ export function markAgent(dir: string, key: string, agent: string, up: boolean):
   const file = path.join(agentsDir(dir, key), fileName(agent));
   try {
     if (!up) {
+      // 끝난 것을 잠시 적어 둔다 (늦게 처리된 그 서브에이전트의 훅이 다시 뜬 것으로 적지 않게). 오래된 것은 치운다
+      try {
+        const ended = path.join(agentsDir(dir, key), ENDED);
+        fs.mkdirSync(ended, { recursive: true });
+        fs.writeFileSync(path.join(ended, fileName(agent)), nowIso() + '\n');
+        const now = Date.now();
+        for (const name of fs.readdirSync(ended)) {
+          try {
+            if (now - fs.statSync(path.join(ended, name)).mtimeMs >= ENDED_MS) fs.rmSync(path.join(ended, name), { force: true });
+          } catch {
+            // 다른 쪽이 치웠다
+          }
+        }
+      } catch {
+        // 적지 못하면 늦은 훅이 다시 뜬 것으로 적을 수 있을 뿐이다
+      }
       // 지운 쪽만 true다 (끝을 알리는 훅 둘이 동시에 와도 끝은 한 번만 적힌다).
       // 빈 세션 폴더는 여기서 지우지 않는다: 다른 서브에이전트가 막 폴더를 만들고 파일을 쓰려는 참일 수 있다. 세션이 끝날 때와 board가 치운다
       try {
@@ -122,6 +166,8 @@ export function markAgent(dir: string, key: string, agent: string, up: boolean):
         return false;
       }
     }
+    // 다시 떴다 (끝난 서브에이전트를 이어 시켰다): 끝난 표시를 지운다
+    fs.rmSync(endedFile(dir, key, agent), { force: true });
     // 폴더를 만든 순간 board가 오래된 빈 폴더로 보고 지웠을 수 있다: 한 번 더 만든다
     for (let tries = 0; ; tries++) {
       fs.mkdirSync(path.dirname(file), { recursive: true });

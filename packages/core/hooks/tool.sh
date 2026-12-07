@@ -73,18 +73,15 @@ command_text() {
 }
 # 노드를 시작할 수 있는 명령인가: 명령 낱말 muwi 뒤에 node와 낱말 start가 있다 (muwi node <id> start), 또는 옛 꼴 muwi start.
 # 경로의 muwi(cd ~/work/muwi && pnpm start)는 아니다: muwi 바로 뒤에 빈칸이 와야 한다. 글자에 붙은 start(restart, startingKey)도 아니다.
-# 명령은 JSON 그대로라 탭은 \t, 따옴표는 \"로 온다: 탭 뒤의 낱말("muwi\tnode", 줄 이음 뒤의 start)과 따옴표 친 경로("$HOME/.local/bin/muwi" node …)도 본다
+# 명령은 JSON 그대로라 탭은 \t, 따옴표는 \"로, 줄 이음은 \\\n으로 온다: 탭 뒤의 낱말("muwi\tnode", 줄 이음 뒤의 start),
+# 따옴표 친 경로("$HOME/.local/bin/muwi" node …, '/usr/local/bin/muwi' node …), muwi 바로 뒤의 줄 이음도 본다.
+# sh의 패턴(*…*…*)은 긴 명령(체크리스트를 적는 heredoc, 이어 붙인 muwi 명령)에서 되짚느라 길이의 세제곱으로 느려진다:
+# muwi와 start가 함께 든 명령만 grep -E(되짚지 않는다)로 한 번 본다. 바이트로 본다 (로캘이 바이트를 글자로 읽지 못해도 실패하지 않게)
+START_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+(.*node.*([^A-Za-z0-9_]|\\[nt])start([^A-Za-z0-9_]|$)|start([ 	]|\\t))'
 starts() {
-  case "$1" in
-    *muwi[' 	']*node*[!A-Za-z0-9_]start | *muwi[' 	']*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
-    *muwi[' 	']*node*'\'[nt]start | *muwi[' 	']*node*'\'[nt]start[!A-Za-z0-9_]*) return 0 ;;
-    *muwi'\t'*node*[!A-Za-z0-9_]start | *muwi'\t'*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
-    *muwi'\t'*node*'\'[nt]start | *muwi'\t'*node*'\'[nt]start[!A-Za-z0-9_]*) return 0 ;;
-    *muwi'\"'[' 	']*node*[!A-Za-z0-9_]start | *muwi'\"'[' 	']*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
-    *muwi'\"\t'*node*[!A-Za-z0-9_]start | *muwi'\"\t'*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
-    *muwi[' 	']start[' 	']* | *muwi'\t'start[' 	']* | *muwi'\"'[' 	']start[' 	']*) return 0 ;;
-  esac
-  return 1
+  case "$1" in *muwi*) ;; *) return 1 ;; esac
+  case "$1" in *start*) ;; *) return 1 ;; esac
+  printf '%s\n' "$1" | LC_ALL=C grep -Eq "$START_RE"
 }
 # 그 세션에 "곧 시작한다"가 남아 있는가 (Claude Code만). 없으면 명령이 끝난 뒤에 버리거나 뒤로 간 것으로 적을 것이 없다.
 # 세션 id는 Claude Code가 빈칸 없이 주는 "session_id":"…"에서 찾는다 (못 찾으면 sed로 찾는다)
@@ -100,11 +97,30 @@ pending() {
   # JSON으로 이스케이프된 글자(\", \u…)가 든 id는 글자로 읽은 것이 틀릴 수 있다: muwi가 JSON으로 다시 읽는다
   case "$s" in *'\'*) return 0 ;; esac
   name "$s"
-  for f in "${MUWI_DIR:-$HOME/.muwi}/.subagents/$n/.starting/"*; do
-    [ -e "$f" ] && return 0
+  folder="${MUWI_DIR:-$HOME/.muwi}/.subagents/$n/.starting"
+  for f in "$folder/"*; do
+    [ -e "$f" ] || return 1
     break
   done
-  return 1
+  # 명령 하나가 끝났으면(PostToolUse, PostToolUseFailure) 그 명령이 남긴 항목이 있을 때만 넘긴다: 다른 명령의 항목(뒤로 간 명령,
+  # 서브에이전트가 도는 동안의 것)이 오래 남아 있어도 셸 명령마다 Node를 띄우지 않게. 명령 id는 맨 위의 "tool_use_id" 하나다
+  # (명령과 출력 안의 따옴표는 \"로 오므로 그 안의 글은 걸리지 않는다). 하나로 찾지 못하면 넘긴다. 출력이 길어도 한 번 훑게 grep으로 찾는다
+  case "$payload" in
+    *'"hook_event_name":"PostToolUse'*)
+      u=$(printf '%s\n' "$payload" | LC_ALL=C grep -o '"tool_use_id":"[A-Za-z0-9_-]*"' | sort -u)
+      case "$u" in
+        '"tool_use_id":"'?*'"')
+          case "$u" in *"
+"*) return 0 ;; esac
+          u=${u#'"tool_use_id":"'}
+          u=${u%'"'}
+          LC_ALL=C grep -qF "\"use\":\"$u\"" "$folder/"* 2>/dev/null
+          return
+          ;;
+      esac
+      ;;
+  esac
+  return 0
 }
 case "${1:-}" in
   command | guard)

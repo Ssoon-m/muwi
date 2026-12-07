@@ -58,8 +58,12 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다.
   // 항목은 가져간다(지운다): 같은 노드를 둘이 동시에 시작해도 하나씩 가진다. 작업을 모르고 적은 항목(*)은 반복문의 다음 시작도 쓰므로 두고 쓴다
   const session = key ? readSession(dir, key) : null;
-  const pending = status === 'doing' && key ? startingFor(pendingStarts(dir, key), work, id, Boolean(o.sub)).find(s => s.work === ANY_WORK || takeStarting(s.file)) : undefined;
+  const candidates = status === 'doing' && key ? startingFor(pendingStarts(dir, key), work, id, Boolean(o.sub)) : [];
+  const pending = candidates.find(s => s.work === ANY_WORK || takeStarting(s.file));
   const hooked = pending?.agent;
+  // 같은 노드를 시작하겠다고 남긴 서브에이전트가 여럿이면 이 명령이 그중 누구의 것인지 모른다 (명령은 남긴 순서대로 실행되지 않는다:
+  // 앞의 것이 권한 확인을 기다리거나 앞 명령이 오래 걸린다). 먼저 남긴 쪽의 것으로 적고, 나머지도 함께 적어 둔다 (그중 하나라도 돌면 멈춤이 아니다)
+  const maybe = hooked ? [...new Set(candidates.flatMap(s => (s.agent && s.agent !== hooked ? [s.agent] : [])))] : [];
   const declared = status === 'doing' && o.sub && !hooked;
 
   const plan = withLock(workDir(dir, work), () => {
@@ -97,7 +101,7 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
         ...(o.why ? { why: o.why } : {}),
         // 시작할 때의 모델을 노드에 적어 둔다. 세션이 도중에 모델을 바꿔도 앞에서 한 노드의 기록은 그대로 남는다.
         // 서브에이전트는 세션과 다른 모델을 쓸 수 있어서 세션의 모델로 적지 않는다
-        ...(status === 'doing' ? { ...(agent ? { agent } : {}), ...(declared ? { declared: true } : {}), seen: Boolean(session?.hooked), ...(!agent && session?.model ? { model: session.model } : {}) } : {}),
+        ...(status === 'doing' ? { ...(agent ? { agent } : {}), ...(maybe.length ? { maybe } : {}), ...(declared ? { declared: true } : {}), seen: Boolean(session?.hooked), ...(!agent && session?.model ? { model: session.model } : {}) } : {}),
       }, key, at);
     }
     return plan;
