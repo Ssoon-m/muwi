@@ -3,7 +3,8 @@
 //   훅은 ~/.claude/settings.json에 다른 도구와 같은 입구(hooks/tool.sh claude)로 두 갈래로 건다:
 //     record: SessionStart·SessionEnd, UserPromptSubmit·Stop(세션이 일하는지 기다리는지), SubagentStart/Stop, PostToolUse(Skill|Read|TaskStop)
 //     command: PreToolUse(Bash)
-//     after: PostToolUse·PostToolUseFailure·PermissionDenied(Bash): 셸 명령이 끝났거나 실패했거나 거절됐다 (그 명령이 쓰지 않은 시작을 버린다)
+//     after: 셸 명령이 끝났다 (그 명령이 쓰지 않은 시작을 버린다). PostToolUse·PostToolUseFailure·PermissionDenied(Bash): 끝났다, 실패했다, auto mode가 거절했다.
+//       PostToolBatch: 한 묶음의 도구 호출이 다 끝났다 (사람이 거절했거나 다른 훅이 막은 명령은 이것만 온다). Interrupt: 사람이 세션의 차례를 끊었다
 import fs from 'node:fs';
 import path from 'node:path';
 import { skillFromPath, type Happened, type Reply } from '../events.ts';
@@ -20,10 +21,13 @@ function entries(hookCommand: string): HookEntry[] {
     // TaskStop: 세션이 뒤에서 돌던 서브에이전트를 멈췄다. 그렇게 끝난 서브에이전트는 SubagentStop이 오지 않는다
     on('PostToolUse', 'Skill|Read|TaskStop'),
     on('PreToolUse', 'Bash', ' command'),
-    // 셸 명령이 끝났다 (실패했거나 권한 확인에서 거절돼 실행되지 않은 것도). 그 명령이 남긴 "곧 시작한다" 중 쓰지 않은 것을 버린다
+    // 셸 명령이 끝났다 (실패했거나 auto mode가 거절한 것도). 그 명령이 남긴 "곧 시작한다" 중 쓰지 않은 것을 버린다.
+    // 사람이 권한 확인에서 거절했거나 다른 훅이 막은 명령은 이 셋이 오지 않는다: 그 묶음이 끝날 때(PostToolBatch)나 차례가 끊길 때(Interrupt) 버린다
     on('PostToolUse', 'Bash', ' after'),
     on('PostToolUseFailure', 'Bash', ' after'),
     on('PermissionDenied', 'Bash', ' after'),
+    on('PostToolBatch', undefined, ' after'),
+    on('Interrupt', undefined, ' after'),
   ];
 }
 
@@ -94,9 +98,18 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
     return event === 'PreToolUse' && tool === 'Bash' ? { ...who, kind: 'before-command', command: payload.tool_input?.command, ...(use ? { use } : {}), ...(bg ? { background: true as const } : {}) } : null;
   }
   if (mode === 'after') {
+    if (event === 'PostToolBatch') {
+      const calls: any[] = Array.isArray(payload.tool_calls) ? payload.tool_calls : [];
+      const uses = calls.filter(c => c?.tool_name === 'Bash' && typeof c.tool_use_id === 'string' && c.tool_use_id).map(c => c.tool_use_id as string);
+      return uses.length ? { ...who, kind: 'after-batch', uses } : null;
+    }
+    if (event === 'Interrupt') return agent ? null : { ...who, kind: 'interrupted' };
     if (tool !== 'Bash' || !['PostToolUse', 'PostToolUseFailure', 'PermissionDenied'].includes(event)) return null;
-    // 뒤에서 돌게 띄운 명령은 띄우자마자 PostToolUse가 온다 (명령은 아직 돈다). 띄우지 못했으면(실패, 거절) 끝난 것이다
-    return { ...who, kind: 'after-command', ...(use ? { use } : {}), ...(bg && event === 'PostToolUse' ? { background: true as const } : {}) };
+    // 뒤로 간 명령은 그때 PostToolUse가 온다 (명령은 아직 돈다): 뒤에서 돌게 띄웠거나, 도는 중에 시간이 넘었거나 사람이 뒤로 보냈다 (그 일의 id가 붙는다).
+    // 띄우지 못했으면(실패, 거절) 끝난 것이다
+    const task = event === 'PostToolUse' && typeof payload.tool_response?.backgroundTaskId === 'string' && payload.tool_response.backgroundTaskId ? (payload.tool_response.backgroundTaskId as string) : undefined;
+    const background = event === 'PostToolUse' && (bg || Boolean(task));
+    return { ...who, kind: 'after-command', ...(use ? { use } : {}), ...(background ? { background: true as const } : {}), ...(task ? { task } : {}) };
   }
 
   if (event === 'SessionStart') return { ...who, kind: 'session-start', ...(payload.source === 'compact' ? { resumed: 'compact' as const } : {}) };
@@ -104,7 +117,12 @@ export function fromClaude(payload: any, mode: HookMode, env: NodeJS.ProcessEnv 
   const transcript = !agent && typeof payload.transcript_path === 'string' && payload.transcript_path.endsWith('.jsonl') ? payload.transcript_path : undefined;
   const ended = transcript ? { endedAgent: (id: string) => interruptedAgent(transcript, id) } : {};
   if (event === 'UserPromptSubmit') return { ...who, ...ended, kind: 'prompt' };
-  if (event === 'Stop') return { ...who, ...ended, kind: 'turn-end' };
+  if (event === 'Stop') {
+    // 그때 뒤에서 도는 일 (서브에이전트는 그 id가 훅의 agent_id다). 알려 주지 않는 판이면 모른다
+    const tasks: any[] | undefined = Array.isArray(payload.background_tasks) ? payload.background_tasks : undefined;
+    const background = tasks?.map(t => t?.id).filter((id): id is string => typeof id === 'string' && id.length > 0);
+    return { ...who, ...ended, kind: 'turn-end', ...(background ? { background } : {}) };
+  }
   if (event === 'SessionEnd') return { ...who, kind: 'session-end' };
   if (event === 'SubagentStart' || event === 'SubagentStop') {
     const agentKind = typeof payload.agent_type === 'string' && payload.agent_type ? payload.agent_type : undefined;

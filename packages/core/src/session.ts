@@ -176,7 +176,8 @@ export function runningAgents(dir: string, key: string): string[] {
  *   - work가 `*`(ANY_WORK)면 작업을 명령으로 알 수 없다 (작업을 변수로 준 반복문). 어느 작업의 그 노드든 쓰고, 가져가지 않는다 (반복문이 여러 작업에서 시작한다)
  *   - use: 그 명령의 도구 호출 id (도구가 알려 줄 때). 명령이 끝나면(실패했거나 권한 확인에서 거절돼 실행되지 않았어도) 그 명령이 남긴 것을 버린다 (dropStarting).
  *     남겨 두면 실행되지 않은 시작(pnpm lint && muwi node x start에서 lint 실패)이 뒤에 다른 쪽이 시작한 같은 노드를 가져간다
- *   - bg: 뒤에서 돌게 띄운 명령의 것. 띄우자마자 끝났다고 알려 오므로 그때 버리지 않고, 세션이 차례를 마쳐도 두고 쓴다
+ *   - bg: 뒤에서 돌게 띄운 명령의 것. 띄우자마자 끝났다고 알려 오므로 그때 버리지 않고, 세션이 차례를 마쳐도 두고 쓴다.
+ *     도는 중에 뒤로 옮겨진 명령(시간이 넘었다, 사람이 뒤로 보냈다)은 그때 표시를 따로 둔다 (markBackground)
  */
 export type Starting = { agent?: string; work: string; node: string; at: string; use?: string; bg?: true };
 export type PendingStart = Starting & { file: string };
@@ -253,13 +254,34 @@ export function takeStarting(file: string): boolean {
   }
 }
 
+/** 뒤로 옮겨진 명령의 표시: .starting/.bg-<도구 호출 id>. 내용은 그 일의 id (도구가 알려 주면). 점으로 시작해서 "곧 시작한다"로 읽히지 않는다 */
+const bgFile = (dir: string, key: string, use: string) => path.join(startingDir(dir, key), `.bg-${fileName(use)}`);
+const BG_PREFIX = '.bg-';
+
+/**
+ * 그 명령이 뒤로 갔다 (뒤에서 돌게 띄웠다, 도는 중에 시간이 넘어 옮겨졌다, 사람이 뒤로 보냈다). 명령은 아직 돈다: 그 명령의 "곧 시작한다"를
+ * 끝난 명령의 것처럼 버리지 않는다. task: 그 일의 id (세션이 차례를 마칠 때 도구가 알려 주는 도는 일 목록과 맞춘다).
+ * 항목 파일을 고쳐 쓰지 않고 표시를 따로 둔다 (그사이 그 항목을 가져간 시작을 되살리지 않게)
+ */
+export function markBackground(dir: string, key: string, use: string, task?: string) {
+  try {
+    fs.mkdirSync(startingDir(dir, key), { recursive: true });
+    fs.writeFileSync(bgFile(dir, key, use), task ?? '');
+  } catch {
+    // 적지 못하면 끝난 명령처럼 다룬다 (그 명령의 뒤 시작은 그쪽이 --sub로 밝히면 된다)
+  }
+}
+
+const backgrounded = (dir: string, key: string, s: Starting) => Boolean(s.bg || (s.use && fs.existsSync(bgFile(dir, key, s.use))));
+
 /**
  * 쓰지 않은 "곧 시작한다"를 버린다. 남겨 두면 같은 id의 노드를 다른 쪽이 시작할 때 그 쪽의 것으로 적힌다.
  *   agent: 끝난 서브에이전트가 남긴 것 (실행되지 않은 muwi node … start)
- *   use: 끝난 명령이 남긴 것 (그 명령의 도구 호출 id. 시작이 실행되지 않았거나, 반복문이 남긴 *)
- *   self: 세션 자신이 남긴 것 중 뒤에서 도는 명령의 것이 아닌 것 (세션이 차례를 마쳤으면 그 명령들은 끝났다. 끝을 알려 주지 않는 도구와 거절을 위해)
+ *   use: 끝난 명령이 남긴 것 (그 명령의 도구 호출 id. 시작이 실행되지 않았거나, 반복문이 남긴 *). 그 명령의 뒤로 간 표시도 지운다.
+ *     keepBackground: 도구 호출이 끝났다는 것만 안다 (한 묶음의 도구 호출이 다 끝났다). 뒤로 간 명령의 것은 둔다
+ *   self: 세션 자신이 남긴 것 중 뒤로 간 명령의 것이 아닌 것 (세션이 차례를 마쳤거나 끊겼으면 그 명령들은 끝났다. 끝을 알려 주지 않는 도구와 거절을 위해)
  */
-export function dropStarting(dir: string, key: string, which: { agent?: string; use?: string; self?: true }) {
+export function dropStarting(dir: string, key: string, which: { agent?: string; use?: string; keepBackground?: true; self?: true }) {
   const folder = startingDir(dir, key);
   let names: string[];
   try {
@@ -271,12 +293,49 @@ export function dropStarting(dir: string, key: string, which: { agent?: string; 
     try {
       const s = readJson<Starting>(path.join(folder, name));
       if (!s) continue;
-      const drop = which.agent !== undefined ? s.agent === which.agent : which.use !== undefined ? s.use === which.use : Boolean(which.self && !s.agent && !s.bg);
+      const drop =
+        which.agent !== undefined ? s.agent === which.agent
+        : which.use !== undefined ? s.use === which.use && !(which.keepBackground && backgrounded(dir, key, s))
+        : Boolean(which.self && !s.agent && !backgrounded(dir, key, s));
       if (drop) fs.rmSync(path.join(folder, name), { force: true });
     } catch {
       // 다음에 다시 본다 (pendingStarts가 끝난 서브에이전트와 오래된 세션 자신의 것을 치운다)
     }
   }
+  if (which.use !== undefined && !which.keepBackground) fs.rmSync(bgFile(dir, key, which.use), { force: true });
+}
+
+/**
+ * 세션이 차례를 마쳤고, 도구가 지금 뒤에서 도는 일의 id들(running)을 알려 줬다. 세션 자신의 뒤로 간 명령 중 끝난 것(목록에 없다)이 남긴
+ * "곧 시작한다"를 버린다 (시작에 닿기 전에 실패했다). 일의 id를 모르는 것은 둔다. 서브에이전트의 것은 그 서브에이전트가 끝날 때 버린다
+ */
+export function settleBackground(dir: string, key: string, running: ReadonlySet<string>) {
+  const folder = startingDir(dir, key);
+  let names: string[];
+  try {
+    names = fs.readdirSync(folder);
+  } catch {
+    return;
+  }
+  const ended = new Set<string>();
+  for (const name of names.filter(n => n.startsWith(BG_PREFIX))) {
+    try {
+      const task = fs.readFileSync(path.join(folder, name), 'utf8').trim();
+      if (task && !running.has(task)) ended.add(name.slice(BG_PREFIX.length));
+    } catch {
+      // 방금 지워졌다
+    }
+  }
+  if (!ended.size) return;
+  for (const name of names.filter(n => !n.startsWith('.'))) {
+    try {
+      const s = readJson<Starting>(path.join(folder, name));
+      if (s?.use && !s.agent && ended.has(fileName(s.use))) fs.rmSync(path.join(folder, name), { force: true });
+    } catch {
+      // 다음에 다시 본다
+    }
+  }
+  for (const use of ended) fs.rmSync(path.join(folder, `${BG_PREFIX}${use}`), { force: true });
 }
 
 /**

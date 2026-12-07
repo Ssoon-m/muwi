@@ -73,13 +73,35 @@ command_text() {
 }
 # 노드를 시작할 수 있는 명령인가: 명령 낱말 muwi 뒤에 node와 낱말 start가 있다 (muwi node <id> start), 또는 옛 꼴 muwi start.
 # 경로의 muwi(cd ~/work/muwi && pnpm start)는 아니다: muwi 바로 뒤에 빈칸이 와야 한다. 글자에 붙은 start(restart, startingKey)도 아니다.
-# 명령은 JSON 그대로라 줄 이음이나 탭 뒤의 start는 앞이 \n, \t다
+# 명령은 JSON 그대로라 탭은 \t, 따옴표는 \"로 온다: 탭 뒤의 낱말("muwi\tnode", 줄 이음 뒤의 start)과 따옴표 친 경로("$HOME/.local/bin/muwi" node …)도 본다
 starts() {
   case "$1" in
     *muwi[' 	']*node*[!A-Za-z0-9_]start | *muwi[' 	']*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
     *muwi[' 	']*node*'\'[nt]start | *muwi[' 	']*node*'\'[nt]start[!A-Za-z0-9_]*) return 0 ;;
-    *muwi[' 	']start[' 	']*) return 0 ;;
+    *muwi'\t'*node*[!A-Za-z0-9_]start | *muwi'\t'*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
+    *muwi'\t'*node*'\'[nt]start | *muwi'\t'*node*'\'[nt]start[!A-Za-z0-9_]*) return 0 ;;
+    *muwi'\"'[' 	']*node*[!A-Za-z0-9_]start | *muwi'\"'[' 	']*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
+    *muwi'\"\t'*node*[!A-Za-z0-9_]start | *muwi'\"\t'*node*[!A-Za-z0-9_]start[!A-Za-z0-9_]*) return 0 ;;
+    *muwi[' 	']start[' 	']* | *muwi'\t'start[' 	']* | *muwi'\"'[' 	']start[' 	']*) return 0 ;;
   esac
+  return 1
+}
+# 그 세션에 "곧 시작한다"가 남아 있는가 (Claude Code만). 없으면 명령이 끝난 뒤에 버리거나 뒤로 간 것으로 적을 것이 없다.
+# 세션 id는 Claude Code가 빈칸 없이 주는 "session_id":"…"에서 찾는다 (못 찾으면 sed로 찾는다)
+pending() {
+  case "$payload" in
+    *'"session_id":"'*)
+      s=${payload#*'"session_id":"'}
+      s=${s%%'"'*}
+      ;;
+    *) ids ;;
+  esac
+  [ -n "$s" ] || return 0
+  name "$s"
+  for f in "${MUWI_DIR:-$HOME/.muwi}/.subagents/$n/.starting/"*; do
+    [ -e "$f" ] && return 0
+    break
+  done
   return 1
 }
 case "${1:-}" in
@@ -97,11 +119,11 @@ case "${1:-}" in
     fi
     ;;
   after)
-    # 셸 명령이 끝났다 (실패했거나 거절된 것도. Claude Code만 건다). 노드를 시작할 수 있는 명령이었으면 넘긴다: 그 명령이 쓰지 않은 시작을 muwi가 버린다.
-    # 그 밖에는 처음 보는 서브에이전트의 명령만 넘긴다
+    # 셸 명령이 끝났거나(실패, 거절, 뒤로 감), 한 묶음의 도구 호출이 끝났거나(PostToolBatch), 사람이 세션의 차례를 끊었다(Interrupt). Claude Code만 건다.
+    # 그 세션에 "곧 시작한다"가 남아 있을 때만 넘긴다: 그 명령이 쓰지 않은 시작을 muwi가 버리거나 뒤로 간 명령의 것으로 적는다.
+    # 처음 보는 서브에이전트도 여기서는 넘기지 않는다 (그 명령 앞에서 봤다. 멈춘 서브에이전트의 끊긴 명령이 늦게 알려 와도 되살리지 않게)
     case "$payload" in *'"cursor_version"'*) skip ;; esac
-    command_text
-    starts "$c" || unseen || skip
+    pending || skip
     ;;
   nudge)
     # 0.5.x의 훅 설정이 부르던 갈래 (계획 없이 고칠 때 알림). 0.6.0에서 뺐다. 조용히 지나간다

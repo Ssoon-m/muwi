@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, nowIso, readEvents, readJson, readPlan } from './store.ts';
 import type { PlanNode } from './store.ts';
-import { ANY_WORK, addStarting, agentName, attach, clearAgents, dropStarting, markAgent, readSession, recordSkill, runningAgents, touchSession, whereNow, type Session } from './session.ts';
+import { ANY_WORK, addStarting, agentName, attach, clearAgents, dropStarting, markAgent, markBackground, readSession, recordSkill, runningAgents, settleBackground, touchSession, whereNow, type Session } from './session.ts';
 import { VALUED } from './kit.ts';
 import { pluginPackages, terminals, views } from './plugins.ts';
 import { newerKnown, updateLine } from './update.ts';
@@ -404,14 +404,24 @@ export type Happened = {
   | { kind: 'session-start'; resumed?: 'compact' }
   /** 사람이 새로 말을 걸었다 */
   | { kind: 'prompt' }
-  /** 에이전트가 말을 끝내고 다음 말을 기다린다 */
-  | { kind: 'turn-end' }
+  /**
+   * 에이전트가 말을 끝내고 다음 말을 기다린다. background: 그때 뒤에서 도는 일(서브에이전트, 뒤로 간 셸 명령)의 id들 (도구가 알려 줄 때).
+   * 여기 없는 서브에이전트는 끝났다 (끝을 알리지 않고 끝났어도)
+   */
+  | { kind: 'turn-end'; background?: string[] }
   /** 세션이 끝났다 (도구를 닫았거나 /clear) */
   | { kind: 'session-end' }
   /** 셸 명령을 실행하려 한다. use: 그 명령의 도구 호출 id (끝난 뒤의 훅에도 같은 id가 온다), background: 뒤에서 돌게 띄운다 */
   | { kind: 'before-command'; command?: unknown; use?: string; background?: true }
-  /** 셸 명령이 끝났다 (실패했거나 거절돼 실행되지 않은 것도). background: 뒤에서 돌게 띄웠다 (명령은 아직 돈다) */
-  | { kind: 'after-command'; use?: string; background?: true }
+  /**
+   * 셸 명령이 끝났다 (실패했거나 거절돼 실행되지 않은 것도). background: 뒤로 갔다 (뒤에서 돌게 띄웠다, 도는 중에 옮겨졌다. 명령은 아직 돈다),
+   * task: 뒤로 간 그 일의 id
+   */
+  | { kind: 'after-command'; use?: string; background?: true; task?: string }
+  /** 한 묶음의 도구 호출이 다 끝났다 (끝을 알리는 훅이 오지 않는 것: 사람이 거절했다, 다른 훅이 막았다). uses: 그 묶음의 셸 명령의 도구 호출 id들 */
+  | { kind: 'after-batch'; uses: string[] }
+  /** 사람이 세션의 차례를 끊었다 (Esc, 권한 확인에서 거절). 그 차례에 실행하려던 명령은 끝났다 */
+  | { kind: 'interrupted' }
   /** skill을 읽었다. via: 도구로 불렀나(tool), SKILL.md 파일을 읽었나(file) */
   | { kind: 'skill-read'; skill: string; via: 'tool' | 'file' }
   /** 서브에이전트가 무언가를 했다 (돌고 있다는 것만 안다) */
@@ -437,8 +447,10 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
   const agent = h.agent;
 
   // 뜬 것을 놓친 서브에이전트가 있다 (muwi를 업데이트하기 전에 떴다, 다시 연 세션에서 표시가 지워진 뒤에도 돈다).
-  // 그 서브에이전트의 훅(셸 명령, 파일 읽기, muwi 명령)을 처음 보면 뜬 것으로 적는다. 이미 적혀 있으면 표시의 시각만 새로 한다 (오래 소식이 없는 표시는 믿지 않는다)
-  if (agent && key && h.kind !== 'subagent-start' && h.kind !== 'subagent-end') {
+  // 그 서브에이전트의 훅(셸 명령, 파일 읽기, muwi 명령)을 처음 보면 뜬 것으로 적는다. 이미 적혀 있으면 표시의 시각만 새로 한다 (오래 소식이 없는 표시는 믿지 않는다).
+  // 명령이 끝난 뒤의 훅으로는 적지 않는다: 그 명령 앞에서 이미 봤고, 멈춘 서브에이전트의 끊긴 명령이 늦게 알려 와도 되살리지 않게
+  const afterwards = h.kind === 'after-command' || h.kind === 'after-batch' || h.kind === 'interrupted';
+  if (agent && key && h.kind !== 'subagent-start' && h.kind !== 'subagent-end' && !afterwards) {
     if (!runningAgents(dir, key).includes(agentName(agent))) agentStarted(dir, key, agent, undefined, { tool: h.tool, hooked: nowIso() }, env, true);
     else markAgent(dir, key, agent, true);
   }
@@ -467,8 +479,21 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
 
   if (h.kind === 'after-command') {
     // 명령이 끝났다: 그 명령이 남긴 "곧 시작한다" 중 쓰지 않은 것(시작이 실행되지 않았다, 반복문의 *)을 버린다.
-    // 뒤에서 돌게 띄운 명령은 아직 돈다 (그 시작은 세션 자신의 것이면 10분, 서브에이전트의 것이면 그 서브에이전트가 도는 동안 둔다)
-    if (key && h.use && !h.background) dropStarting(dir, key, { use: h.use });
+    // 뒤로 간 명령은 아직 돈다: 표시를 남겨 두고 쓴다 (세션 자신의 것은 그 일이 끝났다고 알 때나 10분, 서브에이전트의 것은 그 서브에이전트가 도는 동안)
+    if (key && h.use) {
+      if (h.background) markBackground(dir, key, h.use, h.task);
+      else dropStarting(dir, key, { use: h.use });
+    }
+    return {};
+  }
+  if (h.kind === 'after-batch') {
+    // 한 묶음의 도구 호출이 다 끝났다: 실행되지 않은 명령(사람이 거절했다, 다른 훅이 막았다)이 남긴 것도 버린다. 뒤로 간 명령의 것은 둔다
+    if (key) for (const use of h.uses) dropStarting(dir, key, { use, keepBackground: true });
+    return {};
+  }
+  if (h.kind === 'interrupted') {
+    // 세션의 차례가 끊겼다 (차례 끝의 훅이 오지 않는다): 세션 자신이 남긴 것 중 뒤로 간 명령의 것이 아닌 것을 버린다
+    if (key && !agent) dropStarting(dir, key, { self: true });
     return {};
   }
 
@@ -514,6 +539,13 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 끝을 알리지 않고 끝난 서브에이전트(사람이 Esc로 끊었다)를 도구가 알아볼 수 있으면 끝난 것으로 적는다
     if (h.endedAgent) {
       for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, patch, env);
+    }
+    // 차례를 마칠 때 도구가 뒤에서 도는 일을 알려 주면: 거기 없는 서브에이전트는 끝났다 (API 오류, 사람이 작업 창에서 멈췄다 등 끝을 알리지 않았어도).
+    // 앞에서 돌던 서브에이전트는 차례가 끝나기 전에 끝난다. 끝난 뒤로 간 명령이 남긴 시작도 버린다
+    if (h.kind === 'turn-end' && h.background) {
+      const running = new Set(h.background.map(agentName));
+      for (const a of runningAgents(dir, key)) if (!running.has(a)) agentEnded(dir, key, a, undefined, patch, env);
+      settleBackground(dir, key, new Set(h.background));
     }
     // 세션 중에 새 판이 나왔으면 사람이 말할 때 한 번 알린다
     const notice = h.kind === 'prompt' ? updateNotice(dir, key, root, env) : undefined;
