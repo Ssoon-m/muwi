@@ -1,12 +1,12 @@
-// Orca 패널의 GPUI 흉내 (app/muwi/gpui.js). 화면 없이 요소가 모으는 스타일·자식, 경로, 키 이름, 자식 맞추기만 본다
+// HTML 화면용 GPUI 흉내 (dom/gpui.js, Orca 패널과 웹 보기가 쓴다). 화면 없이 요소가 모으는 스타일·자식, 경로, 키 이름, 자식 맞추기만 본다
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { asset, div, h_flex, image, Input, InputState, keyName, keystroke, length, matchChildren, paint_path, PathBuilder, svg, v_flex } from '../app/muwi/gpui.js';
+import { asset, div, h_flex, image, Input, InputState, keyName, keystroke, length, matchChildren, paint_path, PathBuilder, svg, v_flex } from '../dom/gpui.js';
 
-const MAIN = fileURLToPath(import.meta.resolve('@muwi/graph/ui/main.js'));
+const MAIN = path.resolve(import.meta.dirname, '..', 'ui', 'main.js');
 
 test('길이: 숫자는 px, 글은 그대로, 숫자가 아니면 두지 않는다', () => {
   assert.equal(length(12), '12px');

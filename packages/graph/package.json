@@ -1,11 +1,12 @@
 {
   "name": "@muwi/graph",
   "version": "0.18.0",
-  "description": "The muwi task graph pane, written against the Herdr app's view API. @muwi/herdr-app installs it as a mod; @muwi/orca-app runs it in an Orca panel",
+  "description": "The muwi task graph pane, written against the Herdr app's view API. @muwi/herdr-app installs it as a mod; @muwi/orca-app and @muwi/web run it on HTML through a stand-in for that API (dom/)",
   "license": "MIT",
   "type": "module",
   "exports": {
     "./ui/*": "./ui/*",
+    "./dom/*": "./dom/*",
     "./package.json": "./package.json"
   },
   "engines": {
