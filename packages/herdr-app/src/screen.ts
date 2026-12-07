@@ -27,6 +27,26 @@ export const PLACE_VERSION = 3;
 const GRAPH_PX = 300;
 /** 오른쪽에 둘 때의 너비. 세로로 긴 칸이라 그래프는 위→아래로 흐르고, 기록 칸은 그래프 아래로, 여러 작업은 세로로 쌓인다 */
 const GRAPH_SIDE_PX = 480;
+/** 그래프를 오른쪽에 둘 때 터미널에 남기는 너비 (터미널 영역 안의 여백과 오른쪽 패널은 따로 더한다) */
+const TERMINAL_MIN_W = 320;
+
+/**
+ * 터미널 영역을 담은 칸(target)에서 터미널 칸까지 가는 길에 있는 가로 묶음의, 길 밖 칸들이 차지하는 너비.
+ * 여백(px)과 오른쪽 패널(최소 너비)을 더한다. 숨긴 패널도 사람이 열 수 있으므로 더한다.
+ * 그래프를 오른쪽에 둘 때 이만큼을 터미널 최소 너비에 더해야 그래프를 넓혀도 터미널이 남는다
+ */
+function besideTerminal(path: LayoutNode[]): number {
+  let sum = 0;
+  for (let i = 0; i < path.length - 1; i++) {
+    if (path[i].type !== 'row') continue;
+    for (const c of path[i].children ?? []) {
+      if (c === path[i + 1]) continue;
+      const size = c.size as { px?: number } | undefined;
+      sum += typeof c.min === 'number' ? c.min : typeof size?.px === 'number' ? size.px : 0;
+    }
+  }
+  return sum;
+}
 
 /**
  * 그래프 칸의 자리: 터미널 영역의 아래, 위, 오른쪽. 아래·위는 세로 묶음, 오른쪽은 가로 묶음으로 터미널 영역과 나눈다.
@@ -186,7 +206,7 @@ export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: 
       type: 'block',
       size: { px: side ? GRAPH_SIDE_PX : GRAPH_PX },
       min: side ? 280 : 140,
-      max: side ? 1400 : 900,
+      max: 900,
       content: { mod: 'muwi', props: { variant: list ? 'graph' : 'full' } },
     };
     // 터미널 영역을 담은 가장 가까운 세로 묶음에서 터미널 영역 쪽 칸을 고른다 (오른쪽 패널이 있으면 그것까지).
@@ -204,7 +224,7 @@ export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: 
     // 묶음은 고른 칸의 자리와 크기를 물려받는다
     const at = parent.children!.indexOf(target);
     const { size, min, max, ...rest } = target;
-    const main = { ...rest, size: { weight: 1 }, min: side ? 320 : 120 };
+    const main = { ...rest, size: { weight: 1 }, min: side ? TERMINAL_MIN_W + besideTerminal(trail.slice(trail.indexOf(target))) : 120 };
     parent.children![at] = {
       id: SPLIT_ID,
       type: side ? 'row' : 'column',

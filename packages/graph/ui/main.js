@@ -534,10 +534,14 @@ export default class Muwi extends View {
     return this.fitPx ? unzoom(this.fitPx) : null;
   }
 
-  /** 그래프를 위→아래로 그릴까: 그리는 곳이 세로로 길 때 */
+  /**
+   * 그래프를 위→아래로 그릴까: 그리는 곳이 세로로 길 때.
+   * 그리는 곳을 아직 재지 못했으면(처음 읽을 때) 오른쪽에 둔 그래프 칸만 세로로 길다고 본다 (재고 나서 다르면 다시 읽는다)
+   */
   wantsDown() {
     const s = this.canvasSize;
-    return Boolean(s) && s.height > s.width * 1.15;
+    if (!s) return this.graphAtNow() === "right";
+    return s.height > s.width * 1.15;
   }
 
   /** 그래프 하나의 옮기기·확대 상태 */
@@ -1038,8 +1042,9 @@ export default class Muwi extends View {
           cx.notify();
         }
       })
-      .on_mouse_up("left", () => this.endResize())
-      .on_hover((hovered) => { if (!hovered) this.endResize(); });
+      // 놓으면 경계의 강조색을 지우도록 다시 그린다
+      .on_mouse_up("left", (_e, cx) => { if (this.endResize()) cx.notify(); })
+      .on_hover((hovered, cx) => { if (!hovered && this.endResize()) cx.notify(); });
 
     // 그래프만 그리는 칸은 목록이 필요 없다
     const groups = this.data && variant !== "graph" ? this.groups(t, works, links) : [];
@@ -1588,22 +1593,27 @@ export default class Muwi extends View {
   placeControl(t) {
     const now = this.graphAtNow();
     if (!now) return null;
+    // 좁은 칸(오른쪽에 둔 그래프 칸)에서는 머리 글자만 쓴다. 제목 자리를 남긴다 (마우스를 올리면 이름)
+    const short = this.size.width < 560;
     const opt = (where) => {
       const on = now === where;
-      return div().id(`at-${where}`).h(20).px(7).flex().items_center().rounded(5).text_size(10.5)
+      return div().id(`at-${where}`).h(20).px(short ? 6 : 7).flex().items_center().rounded(5).text_size(10.5)
         .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.dim)
-        .when(!on && !this.moving, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .when(short, (el) => el.tooltip(PLACE_NAME[where]))
+        .when(!on, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => this.moveGraph(where, cx)))
-        .child(PLACE_NAME[where]);
+        .child(short ? PLACE_NAME[where][0] : PLACE_NAME[where]);
     };
+    // 옮기는 동안은 단추 대신 "Moving…"만 (단추를 더 누를 수 없고, 머리줄이 넘치지 않게)
     return h_flex().id("place").flex_none().gap(2).p(2).items_center().rounded(7).border_1().border_color(t.border).bg(t.chrome)
-      .when(this.moving, (el) => el.child(div().px(5).text_size(10.5).text_color(t.dim).child("Moving…")))
-      .child(opt("top")).child(opt("bottom")).child(opt("right"));
+      .when(this.moving, (el) => el.child(div().h(20).px(5).flex().items_center().text_size(10.5).text_color(t.dim).child("Moving…")))
+      .when(!this.moving, (el) => el.child(opt("top")).child(opt("bottom")).child(opt("right")));
   }
 
-  /** 경계 끌기를 끝내고 너비(타임라인이면 높이)를 기억한다 */
+  /** 경계 끌기를 끝내고 너비(타임라인이면 높이)를 기억한다. 끌던 것이 있었으면 true */
   endResize() {
     const tl = this.tlResizing;
+    const was = Boolean(tl || this.resizing);
     if (tl) {
       this.tlResizing = null;
       if (tl.moved) {
@@ -1614,13 +1624,14 @@ export default class Muwi extends View {
         }
       }
     }
-    if (!this.resizing) return;
+    if (!this.resizing) return was;
     this.resizing = null;
     try {
       localStorage.setItem("detailW", String(this.detailW));
     } catch {
       // 기억하지 못해도 이번에는 그 너비로 그린다
     }
+    return was;
   }
 
   /** 그래프 칸을 다른 자리로 옮긴다. 레이아웃을 다시 만들면 이 칸은 새로 뜬다 */
@@ -2459,7 +2470,8 @@ export default class Muwi extends View {
       .on_size_change((px, cx) => this.areaResized(lane, px, cx))
       .child(this.graph(t, view, now, withControls))
       // 펼친 타임라인의 위쪽 경계: 끌어서 높이를 바꾸고, 두 번 누르면 저절로(줄 수만큼) 돌아간다
-      .when(open && count > 0, (el) => el.child(div().id(`timeline-edge-${view.work}`).flex_none().h(6).mt(-3).mb(-3).cursor_row_resize()
+      // 그래프 쪽에만 걸친다 (머리줄에 걸치면 그 아래 절반을 누른 것이 타임라인 접기가 된다)
+      .when(open && count > 0, (el) => el.child(div().id(`timeline-edge-${view.work}`).flex_none().h(6).mt(-6).cursor_row_resize()
         .when(dragging, (e2) => e2.bg(t.accent))
         .when(!dragging, (e2) => e2.hover((st) => st.bg(t.border)))
         .tooltip("Drag to resize the timeline. Double-click to fit it to its rows.")
@@ -2778,7 +2790,9 @@ export default class Muwi extends View {
         const old = lane.px;
         if (!old || Math.abs(old.width - px.width) > 1 || Math.abs(old.height - px.height) > 1) {
           lane.px = { width: px.width, height: px.height };
-          lane.focusKey = null; // 크기가 바뀌면 다시 맞춘다
+          // 크기가 바뀌면 다시 맞춘다. 타임라인 경계를 끄는 동안은 사람이 옮기고 키워 둔 것을 지키고 칸 안에만 둔다
+          if (this.tlResizing) this.clampPan(L, lane);
+          else lane.focusKey = null;
           cx.notify();
         }
       })

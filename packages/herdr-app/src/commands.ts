@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { Fail, VALUED, out, parseArgs, str, type Args } from '@muwi/core/kit';
 import { readConfig } from '@muwi/core/store';
 import { focusedPane, keepFocus } from '@muwi/herdr/hc';
-import { GRAPH_AT, ScreenError, applyLayout, removeLayout, screenState, type GraphAt, type Screen } from './screen.ts';
+import { GRAPH_AT, ScreenError, applyLayout, placeOf, removeLayout, screenState, type GraphAt, type Screen } from './screen.ts';
 
 /** 이 명령들의 값을 받는 옵션: 코어의 것과 layout의 --graph */
 const OWN = new Set([...VALUED, 'graph']);
@@ -23,7 +23,9 @@ export function describeScreen(s: Screen): string {
   }
   if (s.muwi) return `Herdr 앱 화면: 지금 레이아웃(${s.shown})에 muwi 칸이 있어요.`;
   if (!s.canList && !s.canGraph) return `Herdr 앱 화면: 지금 레이아웃(${s.shown})에는 muwi 칸을 넣을 자리가 없어요. 그래프는 muwi open으로 터미널 아래에 열어요.`;
-  const what = [s.canList ? (s.listAbove ? '사이드바의 Agents 칸 위에 작업 목록을' : '사이드바의 Agents 칸 자리에 작업 목록을') : null, s.canGraph ? '터미널 아래에 그래프를' : null].filter(Boolean).join(', ');
+  // 전에 고른 그래프 자리가 있으면 그 자리에 넣는다 (muwi layout과 같게)
+  const spot = { bottom: '터미널 아래에', top: '터미널 위에', right: '터미널 오른쪽에' }[placeOf(s.record)];
+  const what = [s.canList ? (s.listAbove ? '사이드바의 Agents 칸 위에 작업 목록을' : '사이드바의 Agents 칸 자리에 작업 목록을') : null, s.canGraph ? `${spot} 그래프를` : null].filter(Boolean).join(', ');
   return [
     `Herdr 앱 화면: 지금 레이아웃(${s.shown})에는 muwi 칸이 없어요.`,
     `  muwi layout을 실행하면 이 레이아웃을 복제해서 ${what} 넣고 그 레이아웃으로 바꿔요. 지금 레이아웃은 그대로 남아요.`,
