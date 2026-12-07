@@ -35,8 +35,23 @@ async function api(path, body) {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j?.error ?? `muwi web answered ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(j?.error ?? `muwi web answered ${r.status}`), { status: r.status });
   return j;
+}
+
+/**
+ * 첫 상태를 받는다. 서버가 아직 뜨지 않았거나(앱이 패널을 되살리며 먼저 열었다) 새 판으로 옮기는 몇 초 사이면(연결 실패, 5xx)
+ * 잠시 뒤 다시 해 본다 (1분쯤까지). 토큰이 틀렸거나 막힌 것(4xx)은 바로 알린다
+ */
+async function hello() {
+  for (let i = 0; ; i++) {
+    try {
+      return await api("/api/hello");
+    } catch (e) {
+      if ((e?.status && e.status < 500) || i >= 25) throw e;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(500 * 2 ** i, 3000)));
+    }
+  }
 }
 
 /** 서버에서 첫 상태를 받고 알림을 듣는다. 칸을 띄우기 전에 부른다 */
@@ -44,7 +59,7 @@ export async function ready() {
   if (sample) {
     state.platform = /Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux";
   } else {
-    Object.assign(state, await api("/api/hello"));
+    Object.assign(state, await hello());
     const wake = () => {
       const now = waiting;
       waiting = [];
@@ -95,7 +110,7 @@ export async function ready() {
 /** 프로그램을 실행한다. 서버는 muwi 명령만 실행한다 (~/.local/bin/muwi) */
 export function exec(command, args = [], options = {}) {
   const timeout = Math.min(Math.max(Number(options.timeout) || 30_000, 1000), 600_000);
-  return api("/api/exec", { command, args, cwd: options.cwd ?? null, timeout });
+  return api("/api/exec", { command, args, timeout });
 }
 
 export const home = () => state.home;

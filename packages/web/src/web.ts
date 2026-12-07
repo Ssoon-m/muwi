@@ -75,9 +75,9 @@ async function locked<T>(dir: string, fn: () => Promise<T>): Promise<T> {
  * .web.json을 읽을 수 있을 때까지 잠깐(2초) 기다린다. 그래도 읽지 못하면(Windows에서 백신이나 색인이 잡았다) 알린다:
  * 없는 것으로 보면 떠 있는 서버를 못 본 채 새 토큰으로 서버를 하나 더 띄워 주소가 바뀐다
  */
-async function readable(dir: string) {
+async function readable(dir: string, then = '잠시 뒤에 다시 해요.') {
   for (const until = Date.now() + 2000; stateText(dir) === undefined; await sleep(200)) {
-    if (Date.now() >= until) throw new Fail(`${stateFile(dir)}를 지금 읽지 못해요 (백신이나 색인 프로그램이 잡고 있을 수 있어요). 잠시 뒤에 다시 해요.`);
+    if (Date.now() >= until) throw new Fail(`${stateFile(dir)}를 지금 읽지 못해요 (백신이나 색인 프로그램이 잡고 있을 수 있어요). ${then}`);
   }
 }
 
@@ -126,7 +126,9 @@ export function lastLog(dir: string, from = 0): string {
 const samePackage = (root: string | undefined) => {
   if (!root) return true;
   try {
-    return fs.realpathSync(root) === fs.realpathSync(ROOT);
+    // Windows는 경로의 대소문자를 가리지 않는다 (서버를 띄운 경로와 wrapper가 쓴 경로의 드라이브 글자가 c:와 C:로 다를 수 있다)
+    const real = (p: string) => (process.platform === 'win32' ? fs.realpathSync(p).toLowerCase() : fs.realpathSync(p));
+    return real(root) === real(ROOT);
   } catch {
     return false;
   }
@@ -201,13 +203,26 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
         return { ...now, started: false, stuck: why };
       }
     }
-    if (now) await kill(now);
-    // 토큰을 먼저 적어 둔다 (서버는 이 파일에서 토큰과 포트를 읽는다)
-    const saved = readState(dir);
+    // 끄기 전에 읽어 둔다 (앞에서 읽을 수 있는 것을 봤다)
+    const before = readState(dir);
+    if (now) {
+      await kill(now);
+      // 끈 서버가 끝나는 사이 .web.json을 잠깐 읽지 못할 수 있다 (Windows에서 백신이나 색인이 잡는다): 기다린다.
+      // 그래도 읽지 못하면 새 토큰을 만들지 않고 알린다 (북마크한 주소와 열어 둔 페이지가 끊기지 않게)
+      await readable(dir, '떠 있던 서버는 껐어요. 잠시 뒤에 muwi web으로 다시 띄워요.');
+    }
+    // 토큰을 먼저 적어 둔다 (서버는 이 파일에서 토큰과 포트를 읽는다). 그사이 파일이 없어졌으면 끄기 전에 읽은 것을 다시 적는다
+    const saved = readState(dir) ?? before;
     // 처음 띄운다 (주소를 처음 알린다)
     const fresh = !saved;
     if (!saved) writeState(dir, { port: DEFAULT_PORT, token: newToken() });
-    else forget(dir);
+    else {
+      if (!readState(dir)) {
+        const { pid: _pid, version: _version, startedAt: _startedAt, ...kept } = saved;
+        writeState(dir, kept);
+      }
+      forget(dir);
+    }
     // 떠 있던 서버를 바꿔 띄우면 그 포트를 먼저 쓴다 (열어 둔 페이지가 같은 주소로 이어진다)
     const keep = chosen === undefined && now ? now.port : undefined;
     const from = logSize(dir);

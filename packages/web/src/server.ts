@@ -130,14 +130,6 @@ function run(c: Call, o: RunOptions): Promise<Ran> {
   });
 }
 
-const isDir = (p: string) => {
-  try {
-    return fs.statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -239,8 +231,10 @@ export function graphReads(rel: string, type: string = 'rename'): boolean {
   if (parts.length === 1 && top !== 'config.json' && /\.(json|jsonl|log|txt|md)$/.test(top)) return false;
   const folder = (parts.length === 1 && top !== 'config.json') || ((top === '.subagents' || top === '.trash') && parts.length === 2);
   if (folder && type === 'change') return false;
-  if (top === '.sessions' || top === '.trash') return parts.length <= 2;
-  if (top === '.subagents') return parts.length <= 3;
+  // .sessions에서는 세션 파일(<세션>.json)만, .subagents에서는 세션 폴더와 서브에이전트 표시만 읽는다 (점으로 시작하는 잠금·곧 시작한다·끝난 표시는 훅만 읽는다)
+  if (top === '.sessions') return parts.length === 1 || (parts.length === 2 && last.endsWith('.json') && !last.startsWith('.'));
+  if (top === '.trash') return parts.length <= 2;
+  if (top === '.subagents') return parts.length <= 2 || (parts.length === 3 && !last.startsWith('.'));
   if (top.startsWith('.')) return false;
   return parts.length === 1 || (parts.length === 2 && (last === 'plan.json' || last === 'events.jsonl'));
 }
@@ -254,18 +248,54 @@ export function graphReads(rel: string, type: string = 'rename'): boolean {
 /** 이름 없는 감시 알림으로 깨우는 가장 짧은 간격 */
 const BLIND_MS = 2000;
 
+/** 그래프가 읽는 파일들(graphReads)의 이름·크기·고친 때를 모은 것. 이름 없는 감시 알림 뒤에 무엇이 바뀌었는지 볼 때 쓴다 */
+export function readsStamp(dir: string): string {
+  const out: string[] = [];
+  const add = (rel: string) => {
+    try {
+      const st = fs.statSync(path.join(dir, rel));
+      out.push(`${rel}:${st.size}:${st.mtimeMs}`);
+    } catch {
+      // 없다
+    }
+  };
+  const names = (rel: string) => {
+    try {
+      return fs.readdirSync(path.join(dir, rel)).sort();
+    } catch {
+      return [];
+    }
+  };
+  for (const name of names('')) {
+    if (name === 'config.json') add(name);
+    else if (name === '.sessions') for (const f of names(name)) graphReads(`${name}/${f}`) && add(`${name}/${f}`);
+    else if (name === '.subagents') for (const s of names(name)) for (const a of names(`${name}/${s}`)) graphReads(`${name}/${s}/${a}`) && add(`${name}/${s}/${a}`);
+    else if (name === '.trash') out.push(`${name}/${names(name).join('|')}`);
+    else if (!name.startsWith('.') && graphReads(name)) {
+      out.push(name);
+      add(`${name}/plan.json`);
+      add(`${name}/events.jsonl`);
+    }
+  }
+  return out.join('\n');
+}
+
 export function watchRecords(dir: string, onChange: () => void, mode: 'recursive' | 'targeted' = process.platform === 'linux' ? 'targeted' : 'recursive'): { close(): void } {
   const failed = (e: unknown) => console.error(`muwi web: ${dir}를 감시하지 못해요 (${(e as Error)?.message ?? e}). 페이지는 15초마다 다시 읽어요`);
   if (mode === 'recursive') {
     // 이름 없는 알림: Windows는 감시 버퍼가 넘치면(파일 수천 개가 한꺼번에 바뀐다: 작업 폴더의 npm install, git checkout) 무엇이 바뀌었는지 없이 알린다.
-    // 그래프가 읽는 것인지 모르므로 깨우되, 바뀌는 동안 계속 다시 읽지 않게 2초에 한 번만 깨운다
+    // 2초에 한 번만, 그래프가 읽는 파일의 크기와 고친 때를 보고 바뀐 것이 있을 때만 깨운다 (설치가 도는 몇 분 동안 페이지마다 muwi board를 거듭 부르지 않게)
     let blindAt = 0;
     let blind: NodeJS.Timeout | null = null;
+    let seen = readsStamp(dir);
     const unnamed = () => {
       if (blind) return;
       blind = setTimeout(() => {
         blind = null;
         blindAt = Date.now();
+        const stamp = readsStamp(dir);
+        if (stamp === seen) return;
+        seen = stamp;
         onChange();
       }, Math.max(0, blindAt + BLIND_MS - Date.now()));
     };
@@ -456,11 +486,12 @@ export function createServer(o: ServeOptions): http.Server & { closeAll(): void 
         }
         if (there === 'unread') return json(res, 503, { error: `Couldn't read ${file} just now. Try again in a moment.` });
         const timeout = Math.min(Math.max(Number(input?.timeout) || 30_000, 1000), 600_000);
-        const cwd = typeof input?.cwd === 'string' && input.cwd && isDir(input.cwd) ? input.cwd : undefined;
+        // 실행할 폴더는 페이지가 정하지 않는다 (서버가 뜬 홈 폴더). 그래프 칸이 부르는 muwi 명령은 폴더를 보지 않고,
+        // 폴더를 받으면 Windows의 muwi.cmd가 Node를 그 폴더에서 먼저 찾을 수 있다
         const wanted = withTerminals(muwi);
-        let r = await exec(wanted, { timeout, cwd });
+        let r = await exec(wanted, { timeout });
         // 옛 판의 muwi는 --terminals를 모른다 (함께 깐 패키지의 판이 어긋났을 때). 빼고 다시 읽는다
-        if (wanted !== muwi && r.code === 2 && r.stderr.includes('--terminals')) r = await exec(muwi, { timeout, cwd });
+        if (wanted !== muwi && r.code === 2 && r.stderr.includes('--terminals')) r = await exec(muwi, { timeout });
         return json(res, 200, r);
       }
       if (url.pathname === '/api/events') {
@@ -674,7 +705,7 @@ export async function listen(server: http.Server, ports: number[], o: { token?: 
 }
 
 /** 떠 있던 서버를 바꿔 띄울 때 그 서버의 포트를 새 서버에 넘기는 변수 (spawnServer) */
-const KEEP_PORT = 'MUWI_WEB_KEEP_PORT';
+export const KEEP_PORT = 'MUWI_WEB_KEEP_PORT';
 
 /**
  * 남기는 변수: 사람이 정하는 muwi 설정(업데이트 확인, 명령 시간, 대신 쓸 orca·hc·herdr-app)과 orca 명령의 자리.
@@ -787,8 +818,11 @@ const UPGRADE_TRIES = 3;
 /** 이 서버의 파일이 몇 번 이어서 없으면 끝나나 (npm이 파일을 바꾸는 중일 수 있어서 한 번은 기다린다) */
 const MISSING_CHECKS = 2;
 
-/** 뜨는지 볼 때(--probe) 다 뜨면 찍는 줄 */
-const PROBE_OK = 'muwi web: 이 판의 서버가 떠요';
+/**
+ * 뜨는지 볼 때(--probe) 다 뜨면 찍는 표식. 떠 있는 옛 판의 서버가 새 판을 이 표식으로 본다 (판 사이의 약속):
+ * 이 표식, --probe 인자, MUWI_WEB_KEEP_PORT, /api/hello의 version·root·gaveUp은 바꾸지 않는다. 바꾸면 떠 있는 서버가 새 판으로 옮기지 못한다
+ */
+export const PROBE_MARK = 'MUWI_WEB_PROBE_OK';
 
 /**
  * 이 판의 서버가 뜨는지 본다: 서버와 같은 길(main)로 듣기까지 해 보고 끝난다 (.web.json에는 적지 않고, 비어 있는 아무 포트로 듣는다).
@@ -799,7 +833,7 @@ export function probeServer(dir: string, env: NodeJS.ProcessEnv, script: string 
   return new Promise(resolve => {
     try {
       execFile(nodeBin(env), [script, '--probe', dir], { cwd: homeOf(env), env: serverEnv(env, dir), timeout: ms, windowsHide: true, encoding: 'utf8' }, (err, stdout, stderr) => {
-        if (!err && stdout.includes(PROBE_OK)) return resolve(null);
+        if (!err && stdout.split(/\r?\n/).includes(PROBE_MARK)) return resolve(null);
         const killed = Boolean((err as { killed?: boolean } | null)?.killed);
         resolve((killed ? '' : reasonOf(`${stdout}\n${stderr}`)) || (killed ? `${ms / 1000}초 안에 뜨지 않았어요` : String(err?.message ?? '뜨지 않았어요')));
       });
@@ -840,8 +874,11 @@ async function main(dir: string, probe = false) {
     process.exit(2);
   }
   const keep = chosenPort(process.env[KEEP_PORT]) || undefined;
+  // 확인 간격 (시험에서 줄인다. 새 판으로 옮겨 띄운 서버에는 넘기지 않는다)
+  const every = Math.max(200, Number(process.env.MUWI_WEB_CHECK_MS) || 60_000);
   delete process.env.MUWI_WEB_PORT;
   delete process.env[KEEP_PORT];
+  delete process.env.MUWI_WEB_CHECK_MS;
   // 고른 포트가 없으면: 떠 있던 서버를 바꿔 뜨는 것이면 그 서버의 포트(열어 둔 페이지가 이어지게), 전에 듣고 싶었던 포트, 마지막으로 들은 포트 순서로 해 본다
   // (사람이 muwi web을 쳐서 새로 띄울 때는 잠깐 비켜 간 포트가 북마크한 포트를 덮지 않게 원하던 포트로 돌아간다. 새 주소는 그때 알려 준다)
   const preferred = chosen ?? saved?.preferredPort ?? saved?.port ?? DEFAULT_PORT;
@@ -927,7 +964,7 @@ async function main(dir: string, probe = false) {
   }
   if (probe) {
     now.server.closeAll();
-    console.log(PROBE_OK);
+    console.log(PROBE_MARK);
     process.exit(0);
   }
   // 떠 있던 서버의 포트를 그사이 다른 프로그램이 잡았다: 열어 둔 페이지의 주소가 바뀐다
@@ -1083,7 +1120,7 @@ async function main(dir: string, probe = false) {
       }
     }
   };
-  setInterval(() => void check(), 60_000).unref();
+  setInterval(() => void check(), every).unref();
   // 위 setInterval은 unref라서, 서버가 듣는 동안 살아 있게 한다
   now.server.ref();
 }

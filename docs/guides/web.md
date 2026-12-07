@@ -121,6 +121,8 @@ If you installed both `@muwi/herdr-app` and `@muwi/orca-app` and remove one of t
 | What you see | What to do |
 | --- | --- |
 | `muwi web` says it couldn't start the server | Read `~/.muwi/.web.log`. If it says the port is in use or can't be used, choose another port with `MUWI_WEB_PORT` |
+| `muwi web` says it can't read `~/.muwi/.web.json` just now | Another program (often antivirus or file indexing) is holding the file. Wait a moment and run the command again. muwi doesn't make a new token in the meantime, so your bookmarked address stays the same |
+| The page says `muwi couldn't start the task graph` | The page waits about a minute for the server, for example while an app restores its browser panel before the server is up, or while the server moves to a new version. If it still can't reach it, run `muwi web --status`, start the server with `muwi web` if it isn't running, then reload the page |
 | `muwi web` says the server runs on another port than you bookmarked | Another program had the port when the server started. Stop that program, then run `muwi web stop` and `muwi web` |
 | `muwi web` asks you to run setup first | The page reads records through `~/.local/bin/muwi`, which setup installs. Run `muwi-web setup` (or `muwi setup`, `muwi-orca setup`) |
 | The page says it needs the address that `muwi web` printed | The address is missing the token, or the token changed. Run `muwi web --status` and use the address it prints |

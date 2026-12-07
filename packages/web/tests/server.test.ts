@@ -8,8 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
-import { Busy, ROOT, SELF, VERSION, chosenPort, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
+import { spawn, spawnSync } from 'node:child_process';
+import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, stopServer } from '../src/web.ts';
 import { alive, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
@@ -219,6 +219,23 @@ test('기록 폴더가 바뀌면 페이지에 알린다 (바뀐 경로는 보내
   }
 });
 
+test('이름 없는 감시 알림 뒤에는 그래프가 읽는 파일이 바뀌었을 때만 깨운다 (작업 폴더의 설치·빌드로는 깨우지 않는다)', () => {
+  const dir = tmp('stamp');
+  const put = (rel: string, text = '{}') => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  for (const rel of ['w1/plan.json', 'w1/events.jsonl', '.sessions/s1.json', '.subagents/s1/a1', 'config.json']) put(rel);
+  const before = readsStamp(dir);
+  for (const rel of ['w1/repo/node_modules/x/index.js', 'w1/notes.md', '.sessions/s1.ok', '.sessions/.s1.lock.pid', '.subagents/s1/.ended/a0', '.subagents/s1/.starting/x.json', 'setup.json', '.web.log']) put(rel, 'changed');
+  assert.equal(readsStamp(dir), before);
+  for (const rel of ['w1/events.jsonl', 'w2/plan.json', '.sessions/s2.json', '.subagents/s1/a2', 'config.json']) {
+    const was = readsStamp(dir);
+    put(rel, `changed ${rel} ${Math.random()}`);
+    assert.notEqual(readsStamp(dir), was, rel);
+  }
+});
+
 test('기록이 쉬지 않고 바뀌어도 첫 바뀜에서 1초 안에는 페이지에 알린다', async () => {
   const b = await bench();
   const writer = setInterval(() => {
@@ -251,7 +268,7 @@ test('기록이 쉬지 않고 바뀌어도 첫 바뀜에서 1초 안에는 페�
 
 test('그래프가 읽는 기록만 깨운다 (작업 폴더에 둔 파일, 잠금, 임시 파일, 서버의 파일은 빼고)', () => {
   for (const p of ['w1', 'w1/plan.json', 'w1/events.jsonl', '.sessions/s1.json', '.subagents/s1', '.subagents/s1/a1', '.trash/2026-w1', 'config.json']) assert.equal(graphReads(p), true, p);
-  for (const p of ['.web.json', '.web.log', '.web.lock', 'w1/notes.md', 'w1/repo/a.ts', 'w1/plan.json.123.tmp', '.sessions/.s1.lock', '.sessions/s1.json.9.tmp', '.trash/2026-w1/plan.json', '.spawns/t.json', '.orca-plugin/x']) {
+  for (const p of ['.web.json', '.web.log', '.web.lock', 'w1/notes.md', 'w1/repo/a.ts', 'w1/plan.json.123.tmp', '.sessions/.s1.lock', '.sessions/s1.json.9.tmp', '.sessions/s1.ok', '.sessions/.s1.lock.pid', '.subagents/s1/.ended', '.subagents/s1/.starting', '.subagents/s1/.starting/x.json', '.trash/2026-w1/plan.json', '.spawns/t.json', '.orca-plugin/x']) {
     assert.equal(graphReads(p), false, p);
   }
   // 폴더 자체가 바뀌었다는 알림(Windows는 안에 파일을 만들거나 지우면 보낸다)으로는 깨우지 않는다. 생기거나 없어진 것은 깨운다
@@ -340,7 +357,7 @@ test('muwi web stop은 토큰으로 답한 서버면 뜬 때가 재부팅 전처
   await until(() => !alive(s.pid), 5000);
 });
 
-test('페이지가 부른 muwi를 실제로 실행해 결과를 JSON으로 돌려준다 (폴더가 아닌 cwd는 쓰지 않는다)', { skip: process.platform === 'win32' }, async () => {
+test('페이지가 부른 muwi를 실제로 실행해 결과를 JSON으로 돌려준다 (실행할 폴더는 페이지가 정하지 않는다)', { skip: process.platform === 'win32' }, async () => {
   const dir = tmp('run');
   const home = tmp('runhome');
   const bin = path.join(home, '.local', 'bin');
@@ -358,7 +375,7 @@ test('페이지가 부른 muwi를 실제로 실행해 결과를 JSON으로 돌�
     assert.equal(j.code, 0, j.stderr);
     assert.match(j.stdout, /^title\|w\|--\|New title\|/);
     const inDir = JSON.parse((await call(port, '/api/exec', { headers: { 'x-muwi-token': TOKEN }, body: { command: path.join(bin, 'muwi'), args: ['viewed'], cwd: dir } })).text);
-    assert.equal(fs.realpathSync(inDir.stdout.split('|').at(-1).trim()), fs.realpathSync(dir));
+    assert.equal(fs.realpathSync(inDir.stdout.split('|').at(-1).trim()), fs.realpathSync(process.cwd()));
   } finally {
     server.closeAll();
   }
@@ -1169,6 +1186,111 @@ test('처음 띄워서 원하던 포트를 비켜 갔으면 북마크한 주소�
   assert.match(movedText(moved, true) ?? '', /7387번 포트를 쓸 수 없어서 50000번 포트로 띄웠어요/);
   assert.match(movedText(moved) ?? '', /북마크한 주소와 달라요/);
   assert.equal(movedText({ port: 7387, token: TOKEN }, true), null);
+});
+
+test('판 사이의 약속(떠 있는 옛 판의 서버가 새 판을 띄우고 확인하는 이름)은 그대로다', async () => {
+  assert.equal(PROBE_MARK, 'MUWI_WEB_PROBE_OK');
+  assert.equal(KEEP_PORT, 'MUWI_WEB_KEEP_PORT');
+  const dir = tmp('contract');
+  writeState(dir, { port: 0, token: TOKEN });
+  const r = spawnSync(process.execPath, [SELF, '--probe', dir], { encoding: 'utf8', env: { ...process.env, MUWI_DIR: dir } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.split(/\r?\n/).includes('MUWI_WEB_PROBE_OK'), r.stdout);
+  const { port, server } = await bench();
+  try {
+    const h = await hello(port, TOKEN);
+    assert.deepEqual([typeof h?.version, typeof h?.root, typeof h?.pid], ['string', 'string', 'number']);
+  } finally {
+    server.closeAll();
+  }
+});
+
+/** 패키지 사본에서 서버를 띄운다 (확인 간격을 줄인다). 홈에는 setup이 넣은 것 같은 muwi를 둔다 */
+async function copyServer(name: string, version: string) {
+  const pkg = packageCopy(name, version);
+  const home = tmp(`${name}-home`);
+  const muwi = muwiPath(home);
+  fs.mkdirSync(path.dirname(muwi), { recursive: true });
+  fs.writeFileSync(muwi, '#!/bin/sh\n# muwi setup이 만든 파일\necho "{}"\n', { mode: 0o755 });
+  const dir = tmp(`${name}-dir`);
+  writeState(dir, { port: 0, token: TOKEN });
+  const log = fs.openSync(path.join(dir, '.web.log'), 'a');
+  const child = spawn(process.execPath, [path.join(pkg, 'src', 'server.ts'), dir], { env: { ...process.env, HOME: home, USERPROFILE: home, MUWI_WEB_CHECK_MS: '300' }, stdio: ['ignore', log, log] });
+  fs.closeSync(log);
+  await until(() => readState(dir)?.pid === child.pid, 10_000);
+  const bump = (to: string) => {
+    const file = path.join(pkg, 'package.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), version: to }));
+  };
+  return { pkg, dir, child, port: readState(dir)!.port, bump, log: () => fs.readFileSync(path.join(dir, '.web.log'), 'utf8') };
+}
+
+test('패키지의 판이 바뀌면 떠 있는 서버가 스스로 그 판으로 옮긴다: 같은 포트와 토큰으로 새 판이 듣고 옛 서버는 끝난다', { skip: process.platform === 'win32' }, async () => {
+  const s = await copyServer('move-ok', '0.0.1');
+  try {
+    assert.equal((await hello(s.port, TOKEN))?.version, '0.0.1');
+    s.bump('0.0.2');
+    await until(() => readState(s.dir)?.version === '0.0.2', 20_000);
+    assert.deepEqual([(await hello(s.port, TOKEN))?.version, readState(s.dir)?.port, readState(s.dir)?.token], ['0.0.2', s.port, TOKEN]);
+    await until(() => s.child.exitCode !== null);
+    assert.equal(s.child.exitCode, 0);
+    assert.match(s.log(), /0\.0\.1 판에서 0\.0\.2 판으로 옮겼어요/);
+  } finally {
+    s.child.kill();
+    await stopServer(s.dir);
+  }
+});
+
+test('새 판이 뜨지 않으면 떠 있는 서버는 듣기를 끊지 않고 계속 듣는다 (다음에 다시 해 본다)', { skip: process.platform === 'win32' }, async () => {
+  const s = await copyServer('move-broken', '0.0.1');
+  try {
+    s.bump('0.0.2');
+    fs.writeFileSync(path.join(s.pkg, 'src', 'server.ts'), "console.error('Error: lab: this version cannot start');\nprocess.exit(1);\n");
+    await until(() => /0\.0\.2 판의 서버가 뜨지 않아서 \(Error: lab: this version cannot start\) 0\.0\.1 판이 계속 들어요\. 2분 뒤에 다시 해 봐요/.test(s.log()), 20_000);
+    assert.equal((await hello(s.port, TOKEN))?.version, '0.0.1');
+    assert.deepEqual([readState(s.dir)?.pid, s.child.exitCode], [s.child.pid, null]);
+  } finally {
+    s.child.kill();
+  }
+});
+
+test('떠 있는 서버를 끈 뒤 .web.json을 잠깐 읽지 못해도 토큰을 새로 만들지 않는다 (기다렸다 쓰고, 그래도 못 읽으면 알린다)', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  for (const back of [true, false]) {
+    const dir = tmp('kill-unread');
+    const file = stateFile(dir);
+    // 파일이 없어진 서버(ok: false)라 바꿔 띄운다. 끝날 때 .web.json을 읽지 못하게 해 둔다 (back이면 0.7초 뒤 다시 읽을 수 있다)
+    const fake = spawn(process.execPath, ['-e', `
+      const http = require('node:http');
+      const fs = require('node:fs');
+      const { spawn } = require('node:child_process');
+      const s = http.createServer((q, r) => {
+        r.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+        r.end(JSON.stringify({ version: '0.0.1', ok: false, pid: process.pid }));
+      });
+      s.listen(0, '127.0.0.1', () => console.log(s.address().port));
+      process.on('SIGTERM', () => {
+        fs.chmodSync(${JSON.stringify(file)}, 0);
+        if (${back}) spawn(process.execPath, ['-e', 'setTimeout(() => require("node:fs").chmodSync(${JSON.stringify(file).replace(/"/g, '\\"')}, 0o600), 700)'], { detached: true, stdio: 'ignore' }).unref();
+        process.exit(0);
+      });
+    `], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const port = await new Promise<number>(resolve => fake.stdout!.once('data', d => resolve(Number(String(d).trim()))));
+    writeState(dir, { port, token: TOKEN, preferredPort: 7387, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+    try {
+      if (back) {
+        const s = await ensureServer(dir);
+        assert.deepEqual([s.started, s.token, s.port, s.fresh], [true, TOKEN, port, undefined]);
+        assert.equal(readState(dir)?.preferredPort, 7387);
+      } else {
+        await assert.rejects(ensureServer(dir), /읽지 못해요.*떠 있던 서버는 껐어요/);
+      }
+    } finally {
+      fs.chmodSync(file, 0o600);
+      fake.kill();
+      await stopServer(dir);
+    }
+    assert.equal(readState(dir)?.token, TOKEN, String(back));
+  }
 });
 
 test('떠 있는 서버가 더 새 판이면 낮은 판의 muwi web이 끄지 않는다', async () => {
