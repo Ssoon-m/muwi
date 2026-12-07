@@ -36,28 +36,30 @@ export function fromSubagent(dir: string, work: string, id: string, key: string 
 }
 
 /**
- * 이 계획(muwi plan --work <작업>)을 서브에이전트가 적는가: 스스로 밝혔거나(--sub), 훅이 방금 그 서브에이전트의 명령으로 적어 뒀다.
- * 서브에이전트가 적는 계획은 세션을 그 작업에 붙이지 않는다. 같은 자리에서는 세션 자신의 항목을 먼저 본다. 쓴 항목은 가져간다
+ * 이 계획(muwi plan --work <작업>)을 서브에이전트가 적는가: 훅이 방금 그 서브에이전트의 명령으로 적어 뒀으면 그 서브에이전트의 id,
+ * 그런 항목 없이 스스로 밝혔으면(--sub) true, 세션 자신의 계획이면 false.
+ * 서브에이전트가 적는 계획은 세션을 그 작업에 붙이지 않는다. 같은 자리에서는 세션 자신의 항목을 먼저 본다 (--sub면 서브에이전트의 항목만). 쓴 항목은 가져간다
  */
-export function planFromSubagent(dir: string, work: string, key: string | null, sub = false): boolean {
-  if (sub) return true;
-  if (!key) return false;
-  const first = startingFor(pendingStarts(dir, key), work, PLAN_NODE, false)[0];
+export function planFromSubagent(dir: string, work: string, key: string | null, sub = false): string | boolean {
+  const first = key ? startingFor(pendingStarts(dir, key), work, PLAN_NODE, sub)[0] : undefined;
   if (first && first.work !== ANY_WORK) takeStarting(first.file);
-  return Boolean(first?.agent);
+  return first?.agent ?? sub;
 }
 
 /**
  * 작업을 주지 않은 시작이 쓸 작업: 서브에이전트가 같은 명령의 앞 muwi plan --work X로 정한 작업 (그 계획은 세션을 X에 붙이지 않는다).
- * 그 노드를 세션 자신도 시작하겠다고 남겼으면 쓰지 않는다: 세션 자신의 시작은 세션이 붙은 작업이다 (다른 작업에서 같은 id를 시작하려는 서브에이전트가 있어도).
- * 그런 항목이 여러 작업에 있으면(서브에이전트 여럿이 각자 계획을 적고 같은 id를 시작한다) 이 명령이 누구의 것인지 모른다: 먼저 남긴 것을 쓴다
- * (세션이 붙은 작업으로 가면 그 노드를 세션의 것으로 적는다)
+ * 세션 자신도 그 노드를 작업 없이 시작하겠다고 남겼으면(이 명령이 계획 없이 갈 작업 fallback, 곧 세션이 붙은 작업이나 *에) 이 명령이 누구의 것인지 모른다:
+ * 작업을 주지 않고 fallback으로 가고(세션 자신의 시작은 세션이 붙은 작업이다), 그 서브에이전트들을 그 시작의 후보(maybe)로 준다.
+ * 세션 자신의 항목이라도 작업을 준 것(named)과 다른 작업의 것은 세지 않는다: 그 명령의 muwi는 이 명령이 아니다. 서브에이전트라고 밝혔으면(--sub) 세션의 항목을 보지 않는다.
+ * 계획한 항목이 여러 작업에 있으면(서브에이전트 여럿이 각자 계획을 적고 같은 id를 시작한다) 이 명령이 누구의 것인지 모른다: 먼저 남긴 것을 쓴다
  */
-export function plannedWork(dir: string, id: string, key: string | null): string | undefined {
-  if (!key) return undefined;
+export function plannedWork(dir: string, id: string, key: string | null, o: { sub?: boolean; fallback?: string } = {}): { work?: string; maybe: string[] } {
+  if (!key) return { maybe: [] };
   const list = pendingStarts(dir, key).filter(s => s.node === id);
-  if (list.some(s => !s.agent)) return undefined;
-  return list.find(s => s.planned && s.work !== ANY_WORK)?.work;
+  const planned = list.filter(s => s.planned && s.agent && s.work !== ANY_WORK);
+  if (!planned.length) return { maybe: [] };
+  const own = !o.sub && list.some(s => !s.agent && !s.named && (s.work === ANY_WORK || s.work === o.fallback));
+  return own ? { maybe: [...new Set(planned.map(s => s.agent!))] } : { work: planned[0].work, maybe: [] };
 }
 
 /**
@@ -79,7 +81,7 @@ function attemptAgent(dir: string, work: string, node: PlanNode, key: string | n
  * 회차: 처음 시작하거나, 끝냈거나 막혔던 노드를 다시 시작하면 새 회차다.
  * 기다리다 이어 하거나, 잠시 멈췄다(pause) 다시 하거나, 하는 중에 다른 쪽이 이어받는 것은 같은 회차다.
  */
-export function markNode(dir: string, work: string, id: string, status: NodeStatus, note: string | undefined, key: string | null, env: NodeJS.ProcessEnv = process.env, o: { sub?: boolean; why?: string } = {}): Plan | null {
+export function markNode(dir: string, work: string, id: string, status: NodeStatus, note: string | undefined, key: string | null, env: NodeJS.ProcessEnv = process.env, o: { sub?: boolean; why?: string; maybe?: string[] } = {}): Plan | null {
   // 서브에이전트가 시작하는 것이면 훅이 방금 그 서브에이전트를 적어 뒀다 (명령에서는 세션 id가 같아 구분할 수 없다).
   // 훅이 알려 주지 않는 도구에서는 서브에이전트가 스스로 밝힌다 (--sub). 그때는 이름을 지어 준다.
   // 항목은 가져간다(지운다): 같은 노드를 둘이 동시에 시작해도 하나씩 가진다. 작업을 모르고 적은 항목(*)은 반복문의 다음 시작도 쓰므로 두고 쓴다
@@ -103,7 +105,8 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
   // 훅이 서브에이전트를 알려 주는 도구인데 이 시작의 항목이 없다 (훅이 읽지 못하는 꼴의 명령, 12시간 넘게 기다린 시작): 이름을 지어 적고,
   // 그 세션에서 도는 서브에이전트를 후보로 함께 적는다 (그중 하나라도 돌면 멈춤이 아니다). 그 서브에이전트들을 이 노드의 것으로 옮기지는 않는다
   const guessed = declared && key && session?.hooked ? runningAgents(dir, key) : [];
-  const maybes = [...maybe, ...guessed.filter(a => !maybe.includes(a))];
+  // 부른 쪽이 준 후보(o.maybe): 다른 작업에 같은 id를 계획하고 작업 없이 시작하겠다고 남긴 서브에이전트 (plannedWork). 이 노드의 것으로 옮기지는 않는다
+  const maybes = [...new Set([...maybe, ...guessed, ...(status === 'doing' ? (o.maybe ?? []) : [])])];
 
   const plan = withLock(workDir(dir, work), () => {
     const plan = readPlan(dir, work);

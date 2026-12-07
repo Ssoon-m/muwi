@@ -81,8 +81,8 @@ export type EventBody =
    */
   | {
     type: 'plan'; by: 'ai' | 'human'; why?: string; first?: boolean; added: string[]; removed: string[]; changed: string[];
-    /** 서브에이전트가 적은 계획 (맡긴 세션을 그 작업에 붙이지 않았다) */
-    sub?: true;
+    /** 서브에이전트가 적은 계획 (맡긴 세션을 그 작업에 붙이지 않았다). 훅이 알려 줬으면 그 서브에이전트의 id, --sub로 밝혔으면 true */
+    sub?: true | string;
     shapes?: NodeShape[]; edits?: NodeEdit[]; gone?: (NodeShape & { status: NodeStatus })[];
   }
   /**

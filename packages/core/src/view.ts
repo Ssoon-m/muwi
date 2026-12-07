@@ -299,8 +299,9 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
         if (e.agent) {
           owners.add(e.agent);
           seenAgents.add(e.agent);
-          // 같은 노드를 시작하겠다고 남긴 다른 서브에이전트(후보)도 이 노드를 하는 쪽이다
-          for (const m of e.maybe ?? []) owners.add(m);
+          // 같은 노드를 시작하겠다고 남긴 다른 서브에이전트(후보)도 이 노드를 하는 쪽이다.
+          // 항목 없이 --sub로 밝힌 시작의 후보(그때 돌던 서브에이전트 전부. declared)는 짐작이라 넣지 않는다 (그 서브에이전트들이 도운 다른 노드에서 빠지지 않게)
+          if (!e.declared) for (const m of e.maybe ?? []) owners.add(m);
         }
         d.seen = Boolean(e.seen);
       } else {
@@ -508,9 +509,13 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     : counts.total > 0 && counts.done === counts.total ? 'done'
     : null;
   // 하는 노드가 없다: 앞 노드를 끝내고 다음 노드를 아직 시작하지 않았다. 그 작업에 붙어 있는 세션이 지금 하는 일로 정한다
-  const between = base ? undefined : betweenOf(plan.work, sessions, closed);
+  const attached = base ? undefined : betweenOf(plan.work, sessions, closed);
+  // 서브에이전트가 계획을 적은 작업에는 세션이 붙지 않는다: 붙은 세션이 없어도 마지막으로 이 작업에 적은 서브에이전트가 아직 돌면 작업 중이다
+  // (노드를 끝내고 다음 노드를 시작하기 전, 계획을 적고 첫 노드를 시작하기 전)
+  const handRuns = attached === 'gone' && lastHandRuns(events, sessions, closed);
+  const between: Between | undefined = handRuns ? 'working' : attached;
   // 그 작업에 붙어 있는 세션이 뒤에서 도는 서브에이전트를 기다린다: 보기가 세션 상태를 새로 볼 때(멈춤) 이것을 보고 작업 중으로 둔다
-  const subLive = between ? Object.entries(sessions).some(([key, s]) => s.work === plan.work && !closed.has(key) && s.agents?.length) : false;
+  const subLive = handRuns || (between ? Object.entries(sessions).some(([key, s]) => s.work === plan.work && !closed.has(key) && s.agents?.length) : false);
   const state: WorkState = base ?? BETWEEN_STATE[between!];
   // 맡은 세션이 없다: 이 작업을 직접 한 세션(계획이나 노드를 서브에이전트 없이 적은 세션) 중 가장 늦게 적은, 살아 있는 세션이 다른 작업에 붙어 있으면 그리로 간 것이다.
   // 다른 작업의 세션이 서브에이전트로 노드 하나를 도운 것은 따르지 않는다
@@ -607,6 +612,31 @@ function betweenOf(work: string, sessions: Record<string, SessionInfo>, closed: 
   if (mine.some(s => s.agents?.length)) return 'working';
   if (mine.some(s => s.status)) return 'stopped';
   return 'unknown';
+}
+
+/**
+ * 이 작업에 마지막으로 적은 서브에이전트가 그 세션에서 아직 도는가 (그 세션은 닫히지 않았다). 서브에이전트가 적은 계획(sub에 그 id)과
+ * 서브에이전트가 시작한 회차의 기록(시작의 agent와 후보 maybe)을 본다. 세션이 직접 한 회차의 기록이 마지막이면 아니다.
+ * 서브에이전트라고만 밝힌 계획(sub가 true)과 그 밖의 계획 바꾸기(muwi add 등. 누가 했는지 모른다)는 보지 않는다
+ */
+function lastHandRuns(events: Event[], sessions: Record<string, SessionInfo>, closed: Map<string, number>): boolean {
+  const starters = new Map<string, string[]>();
+  let hands: string[] = [];
+  let session: string | undefined;
+  for (const e of events) {
+    if (!e.session) continue;
+    if (e.type === 'plan') {
+      if (typeof e.sub !== 'string') continue;
+      hands = [e.sub];
+    } else if (e.type === 'node') {
+      const attempt = `${e.node}#${e.attempt ?? 1}`;
+      if (e.status === 'doing') starters.set(attempt, e.agent ? [e.agent, ...(e.maybe ?? [])] : []);
+      hands = starters.get(attempt) ?? [];
+    } else continue;
+    session = e.session;
+  }
+  const running = session && !closed.has(session) ? (sessions[session]?.agents ?? []) : [];
+  return hands.some(a => running.includes(agentName(a)));
 }
 
 /** 이 작업을 직접 한 세션 중 가장 늦게 적은, 살아 있는 세션이 지금 붙어 있는 다른 작업. 없으면 undefined */

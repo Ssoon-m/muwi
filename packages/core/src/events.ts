@@ -466,7 +466,7 @@ export type Happened = {
   native?: string;
   /**
    * 그 세션의 서브에이전트가 끝을 알리지 않고 끝났는가 (사람이 Esc로 끊었다). 도구가 알아볼 수 있을 때 커넥터가 준다 (Claude Code는 그 서브에이전트의 대화 기록).
-   * 세션이 말을 시작하거나 마칠 때 본다
+   * 세션이 말을 시작하거나 마칠 때, 세션의 차례가 끊길 때 본다
    */
   endedAgent?: (agent: string) => boolean;
 } & (
@@ -554,7 +554,9 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
         const joined = s.joined === null ? ANY_WORK : s.joined;
         const w = s.anyWork ? ANY_WORK : (s.work ?? (env.MUWI_WORK || undefined) ?? joined ?? attached);
         const planned = Boolean(agent && !s.plan && !s.anyWork && s.work === undefined && typeof s.joined === 'string');
-        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node, ...(h.use ? { use: h.use } : {}), ...(h.background || (agent && detachedIn(h.command)) ? { bg: true as const } : {}), ...(planned ? { planned: true as const } : {}) }] : [];
+        // 세션 자신의 시작인데 작업을 줬다: 그 명령의 muwi는 작업을 주지 않은 시작이 아니다 (서브에이전트의 계획한 작업을 버릴지 볼 때 세지 않는다)
+        const named = !agent && (s.work !== undefined || Boolean(s.anyWork) || Boolean(env.MUWI_WORK));
+        return w ? [{ ...(agent ? { agent } : {}), work: w, node: s.node, ...(h.use ? { use: h.use } : {}), ...(h.background || (agent && detachedIn(h.command)) ? { bg: true as const } : {}), ...(planned ? { planned: true as const } : {}), ...(named ? { named: true as const } : {}) }] : [];
       });
       if (list.length) addStarting(dir, key, list);
     }
@@ -578,10 +580,21 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
   }
   if (h.kind === 'interrupted') {
     // 세션의 차례가 끊겼다 (차례 끝의 훅이 오지 않는다): 세션 자신이 남긴 것 중 뒤로 간 명령의 것이 아닌 것을 버리고,
-    // 차례를 마친 것으로 적는다 (다음 말을 기다린다. 터미널이 없는 세션은 이것으로만 안다)
+    // 차례를 마친 것으로 적는다 (다음 말을 기다린다. 터미널이 없는 세션은 이것으로만 안다).
+    // 도구는 이 훅을 기다리지 않고 부른다: 끊고 바로 새 말을 보내면 새 말의 훅이 먼저 처리될 수 있다. 이 훅 프로세스가 뜬 뒤에 새 차례가 적혔으면
+    // 그 차례를 덮지 않고 그 차례가 남긴 것도 버리지 않는다 (그 차례가 끝날 때 버린다)
     if (key && !agent) {
-      dropStarting(dir, key, { self: true });
-      touchSession(dir, key, { tool: h.tool, turn: 'done', hooked: nowIso() }, env);
+      const now = readSession(dir, key);
+      const newer = now?.turn === 'working' && Boolean(now.turnAt) && Date.parse(now.turnAt!) > performance.timeOrigin;
+      if (!newer) {
+        dropStarting(dir, key, { self: true });
+        const at = nowIso();
+        touchSession(dir, key, { tool: h.tool, turn: 'done', turnAt: at, hooked: at }, env);
+      }
+      // 함께 끊긴 서브에이전트(앞에서 돌던 것)를 도구가 알아볼 수 있으면 끝난 것으로 적는다 (다음 말까지 작업 중으로 남지 않게)
+      if (h.endedAgent) {
+        for (const a of runningAgents(dir, key)) if (h.endedAgent(a)) agentEnded(dir, key, a, undefined, { tool: h.tool, hooked: nowIso() }, env);
+      }
     }
     return {};
   }
@@ -620,7 +633,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 지침이 바뀐 것은 여기서 넣지 않는다. 말할 때 문맥을 넣을 수 없는 도구가 있어서, 어느 도구에서나 되는 muwi 명령의 출력으로 전한다 (guideUpdate)
     // 서브에이전트가 끝난 것은 세션의 차례가 아니다
     if (agent) return {};
-    touchSession(dir, key, { ...patch, turn: h.kind === 'prompt' ? 'working' : 'done' }, env);
+    touchSession(dir, key, { ...patch, turn: h.kind === 'prompt' ? 'working' : 'done', turnAt: patch.hooked }, env);
     // 세션이 차례를 마쳤으면 이번 차례에 실행한 명령은 다 끝났다. 세션 자신이 남긴 "곧 시작한다"(실행되지 않은 시작)는 버린다
     // (끝난 명령을 알려 주지 않는 도구, 거절을 알리지 않은 경우). 뒤에서 도는 명령의 것은 둔다.
     // 말을 걸 때(prompt)는 버리지 않는다: 일하는 중에 사람이 보낸 말이 도는 명령보다 먼저 올 수 있다

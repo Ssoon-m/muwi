@@ -83,13 +83,13 @@ command_text() {
     }')
 }
 # 노드를 시작할 수 있는 명령인가: 명령 낱말 muwi 뒤에 node와 낱말 start가 있다 (muwi node <id> start), 또는 옛 꼴 muwi start.
-# 경로의 muwi(cd ~/work/muwi && pnpm start)는 아니다: muwi 바로 뒤에 빈칸이 와야 하고, muwi와 node 사이에 명령을 잇는 글자(; & |)가 없어야 한다
-# (cd ~/muwi && node scripts/start.js). 글자에 붙은 start(restart, startingKey)도 아니다.
+# 경로의 muwi(cd ~/work/muwi && pnpm start)는 아니다: muwi 바로 뒤에 빈칸이 와야 하고, muwi와 start 사이에 명령을 잇는 글자(; & |)가 없어야 한다
+# (cd ~/muwi && node scripts/start.js, ls ~/muwi node_modules; npm start). 글자에 붙은 start(restart, startingKey)도 아니다.
 # 명령은 JSON 그대로라 탭은 \t, 따옴표는 \"로, 줄 이음은 \\\n으로 온다: 탭 뒤의 낱말("muwi\tnode", 줄 이음 뒤의 start),
 # 따옴표 친 경로("$HOME/.local/bin/muwi" node …, '/usr/local/bin/muwi' node …), muwi 바로 뒤의 줄 이음도 본다.
 # sh의 패턴(*…*…*)은 긴 명령(체크리스트를 적는 heredoc, 이어 붙인 muwi 명령)에서 되짚느라 길이의 세제곱으로 느려진다:
 # muwi와 start가 함께 든 명령만 grep -E(되짚지 않는다)로 한 번 본다. 바이트로 본다 (로캘이 바이트를 글자로 읽지 못해도 실패하지 않게)
-START_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+([^;&|]*node.*([^A-Za-z0-9_]|\\[nt])start([^A-Za-z0-9_]|$)|start([ 	]|\\t))'
+START_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+([^;&|]*node[^;&|]*([^A-Za-z0-9_]|\\[nt])start([^A-Za-z0-9_]|$)|start([ 	]|\\t))'
 # 작업을 준 muwi plan (muwi plan --work X, MUWI_WORK=X muwi plan): 그 계획을 서브에이전트가 적는지 적어 둔다 (서브에이전트의 계획은 세션을 그 작업에 붙이지 않는다)
 PLAN_RE='muwi(\\"|'"'"')?([ 	]|\\t|\\\\\\n)+plan([ 	]|\\t|\\\\\\n|$)'
 starts() {

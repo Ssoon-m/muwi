@@ -172,7 +172,7 @@ type Paused = { id: string; by: string[] };
  * make는 잠금을 잡은 뒤에 지금 계획을 받아 새 계획을 만든다 (그 사이에 다른 세션이 바꾼 것을 덮어쓰지 않게).
  * whole: 계획을 통째로 다시 낸 것. 이미 시작했거나 끝난 노드가 빠져 있으면 받지 않는다
  */
-function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInput, a: Args, whole = false, sub = false): { plan: Plan; created: boolean; changed: boolean; paused: Paused[]; keptTitle?: boolean } {
+function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInput, a: Args, whole = false, sub: string | boolean = false): { plan: Plan; created: boolean; changed: boolean; paused: Paused[]; keptTitle?: boolean } {
   const key = sessionKey();
   const by = a.flags.human || str(a, 'by') === 'human' ? 'human' : 'ai';
   const why = str(a, 'why')?.trim() || undefined;
@@ -197,7 +197,7 @@ function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInp
         nodes: carryStatus([], input.nodes),
       };
       writePlan(dir, plan);
-      appendEvent(dir, work, { type: 'plan', by, ...(why ? { why } : {}), ...(sub ? { sub: true as const } : {}), first: true, added: plan.nodes.map(n => n.id), removed: [], changed: [], shapes: input.nodes.map(shape) }, key, at);
+      appendEvent(dir, work, { type: 'plan', by, ...(why ? { why } : {}), ...(sub ? { sub } : {}), first: true, added: plan.nodes.map(n => n.id), removed: [], changed: [], shapes: input.nodes.map(shape) }, key, at);
       return { plan, created: true, changed: true, paused: [] };
     }
     const diff = diffPlan(old.nodes, input.nodes);
@@ -233,7 +233,7 @@ function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInp
     writePlan(dir, plan);
     if (!isEmptyDiff(diff)) {
       appendEvent(dir, work, {
-        type: 'plan', by, ...(why ? { why } : {}), ...(sub ? { sub: true as const } : {}), ...diff,
+        type: 'plan', by, ...(why ? { why } : {}), ...(sub ? { sub } : {}), ...diff,
         // 생긴 노드의 모양과 바뀐 노드의 전과 뒤. 무엇이 어떻게 바뀌었는지 기록만으로 알 수 있게
         ...(diff.added.length ? { shapes: input.nodes.filter(n => diff.added.includes(n.id)).map(shape) } : {}),
         ...(diff.changed.length ? { edits: editsOf(old.nodes, input.nodes, diff.changed) } : {}),
@@ -333,9 +333,10 @@ function cmdPlan(a: Args, dir: string) {
   if (!changed) return out(`바뀐 것이 없어요: ${work}${kept}`);
   out(`${created ? '계획을 적었어요' : '계획을 바꿨어요'}: ${work} (노드 ${plan.nodes.length}개)${kept}`);
   printPlan(plan);
-  // 서브에이전트는 세션이 붙지 않았으므로 이 작업에 적는 명령마다 --work를 붙인다 (muwi는 시작이 아닌 명령을 누가 실행했는지 모른다: 붙이지 않으면 맡긴 세션의 작업에 적힌다)
-  if (created) out(sub ? `노드를 시작할 때 muwi node <id> start --work ${work}, 끝낼 때 muwi node <id> done "<결과 한 줄>" --work ${work}` : '노드를 시작할 때 muwi node <id> start, 끝낼 때 muwi node <id> done "<결과 한 줄>"');
-  if (sub) out(`서브에이전트가 적은 계획이라 맡긴 세션을 ${work}에 붙이지 않았어요. 이 작업에 적는 명령에는 늘 --work ${work}를 붙여요 (붙이지 않으면 맡긴 세션의 작업에 적혀요).`);
+  // 서브에이전트는 세션이 붙지 않았으므로 이 작업에 적는 명령마다 --work를 붙인다 (muwi는 시작이 아닌 명령을 누가 실행했는지 모른다: 붙이지 않으면 맡긴 세션의 작업에 적힌다).
+  // 시작에는 --sub도 붙인다: 훅이 서브에이전트를 알려 주지 않는 도구에서는 밝히지 않은 시작을 세션 자신의 것으로 보고 세션을 그 작업에 붙인다
+  if (created) out(sub ? `노드를 시작할 때 muwi node <id> start --sub --work ${work}, 끝낼 때 muwi node <id> done "<결과 한 줄>" --work ${work}` : '노드를 시작할 때 muwi node <id> start, 끝낼 때 muwi node <id> done "<결과 한 줄>"');
+  if (sub) out(`서브에이전트가 적은 계획이라 맡긴 세션을 ${work}에 붙이지 않았어요. 이 작업에 적는 명령에는 늘 --work ${work}를 붙이고, 시작에는 --sub도 붙여요 (붙이지 않으면 맡긴 세션의 작업에 적히거나 맡긴 세션이 이 작업으로 옮겨 붙어요).`);
   if (created) warnUnhooked(dir);
 }
 
@@ -460,13 +461,23 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   if (status === 'waiting' && !note) throw new Fail('무엇을 기다리는지 적어요: muwi node <id> wait "<사람에게 물어볼 것>"');
   if (status === 'blocked' && !note) throw new Fail('왜 막혔는지 적어요: muwi node <id> block "<이유>"');
   const key = sessionKey();
-  // 작업을 주지 않은 서브에이전트의 시작이 같은 명령의 앞 muwi plan --work X 뒤에 있으면 그 작업이다 (서브에이전트의 계획은 세션을 X에 붙이지 않는다)
-  const planned = status === 'doing' && !str(a, 'work') && !process.env.MUWI_WORK ? plannedWork(dir, id, key) : undefined;
-  const work = planned && readPlan(dir, planned) ? planned : resolveWork(a, dir);
+  // 작업을 주지 않은 서브에이전트의 시작이 같은 명령의 앞 muwi plan --work X 뒤에 있으면 그 작업이다 (서브에이전트의 계획은 세션을 X에 붙이지 않는다).
+  // 세션 자신도 이 명령이 갈 작업(세션이 붙은 작업)에서 그 노드를 작업 없이 시작하겠다고 남겼으면 누구의 명령인지 모른다: 그 작업으로 가고 그 서브에이전트를 후보로 적는다
+  let planned: { work?: string; maybe: string[] } | undefined;
+  if (status === 'doing' && !str(a, 'work') && !process.env.MUWI_WORK) {
+    let fallback: string | undefined;
+    try {
+      fallback = resolveWork(a, dir);
+    } catch {
+      fallback = undefined;
+    }
+    planned = plannedWork(dir, id, key, { sub: Boolean(a.flags.sub), ...(fallback ? { fallback } : {}) });
+  }
+  const work = planned?.work && readPlan(dir, planned.work) ? planned.work : resolveWork(a, dir);
   // 서브에이전트가 실행한 명령이면 부모 세션이 붙은 작업을 바꾸지 않는다 (--work를 붙여 적어도). 부모에게 갈 말도 받지 않는다
   const sub = fromSubagent(dir, work, id, key, Boolean(a.flags.sub), status === 'doing');
   const why = str(a, 'why')?.trim() || undefined;
-  const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), ...(why ? { why } : {}) });
+  const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), ...(why ? { why } : {}), ...(planned?.maybe.length ? { maybe: planned.maybe } : {}) });
   if (!result) {
     const plan = needPlan(dir, work);
     throw new Fail(`없는 노드예요: ${id}. 있는 노드: ${plan.nodes.map(n => n.id).join(', ')}. 새 노드면 muwi add <id> "<제목>" --after <앞 노드> --why "<이유>"로 먼저 넣어요 (이 작업의 흐름에 없는 일이면 새 작업으로).`);

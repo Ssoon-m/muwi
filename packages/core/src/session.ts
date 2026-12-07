@@ -31,6 +31,8 @@ export type Session = {
   proc?: Proc | null;
   /** 훅이 알려 준 지금 차례: working(사람이 말을 걸어 일하는 중), done(말을 끝내고 다음 말을 기다림) */
   turn?: 'working' | 'done';
+  /** 차례(turn)를 적은 시각. 늦게 처리된 끊김(Interrupt)의 훅이 그 뒤에 시작한 차례를 덮지 않게 본다 */
+  turnAt?: string;
   /** 훅이 세션이 끝났다고 알린 시각 */
   endedAt?: string;
   /** 지금 붙어 있는 작업 */
@@ -230,9 +232,10 @@ export function runningAgents(dir: string, key: string): string[] {
  */
 /**
  * planned: 작업을 주지 않은 서브에이전트의 시작인데 같은 명령의 앞 muwi plan --work X가 그 작업을 정했다
- * (서브에이전트의 계획은 세션을 그 작업에 붙이지 않으므로 그 시작이 쓸 작업을 여기서 안다)
+ * (서브에이전트의 계획은 세션을 그 작업에 붙이지 않으므로 그 시작이 쓸 작업을 여기서 안다).
+ * named: 세션 자신의 시작인데 작업을 명령이나 환경으로 줬다 (--work, MUWI_WORK). 그 시작은 작업을 주지 않은 시작이 아니다 (node.ts의 plannedWork)
  */
-export type Starting = { agent?: string; work: string; node: string; at: string; use?: string; bg?: true; planned?: true };
+export type Starting = { agent?: string; work: string; node: string; at: string; use?: string; bg?: true; planned?: true; named?: true };
 export type PendingStart = Starting & { file: string };
 
 /** 작업을 알 수 없는 "곧 시작한다"의 작업 자리 (작업 이름에는 쓸 수 없는 글자다) */
@@ -260,7 +263,7 @@ export function addStarting(dir: string, key: string, list: Omit<Starting, 'at'>
     for (let tries = 0; tries < 2; tries++) {
       try {
         fs.mkdirSync(folder, { recursive: true });
-        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at, ...(s.use ? { use: s.use } : {}), ...(s.bg ? { bg: true } : {}), ...(s.planned ? { planned: true } : {}) }) + '\n');
+        fs.writeFileSync(tmp, JSON.stringify({ ...(s.agent ? { agent: s.agent } : {}), work: s.work, node: s.node, at, ...(s.use ? { use: s.use } : {}), ...(s.bg ? { bg: true } : {}), ...(s.planned ? { planned: true } : {}), ...(s.named ? { named: true } : {}) }) + '\n');
         fs.renameSync(tmp, path.join(folder, name));
         break;
       } catch {
@@ -382,23 +385,28 @@ export function settleBackground(dir: string, key: string, running: ReadonlySet<
   } catch {
     return;
   }
+  const entries = names.filter(n => !n.startsWith('.')).map(name => {
+    try {
+      return { name, s: readJson<Starting>(path.join(folder, name)) };
+    } catch {
+      return { name, s: null };
+    }
+  });
+  const left = new Set(entries.flatMap(({ s }) => (s?.use ? [fileName(s.use)] : [])));
   const ended = new Set<string>();
   for (const name of names.filter(n => n.startsWith(BG_PREFIX))) {
+    const use = name.slice(BG_PREFIX.length);
     try {
       const task = fs.readFileSync(path.join(folder, name), 'utf8').trim();
-      if (task && !running.has(task)) ended.add(name.slice(BG_PREFIX.length));
+      // 일의 id를 모르는 표시는 그 명령이 남긴 항목이 다 없어졌으면(시작이 가져갔다, 오래돼 버렸다) 치운다
+      if (task ? !running.has(task) : !left.has(use)) ended.add(use);
     } catch {
       // 방금 지워졌다
     }
   }
   if (!ended.size) return;
-  for (const name of names.filter(n => !n.startsWith('.'))) {
-    try {
-      const s = readJson<Starting>(path.join(folder, name));
-      if (s?.use && !s.agent && ended.has(fileName(s.use))) fs.rmSync(path.join(folder, name), { force: true });
-    } catch {
-      // 다음에 다시 본다
-    }
+  for (const { name, s } of entries) {
+    if (s?.use && !s.agent && ended.has(fileName(s.use))) fs.rmSync(path.join(folder, name), { force: true });
   }
   for (const use of ended) fs.rmSync(path.join(folder, `${BG_PREFIX}${use}`), { force: true });
 }
