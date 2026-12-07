@@ -113,11 +113,6 @@ export const readLock = (lock: string): string | null => {
   }
 };
 
-/**
- * 서버를 띄우거나 끄는 일의 잠금(.web.lock)을 한 번 잡아 본다. 잡았으면 true, 다른 쪽이 쥐고 있으면 false.
- * 잡은 쪽이 끝났거나 멈춰서 남은 잠금(그 pid가 없거나 30초 넘게 그대로)은 치우고 다시 해 본다.
- * 치울 때는 읽은 그대로일 때만 지운다 (그사이 다른 쪽이 새로 잡은 것을 지우지 않게). 잠금을 만들 수 없으면(폴더가 없다, 읽기 전용) 던진다
- */
 /** 그 폴더에 파일을 만들 수 있나 (만들어 보고 지운다). 권한이 없거나 읽기 전용이면 false. 그 밖의 오류는 쓸 수 있는 것으로 본다 */
 export function canWrite(dir: string): boolean {
   const probe = path.join(dir, `.web.write-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
@@ -135,6 +130,11 @@ export function canWrite(dir: string): boolean {
   return true;
 }
 
+/**
+ * 서버를 띄우거나 끄는 일의 잠금(.web.lock)을 한 번 잡아 본다. 잡았으면 true, 다른 쪽이 쥐고 있으면 false.
+ * 잡은 쪽이 끝났거나 멈춰서 남은 잠금(그 pid가 없거나 30초 넘게 그대로)은 치우고 다시 해 본다.
+ * 치울 때는 읽은 그대로일 때만 지운다 (그사이 다른 쪽이 새로 잡은 것을 지우지 않게). 잠금을 만들 수 없으면(폴더가 없다, 읽기 전용) 던진다
+ */
 export function grabLock(lock: string, mine: string): boolean {
   for (let i = 0; i < 10; i++) {
     try {

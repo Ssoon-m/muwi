@@ -249,6 +249,19 @@ test('muwi setup (Windows): PowerShell·cmd에서 쓸 muwi.cmd를 넣고, 뺄 �
   assert.ok(odd.includes('set "MUWI_NODE=C:\\Users\\100%%Fun\\node.exe"'));
   assert.ok(odd.includes('if exist "C:\\Users\\100%%Fun\\pkg'));
   assert.ok(odd.includes('set "MUWI_CLI=C:\\Users\\100%%Fun\\pkg'));
+  // cmd는 배치 파일을 콘솔 코드 페이지(한국어 Windows는 949)로 읽는다: 한글 같은 글자가 든 사용자 폴더 아래 경로는 그 앞부분을 환경 변수로 적는다
+  const user = 'C:\\Users\\홍길동';
+  const env = { USERPROFILE: user, APPDATA: `${user}\\AppData\\Roaming`, LOCALAPPDATA: `${user}\\AppData\\Local\\` };
+  const korean = cmdWrapper([`${user}\\AppData\\Roaming\\npm\\node_modules\\@muwi\\core`, 'D:\\tools\\muwi'], `${user.toUpperCase()}\\AppData\\Local\\nvm\\100%\\node.exe`, env);
+  assert.ok(korean.includes('set "MUWI_NODE=%LOCALAPPDATA%\\nvm\\100%%\\node.exe"'), korean);
+  assert.ok(korean.includes('if exist "%APPDATA%\\npm\\node_modules\\@muwi\\core'), korean);
+  assert.ok(korean.includes('set "MUWI_CLI=%APPDATA%\\npm\\node_modules\\@muwi\\core'), korean);
+  assert.ok(korean.includes('if exist "D:\\tools\\muwi'), korean);
+  assert.equal(/[^\x00-\x7f]/.test(korean), false);
+  // 사용자 폴더 밖이거나 이름이 겹치기만 하는 폴더는 그대로 적는다
+  const outside = cmdWrapper([`${user}2\\pkg`], 'C:\\Program Files\\nodejs\\node.exe', env);
+  assert.ok(outside.includes(`if exist "${user}2\\pkg`), outside);
+  assert.ok(outside.includes('set "MUWI_NODE=C:\\Program Files\\nodejs\\node.exe"'), outside);
   // Git Bash에서 쓸 sh 래퍼도 넣는다. 경로는 슬래시로 적는다
   assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`for root in "${posix(ROOT)}"`));
   if (process.platform === 'win32') {

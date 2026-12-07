@@ -207,7 +207,7 @@ Windows에서도 같은 방법으로 설치합니다. 다른 점은 이렇습니
 | --- | --- |
 | 훅 | AI 도구가 Git Bash의 `sh`로 실행합니다 (`sh ".../tool.sh" <도구>`). Git for Windows가 없으면 훅이 돌지 않아 진행이 기록되지 않습니다. 훅이 실패해도 작업은 막지 않습니다 |
 | AI 도구 안의 `muwi` 명령 | npm이 PATH에 건 `muwi`를 씁니다. npm이 만든 `muwi.cmd`(PowerShell·cmd)와 `muwi`(Git Bash)가 Node로 패키지의 명령을 실행합니다 |
-| 터미널용 명령 | `muwi setup`이 `%USERPROFILE%\.local\bin`에 `muwi`(Git Bash용)와 `muwi.cmd`(PowerShell·cmd용)를 넣습니다. 이 폴더가 PATH에 없으면 추가하세요 |
+| 터미널용 명령 | `muwi setup`이 `%USERPROFILE%\.local\bin`에 `muwi`(Git Bash용)와 `muwi.cmd`(PowerShell·cmd용)를 넣습니다. 이 폴더가 PATH에 없으면 추가하세요. cmd는 `muwi.cmd`를 시스템 코드 페이지로 읽으므로, 영문이 아닌 글자가 든 사용자 폴더 아래 경로는 `%USERPROFILE%`·`%APPDATA%`·`%LOCALAPPDATA%`로 적습니다 |
 | 그래프 칸 | `muwi.cmd`로 기록을 읽습니다 |
 | 줄바꿈 | 저장소의 `.gitattributes`가 스크립트를 LF로 받게 합니다. `core.autocrlf` 설정과 상관없이 Git Bash에서 깨지지 않습니다 |
 

@@ -926,6 +926,17 @@ test('이 판의 서버가 뜨는지 본다: 듣기까지 해 보고 끝난다 (
   assert.match((await probeServer(dir, process.env, brokenServer())) ?? '', /lab: this version cannot start/);
 });
 
+test('뜨는지 볼 때는 .web.json을 읽지 않는다 (Windows에서 백신이 잠깐 잡아도 새 판이 뜨지 않는 것으로 보지 않게)', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const dir = tmp('probe-unread');
+  writeState(dir, { port: 0, token: TOKEN });
+  fs.chmodSync(path.join(dir, '.web.json'), 0o000);
+  try {
+    assert.equal(await probeServer(dir, process.env), null);
+  } finally {
+    fs.chmodSync(path.join(dir, '.web.json'), 0o600);
+  }
+});
+
 test('듣기는 해도 페이지 파일(그래프 칸, 페이지 입구)을 내놓지 못하는 판은 뜨지 않는 것으로 본다', async () => {
   // 페이지 입구(boot.js)가 빠진 패키지
   const pkg = tmp('no-boot');
@@ -1279,6 +1290,23 @@ test('되살린 옛 서버도 기다린 동안 뜨지 않으면 끈다 (둘 다 
     await assert.rejects(ensureServer(dir, process.env, { script: brokenServer() }), /떠 있던 0\.0\.1 판의 서버도 다시 띄우지 못했어요/);
     const pid = Number(fs.readFileSync(marker, 'utf8'));
     await until(() => !alive(pid), 3000);
+  } finally {
+    fake.kill();
+  }
+});
+
+test('MUWI_WEB_PORT로 고른 포트에서 이 판이 뜨지 않아 다른 패키지의 서버를 되살릴 때는 고른 포트가 아니라 그 서버가 듣던 포트로 띄운다', { skip: process.platform === 'win32' }, async () => {
+  const back = packageCopy('port-back', '0.0.1');
+  const marker = path.join(back, 'env.json');
+  // 되살린 서버가 받은 포트를 적고 끝난다
+  fs.writeFileSync(path.join(back, 'src', 'server.ts'), `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ port: process.env.MUWI_WEB_PORT ?? null, keep: process.env.MUWI_WEB_KEEP_PORT ?? null }));\nprocess.exit(1);\n`);
+  const dir = tmp('port-back-dir');
+  const { fake, port } = await fakeServer({ root: back });
+  writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+  try {
+    const chosen = await freePort();
+    await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: String(chosen) }, { script: brokenServer() }), /다시 띄우지 못했어요/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), { port: null, keep: String(port) });
   } finally {
     fake.kill();
   }

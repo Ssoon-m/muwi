@@ -336,7 +336,8 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const why = failed ?? (lastLog(dir, from) || `${ms / 1000}초 안에 뜨지 않았어요`);
     let backFailed = false;
     if (back && fs.existsSync(back)) {
-      const revived = spawnServer(dir, env, chosen, keep, back);
+      // 고른 포트(MUWI_WEB_PORT)가 아니라 그 서버가 듣던 포트로 띄운다 (열어 둔 페이지가 같은 주소로 이어진다. 고른 포트가 실패한 까닭일 수도 있다)
+      const revived = spawnServer(dir, env, undefined, now!.port, back);
       const again = await waitUp(dir, revived);
       if (again) return { ...again, started: true, fellBack: why };
       // 되살린 서버도 기다린 동안 뜨지 않았으면 끈다 (둘 다 띄우지 못했다고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)

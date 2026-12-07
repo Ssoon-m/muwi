@@ -1097,8 +1097,9 @@ export function probeServer(dir: string, env: NodeJS.ProcessEnv, script: string 
  */
 async function main(dir: string, probe = false) {
   // .web.json을 잠깐 읽지 못하면(Windows에서 백신이나 색인이 잡았다) 조금 기다린다. 그래도 읽지 못하면 뜨지 않는다:
-  // 없는 것으로 보고 토큰을 새로 만들면 북마크한 주소와 열어 둔 페이지가 깨진다 (muwi web이 까닭을 알린다)
-  let text = stateText(dir);
+  // 없는 것으로 보고 토큰을 새로 만들면 북마크한 주소와 열어 둔 페이지가 깨진다 (muwi web이 까닭을 알린다).
+  // 뜨는지 볼 때는 읽지 않는다: 토큰과 포트가 필요 없다 (비어 있는 아무 포트로 듣고 끝난다. 잠깐 읽지 못한 것을 새 판이 뜨지 않는 것으로 보지 않게)
+  let text = probe ? null : stateText(dir);
   for (let i = 0; text === undefined && i < 10; i++) {
     await sleep(200);
     text = stateText(dir);

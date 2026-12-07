@@ -140,13 +140,35 @@ const cliFile = (root: string) => {
 };
 
 /**
- * Windows의 PowerShell·cmd에서 쓸 muwi.cmd. setup을 실행한 Node로 cli.ts를 바로 실행한다.
- * 그 Node가 없어졌으면 PATH의 node를 쓴다 (멀티플렉서가 띄운 프로그램도 사용자 PATH를 받는다)
+ * 배치 파일에 적을 경로. 배치 파일은 %를 변수로 읽는다: 경로의 %는 %%로 적는다 (사용자 폴더 이름에 %가 있을 수 있다).
+ * cmd는 배치 파일을 콘솔 코드 페이지(한국어 Windows는 949)로 읽어서 UTF-8로 적은 한글 같은 글자가 어긋난다:
+ * 그런 글자가 든 경로가 사용자 폴더 아래면 그 앞부분을 환경 변수(%LOCALAPPDATA%, %APPDATA%, %USERPROFILE%)로 적는다 (변수의 값은 코드 페이지를 거치지 않는다).
+ * 영문 경로는 그대로 적는다 (환경 변수를 덜어 낸 채 실행되어도 찾게)
  */
-export function cmdWrapper(roots: string[], node = process.execPath): string {
-  // 배치 파일은 %를 변수로 읽는다: 경로의 %는 %%로 적는다 (사용자 폴더 이름에 %가 있을 수 있다).
+function batchPath(p: string, env: NodeJS.ProcessEnv): string {
+  const esc = (s: string) => s.replace(/%/g, '%%');
+  if (/^[\x20-\x7e]*$/.test(p)) return esc(p);
+  const lower = p.toLowerCase();
+  const homes = ['LOCALAPPDATA', 'APPDATA', 'USERPROFILE']
+    .map(name => ({ name, dir: (env[name] ?? '').replace(/[\\/]+$/, '') }))
+    .filter(h => h.dir)
+    // 더 깊은 폴더부터 (%APPDATA%는 %USERPROFILE% 아래에 있다)
+    .sort((a, b) => b.dir.length - a.dir.length);
+  for (const { name, dir } of homes) {
+    const rest = p.slice(dir.length);
+    if (lower.startsWith(dir.toLowerCase()) && (rest === '' || rest[0] === '\\' || rest[0] === '/')) return `%${name}%${esc(rest)}`;
+  }
+  return esc(p);
+}
+
+/**
+ * Windows의 PowerShell·cmd에서 쓸 muwi.cmd. setup을 실행한 Node로 cli.ts를 바로 실행한다.
+ * 그 Node가 없어졌으면 PATH의 node를 쓴다 (멀티플렉서가 띄운 프로그램도 사용자 PATH를 받는다).
+ * env: 사용자 폴더를 찾을 환경 (batchPath)
+ */
+export function cmdWrapper(roots: string[], node = process.execPath, env: NodeJS.ProcessEnv = process.env): string {
   // 레지스트리로 지연 확장을 켠 사람은 !도 지워진다: 이 파일 안에서는 끈다
-  const at = (p: string) => p.replace(/%/g, '%%');
+  const at = (p: string) => batchPath(p, env);
   return [
     '@echo off',
     `${CMD_MARK} Do not edit. Run muwi setup again.`,
@@ -242,7 +264,7 @@ export function runSetup(o: SetupOptions): Install {
     if (fs.existsSync(p.cmd) && !isOurWrapper(p.cmd)) {
       log(`${p.cmd}에 다른 파일이 있어서 muwi.cmd는 넣지 않았어요.`);
     } else {
-      writeText(p.cmd, cmdWrapper(roots));
+      writeText(p.cmd, cmdWrapper(roots, process.execPath, env));
       install.cmd = p.cmd;
       log(`muwi 명령 (PowerShell·cmd): ${p.cmd}`);
     }
