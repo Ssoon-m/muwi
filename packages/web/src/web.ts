@@ -4,10 +4,11 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { Fail, out, parseArgs, VALUED } from '@muwi/core/kit';
 import { olderThan } from '@muwi/core/setup';
 import {
-  Busy, DEFAULT_PORT, VERSION, alive, chosenPort, comspecOf, hello, locked as lockedOr, logFile, muwiPath, newToken, portFree, readState, spawnServer, waitUp, writeState,
+  Busy, DEFAULT_PORT, ROOT, SELF, VERSION, alive, chosenPort, comspecOf, hello, locked as lockedOr, logFile, muwiPath, newToken, portUse, readState, refusedText, spawnServer, waitUp, writeState,
   type WebState,
 } from './server.ts';
 
@@ -15,7 +16,7 @@ export const addressOf = (s: Pick<WebState, 'port' | 'token'>) => `http://127.0.
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-type Found = WebState & { pid: number; version: string; current: boolean; ok: boolean };
+type Found = WebState & { pid: number; version: string; current: boolean; ok: boolean; root?: string };
 
 /**
  * 적어 둔 서버 프로세스가 아직 살아 있나. 컴퓨터를 다시 켜기 전에 뜬 서버면 살아 있지 않다
@@ -35,7 +36,7 @@ async function find(dir: string): Promise<Found | null> {
   const s = readState(dir);
   if (!s) return null;
   const h = (await hello(s.port, s.token)) ?? (serverAlive(s) ? await hello(s.port, s.token, 5000) : null);
-  return h ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok } : null;
+  return h ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok, ...(h.root ? { root: h.root } : {}) } : null;
 }
 
 /** 떠 있는 이 기록 폴더의 지금 서버. 없으면 null */
@@ -44,12 +45,12 @@ export async function running(dir: string): Promise<Found | null> {
   return f?.current ? f : null;
 }
 
-/** .web.json에서 지금 서버를 지운다 (포트와 토큰은 남긴다) */
+/** .web.json에서 지금 서버를 지운다 (포트와 토큰은 남긴다). 그 서버는 끝나라고 한 서버(left)로 적어 둔다 */
 function forget(dir: string) {
   const s = readState(dir);
   if (s?.pid === undefined) return false;
-  const { pid: _pid, version: _version, startedAt: _startedAt, ...keep } = s;
-  writeState(dir, keep);
+  const { pid, version: _version, startedAt, ...keep } = s;
+  writeState(dir, { ...keep, left: { pid, ...(startedAt ? { startedAt } : {}) } });
   return true;
 }
 
@@ -62,15 +63,20 @@ export function releaseServer(dir: string): boolean {
   return forget(dir) && Boolean(s && serverAlive(s));
 }
 
-/** 서버(토큰으로 내 것인지 확인한 pid)를 끄고, 포트를 놓을 때까지 기다린다 */
-async function kill(f: Found) {
+/**
+ * 서버를 끄고, 포트를 놓을 때까지 기다린다. .web.json에 적힌 서버(지금 서버, 끝나라고 한 서버)만 끈다
+ * (그 포트를 그사이 다른 프로그램이 잡았으면 그 프로그램이 답하며 알려 준 pid를 끄지 않는다). 껐으면 true
+ */
+async function kill(f: Found): Promise<boolean> {
+  if (!(f.current ? serverAlive(f) : f.left?.pid === f.pid && serverAlive(f.left))) return false;
   try {
     process.kill(f.pid, 'SIGTERM');
   } catch {
-    return;
+    return false;
   }
   for (let i = 0; i < 50 && alive(f.pid); i++) await sleep(100);
   for (let i = 0; i < 20 && (await hello(f.port, f.token, 300)); i++) await sleep(100);
+  return true;
 }
 
 /** 서버를 띄우거나 끄는 일은 한 번에 하나만 한다 (server.ts의 locked). 오래 잡지 못하면 알린다 */
@@ -89,49 +95,101 @@ export async function stopServer(dir: string): Promise<boolean> {
     const f = await find(dir);
     forget(dir);
     if (!f) return false;
-    await kill(f);
-    return true;
+    return kill(f);
   });
 }
 
-/** 서버 기록(.web.log)의 마지막 줄. 띄우지 못한 까닭을 알릴 때 쓴다 */
-export function lastLog(dir: string): string {
+/** 서버 기록(.web.log)의 크기. 서버를 띄우기 전에 재 두면 그 뒤에 쓰인 줄만 볼 수 있다 */
+const logSize = (dir: string) => {
   try {
+    return fs.statSync(logFile(dir)).size;
+  } catch {
+    return 0;
+  }
+};
+
+/** 서버 기록(.web.log)의 마지막 줄 (from: 이 바이트 뒤에 쓰인 것만. 지난 실행의 줄을 까닭으로 보여 주지 않게). 띄우지 못한 까닭을 알릴 때 쓴다 */
+export function lastLog(dir: string, from = 0): string {
+  try {
+    const all = fs.readFileSync(logFile(dir));
+    // 띄울 때 기록을 새로 시작했으면(1MB를 넘어 넘겼다) 처음부터 본다
+    const text = all.subarray(from <= all.length ? from : 0).toString('utf8');
     // Node가 죽을 때 끝에 찍는 판 줄(Node.js v24…)과 빈 줄은 건너뛰고, 오류나 muwi web의 줄을 고른다
-    const lines = fs.readFileSync(logFile(dir), 'utf8').split('\n').map(l => l.trim()).filter(l => l && !/^Node\.js v\d/.test(l)).slice(-20);
+    const lines = text.split('\n').map(l => l.trim()).filter(l => l && !/^Node\.js v\d/.test(l)).slice(-20);
     return lines.findLast(l => /^muwi web:|Error\b/.test(l)) ?? lines.at(-1) ?? '';
   } catch {
     return '';
   }
 }
 
+/** 떠 있는 서버가 이 패키지의 서버인가 (같은 패키지를 업데이트했으면 그 서버가 스스로 새 판으로 옮긴다). 알 수 없으면(옛 판) 그렇다고 본다 */
+const samePackage = (root: string | undefined) => {
+  if (!root) return true;
+  try {
+    return fs.realpathSync(root) === fs.realpathSync(ROOT);
+  } catch {
+    return false;
+  }
+};
+
+export type Ensured = WebState & {
+  started: boolean;
+  /** 떠 있는 서버가 더 낮은 판이다. 이 판으로 스스로 옮긴다 (그 서버의 판) */
+  moving?: string;
+  /** 새 판의 서버가 뜨지 않아 떠 있던 다른 패키지의 서버를 다시 띄웠다 (그 까닭) */
+  fellBack?: string;
+};
+
 /**
- * 서버가 떠 있으면 그대로, 없으면 뒤에서 띄운다. 떠 있는 서버가 더 낮은 판이거나(업데이트한 뒤) 그 서버의 파일이 없어졌으면(그 패키지를 지웠다) 끄고 새로 띄운다.
- * 토큰은 전에 쓰던 것을 그대로 쓴다. 떠 있던 서버를 바꿔 띄우면 그 포트를, 새로 띄우면 원하던 포트를 먼저 쓴다 (열어 둔 페이지와 북마크가 그대로 이어진다). 끝나는 중인 이 폴더의 서버가 그 포트를 잡고 있으면 끄고 띄운다.
- * MUWI_WEB_PORT를 주면 그 포트로 띄운다 (다른 프로그램이 쓰고 있으면 떠 있는 서버를 그대로 두고 실패. 0은 비어 있는 아무 포트)
+ * 서버가 떠 있으면 그대로, 없으면 뒤에서 띄운다.
+ *   - 떠 있는 서버가 더 낮은 판이면(업데이트한 뒤): 같은 패키지의 서버는 끄지 않는다. 1분 안에 스스로 새 판으로 옮기고(같은 주소, 열어 둔 페이지도 다시 불러온다),
+ *     새 판이 뜨지 못하면 옛 판이 계속 듣는다. 다른 패키지가 띄운 서버(그 패키지는 업데이트하지 않았다)는 끄고 이 패키지의 서버를 띄운다. 그 서버가 뜨지 못하면 떠 있던 서버를 다시 띄운다.
+ *   - 그 서버의 파일이 없어졌으면(그 패키지를 지웠다) 끄고 새로 띄운다. 끝나는 중인 이 폴더의 서버가 그 포트를 잡고 있으면 끄고 띄운다.
+ * 토큰은 전에 쓰던 것을 그대로 쓴다. 떠 있던 서버를 바꿔 띄우면 그 포트를, 새로 띄우면 원하던 포트를 먼저 쓴다 (열어 둔 페이지와 북마크가 그대로 이어진다).
+ * MUWI_WEB_PORT를 주면 그 포트로 띄운다 (쓸 수 없으면 떠 있는 서버를 그대로 두고 실패. 0은 비어 있는 아무 포트)
  */
-export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<WebState & { started: boolean }> {
+export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<Ensured> {
   const chosen = chosenPort(env.MUWI_WEB_PORT);
   if (chosen === null) throw new Fail(`MUWI_WEB_PORT는 0부터 65535 사이의 정수로 줘요 (지금: ${env.MUWI_WEB_PORT}).`, 2);
   return locked(dir, async () => {
     const now = await find(dir);
     const fits = chosen === undefined || chosen === 0 || chosen === now?.port;
-    if (now?.current && now.ok && !olderThan(now.version, VERSION) && fits) return { ...now, started: false };
-    // 고른 포트를 다른 프로그램이 쓰고 있으면 떠 있는 서버를 끄기 전에 알린다
-    if (chosen && chosen !== now?.port && !(await portFree(chosen))) {
-      throw new Fail(`포트 ${chosen}을 다른 프로그램이 쓰고 있어요. 다른 포트를 주거나 MUWI_WEB_PORT를 빼요.${now ? ` 떠 있는 서버(포트 ${now.port})는 그대로 둬요.` : ''}`);
+    if (now?.current && now.ok && fits) {
+      if (!olderThan(now.version, VERSION)) return { ...now, started: false };
+      if (samePackage(now.root)) return { ...now, started: false, moving: VERSION };
     }
+    // 고른 포트를 쓸 수 없으면 떠 있는 서버를 끄기 전에 알린다
+    if (chosen && chosen !== now?.port) {
+      const use = await portUse(chosen);
+      if (use !== 'free') throw new Fail(`${refusedText(chosen, use)}. 다른 포트를 주거나 MUWI_WEB_PORT를 빼요.${now ? ` 떠 있는 서버(포트 ${now.port})는 그대로 둬요.` : ''}`);
+    }
+    // 다른 패키지가 띄운 서버를 바꿔 띄운다: 새 서버가 뜨지 못하면 그 서버를 다시 띄운다 (그 패키지의 파일은 그대로 있다)
+    const back = now?.current && now.ok && now.root ? path.join(now.root, path.relative(ROOT, SELF)) : undefined;
     if (now) await kill(now);
     // 토큰을 먼저 적어 둔다 (서버는 이 파일에서 토큰과 포트를 읽는다)
     const saved = readState(dir);
     if (!saved) writeState(dir, { port: DEFAULT_PORT, token: newToken() });
     else forget(dir);
     // 떠 있던 서버를 바꿔 띄우면 그 포트를 먼저 쓴다 (열어 둔 페이지가 같은 주소로 이어진다)
-    const child = spawnServer(dir, env, chosen, chosen === undefined && now ? now.port : undefined);
+    const keep = chosen === undefined && now ? now.port : undefined;
+    const from = logSize(dir);
+    const child = spawnServer(dir, env, chosen, keep);
     const up = await waitUp(dir, child);
     if (up) return { ...up, started: true };
-    const why = lastLog(dir);
-    throw new Fail(`웹 보기 서버를 띄우지 못했어요${why ? ` (${why})` : ''}. ${logFile(dir)}를 보세요.`);
+    // 10초 안에 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)
+    if (child.exitCode === null && child.signalCode === null && child.pid) {
+      try {
+        process.kill(child.pid, 'SIGTERM');
+      } catch {
+        // 이미 끝났다
+      }
+    }
+    const why = lastLog(dir, from) || '10초 안에 뜨지 않았어요';
+    if (back && fs.existsSync(back)) {
+      const again = await waitUp(dir, spawnServer(dir, env, chosen, keep, back));
+      if (again) return { ...again, started: true, fellBack: why };
+    }
+    throw new Fail(`웹 보기 서버를 띄우지 못했어요 (${why}). ${logFile(dir)}를 보세요.`);
   });
 }
 
@@ -156,6 +214,12 @@ function openBrowser(url: string) {
 
 const FLAGS = new Set(['no-open', 'status']);
 
+/** 원하던 포트를 다른 프로그램이 써서 다른 포트로 떴으면 알린다 (북마크한 주소와 다르다) */
+const movedText = (s: WebState) =>
+  s.preferredPort && s.preferredPort !== s.port
+    ? `포트 ${s.preferredPort}을 쓸 수 없어서 ${s.port}로 띄웠어요. 북마크한 주소와 달라요. 그 포트를 쓰는 프로그램을 끈 뒤 muwi web stop, muwi web으로 원래 주소로 돌아가요.`
+    : null;
+
 export async function cmdWeb(argv: string[], dir: string) {
   const a = parseArgs(argv, VALUED, { cmd: 'web', flags: FLAGS });
   const sub = a.pos[0];
@@ -172,6 +236,8 @@ export async function cmdWeb(argv: string[], dir: string) {
     else {
       out(`웹 보기 서버가 떠 있어요 (판 ${s.version}, pid ${s.pid}).`);
       out(addressOf(s));
+      const moved = movedText(s);
+      if (moved) out(moved);
     }
     return;
   }
@@ -184,7 +250,11 @@ export async function cmdWeb(argv: string[], dir: string) {
   const url = addressOf(s);
   const open = a.flags['no-open'] !== true;
   if (open) openBrowser(url);
+  if (s.fellBack) out(`${VERSION} 판의 서버가 뜨지 않아서 떠 있던 서버를 다시 띄웠어요 (${s.fellBack}). ${logFile(dir)}를 보세요.`);
   out(`${s.started ? '웹 보기 서버를 띄웠어요' : '웹 보기 서버가 떠 있어요'}. ${open ? '브라우저로 열어요. 열리지 않으면 이 주소로 열어요' : '이 주소로 열어요'}:`);
   out(url);
+  if (s.moving) out(`떠 있는 서버는 ${s.version} 판이에요. 1분 안에 스스로 ${s.moving} 판으로 옮겨요 (주소는 그대로, 열어 둔 페이지는 다시 불러와요). 옮기지 못하면 옛 판이 계속 듣고 까닭을 ${logFile(dir)}에 적어요.`);
+  const moved = movedText(s);
+  if (moved) out(moved);
   out('이 컴퓨터에서만 열리는 주소예요. 주소의 토큰은 다시 띄워도 그대로라 북마크해 둘 수 있어요. 끌 때는 muwi web stop.');
 }

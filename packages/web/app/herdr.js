@@ -166,7 +166,8 @@ export function run(name, args = {}) {
     const tell = (copied) =>
       notify({
         title: copied ? "Copied the command" : "Run this in a terminal",
-        body: copied ? `The web view can't open terminals. Paste it into a terminal:\n${line}` : line,
+        // Windows는 명령 프롬프트(cmd)의 줄이다 (PowerShell에서는 cd /d와 &&가 안 된다)
+        body: copied ? `The web view can't open terminals. Paste it into ${state.platform === "windows" ? "Command Prompt (cmd)" : "a terminal"}:\n${line}` : line,
         level: "info",
       });
     navigator.clipboard?.writeText(line).then(() => tell(true), () => tell(false)) ?? tell(false);

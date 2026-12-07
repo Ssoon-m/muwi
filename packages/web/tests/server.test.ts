@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { Busy, VERSION, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, readState, serverEnv, watchRecords, withTerminals, writeState } from '../src/server.ts';
+import { Busy, VERSION, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, portUse, readState, serverEnv, watchRecords, withTerminals, writeState } from '../src/server.ts';
 import { ensureServer, lastLog, releaseServer, running, stopServer } from '../src/web.ts';
 import webView from '../src/view.ts';
 
@@ -286,7 +286,9 @@ test('muwi web: 서버를 뒤에서 띄우고, 다시 부르면 떠 있는 것�
     assert.equal(await stopServer(dir), true);
   }
   assert.equal(await running(dir), null);
-  assert.deepEqual(readState(dir), { port: s.port, token: TOKEN });
+  // 포트와 토큰은 남고, 끈 서버는 끝나라고 한 서버(left)로 남는다 (그 포트에서 다른 프로그램이 답해도 그 pid를 끄지 않게)
+  const left = readState(dir);
+  assert.deepEqual([left?.port, left?.token, left?.pid, left?.left?.pid], [s.port, TOKEN, undefined, s.pid]);
   assert.equal(await stopServer(dir), false);
 });
 
@@ -344,18 +346,39 @@ test('muwi web 둘을 동시에 쳐도 서버는 하나, 주소는 그대로다'
   }
 });
 
-test('낮은 판의 서버를 바꿔 띄우면 원하던 포트가 그사이 비었어도 그 서버의 포트로 뜬다 (열어 둔 페이지가 이어진다)', async () => {
-  const dir = tmp('keep');
-  const wanted = await freePort();
-  // 원하던 포트를 다른 프로그램이 쓰던 때 비켜 간 포트에서 도는 낮은 판의 서버를 흉내 낸다
+/** 낮은 판의 서버를 흉내 낸다 (root: 그 서버가 도는 패키지) */
+async function fakeServer(o: { version?: string; root?: string; pid?: number } = {}) {
   const fake = spawn(process.execPath, ['-e', `
     const http = require('node:http');
-    const s = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ version: '0.0.1', pid: process.pid, ok: true })); });
+    const answer = ${JSON.stringify({ version: o.version ?? '0.0.1', ok: true, ...(o.root ? { root: o.root } : {}) })};
+    const s = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ ...answer, pid: ${o.pid ?? 'process.pid'} })); });
     s.listen(0, '127.0.0.1', () => console.log(s.address().port));
     process.on('SIGTERM', () => process.exit(0));
   `], { stdio: ['ignore', 'pipe', 'inherit'] });
   const port = await new Promise<number>(resolve => fake.stdout!.once('data', d => resolve(Number(String(d).trim()))));
-  writeState(dir, { port, token: TOKEN, preferredPort: wanted, pid: fake.pid, version: '0.0.1' });
+  return { fake, port };
+}
+
+test('업데이트한 뒤 muwi web은 같은 패키지의 낮은 판 서버를 끄지 않는다 (서버가 스스로 옮긴다. 새 판이 뜨지 못해도 옛 판이 남는다)', async () => {
+  const dir = tmp('older');
+  const { fake, port } = await fakeServer();
+  writeState(dir, { port, token: TOKEN, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
+  try {
+    const s = await ensureServer(dir);
+    assert.deepEqual([s.started, s.moving, s.pid, s.port], [false, VERSION, fake.pid, port]);
+    assert.equal(fake.exitCode, null);
+    assert.equal(readState(dir)?.pid, fake.pid);
+  } finally {
+    fake.kill();
+  }
+});
+
+test('다른 패키지가 띄운 낮은 판의 서버는 바꿔 띄우고, 원하던 포트가 그사이 비었어도 그 서버의 포트로 뜬다 (열어 둔 페이지가 이어진다)', async () => {
+  const dir = tmp('keep');
+  const wanted = await freePort();
+  // 원하던 포트를 다른 프로그램이 쓰던 때 비켜 간 포트에서 도는, 다른 패키지의 낮은 판 서버를 흉내 낸다
+  const { fake, port } = await fakeServer({ root: tmp('other-package') });
+  writeState(dir, { port, token: TOKEN, preferredPort: wanted, pid: fake.pid, version: '0.0.1', startedAt: new Date().toISOString() });
   try {
     const s = await ensureServer(dir);
     assert.equal(s.started, true);
@@ -372,6 +395,43 @@ test('낮은 판의 서버를 바꿔 띄우면 원하던 포트가 그사이 비
   } finally {
     await stopServer(dir);
   }
+});
+
+test('적어 둔 포트에서 답한 프로그램이 알려 준 pid는, .web.json에 적힌 서버가 아니면 끄지 않는다', async () => {
+  const dir = tmp('impostor');
+  // 서버가 꺼진 동안 다른 프로그램이 그 포트를 잡고 다른 프로세스의 번호를 댄다
+  const victim = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const { fake, port } = await fakeServer({ pid: victim.pid });
+  writeState(dir, { port, token: TOKEN });
+  try {
+    assert.equal(await stopServer(dir), false);
+    await sleep(200);
+    assert.equal(victim.exitCode, null);
+    assert.equal(victim.signalCode, null);
+  } finally {
+    victim.kill();
+    fake.kill();
+  }
+});
+
+test('쓸 수 없는 포트(권한이 없거나 예약된 포트)는 다른 프로그램이 쓰는 포트처럼 비켜 가고, 고른 포트면 까닭을 맞게 알린다', async () => {
+  // 1024 아래 포트는 관리자가 아니면 들을 수 없다 (그렇게 막지 않는 환경이면 건너뛴다)
+  if ((await portUse(80)) !== 'denied') return;
+  // 서버는 만들 때 기록 폴더 감시를 건다. 듣지 못했어도 closeAll로 닫는다 (감시가 남으면 테스트가 끝나지 않는다)
+  const server = createServer({ dir: tmp('denied'), token: TOKEN });
+  try {
+    assert.notEqual(await listen(server, [80]), 80);
+  } finally {
+    server.closeAll();
+  }
+  const strict = createServer({ dir: tmp('denied2'), token: TOKEN });
+  try {
+    await assert.rejects(listen(strict, [80], { strict: true }), /포트 80을 쓸 수 없어요/);
+  } finally {
+    strict.closeAll();
+  }
+  const dir = tmp('denied3');
+  await assert.rejects(ensureServer(dir, { ...process.env, MUWI_WEB_PORT: '80' }), /포트 80을 쓸 수 없어요/);
 });
 
 test('setup --remove는 서버가 살아 있을 때만 꺼진다고 알린다 (재부팅 뒤에 남은 pid)', () => {
@@ -404,6 +464,11 @@ test('띄우지 못한 까닭은 로그에서 고른다 (Node가 끝에 찍는 �
   assert.equal(lastLog(dir), "Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@muwi/core'");
   fs.writeFileSync(path.join(dir, '.web.log'), 'muwi web: 포트 7387을 다른 프로그램이 쓰고 있어요\n');
   assert.equal(lastLog(dir), 'muwi web: 포트 7387을 다른 프로그램이 쓰고 있어요');
+  // 이번에 띄운 뒤로 쓰인 줄만 본다 (지난 실행의 줄을 까닭으로 보여 주지 않게)
+  const from = fs.statSync(path.join(dir, '.web.log')).size;
+  assert.equal(lastLog(dir, from), '');
+  fs.appendFileSync(path.join(dir, '.web.log'), 'Error: 새로 난 오류\n');
+  assert.equal(lastLog(dir, from), 'Error: 새로 난 오류');
 });
 
 test('끝나는 중인 서버(setup --remove 뒤)가 포트를 잡고 있으면 끄고 같은 주소로 띄운다', async () => {

@@ -29,8 +29,9 @@ muwi가 남기는 파일의 위치와 형식을 정리했습니다. 기록을 �
   config.json         설정
   setup.json          muwi setup이 설치한 항목
   .hook-errors.log    훅에서 난 오류
-  .web.json           웹 보기 서버의 포트·토큰·pid (muwi web. 나만 읽을 수 있다)
+  .web.json           웹 보기 서버의 포트·토큰·pid, 끝나라고 한 서버의 pid (muwi web. 나만 읽을 수 있다)
   .web.log            웹 보기 서버의 기록 (띄우지 못한 까닭, 업데이트)
+  .web.log.1          웹 보기 서버의 지난 기록 (.web.log가 1MB를 넘으면 띄울 때 넘긴다)
   .web.lock           웹 보기 서버를 띄우거나 끄는 동안의 잠금
 ```
 

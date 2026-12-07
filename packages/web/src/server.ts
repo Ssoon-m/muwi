@@ -16,7 +16,7 @@ import { forDom } from '@muwi/graph/dom/imports.js';
 
 const WIN = process.platform === 'win32';
 /** 이 패키지의 폴더 */
-const ROOT = path.resolve(import.meta.dirname, '..');
+export const ROOT = path.resolve(import.meta.dirname, '..');
 const PACKAGE_JSON = path.join(ROOT, 'package.json');
 const readVersion = (): string => JSON.parse(fs.readFileSync(PACKAGE_JSON, 'utf8')).version;
 /** 이 서버의 판. 페이지와 muwi web이 같은 판의 서버인지 볼 때 쓴다 */
@@ -24,7 +24,7 @@ export const VERSION: string = readVersion();
 /** 처음 쓰는 포트. 다른 프로그램이 쓰고 있으면 비어 있는 아무 포트로 듣고 그 포트를 기억한다 */
 export const DEFAULT_PORT = 7387;
 /** 이 파일. muwi web과 새 판으로 다시 뜰 때 이것을 띄운다 (npm으로 받은 사본은 .js, 저장소에서는 .ts) */
-const SELF = fileURLToPath(import.meta.url);
+export const SELF = fileURLToPath(import.meta.url);
 
 /** 페이지 입구 (index.html, boot.js, herdr.js) */
 const APP = path.resolve(import.meta.dirname, '..', 'app');
@@ -41,9 +41,10 @@ export const filesOk = () => [SELF, PACKAGE_JSON, path.join(APP, 'index.html'), 
 
 /**
  * .web.json. port: 지금(또는 마지막으로) 듣는 포트. preferredPort: 듣고 싶었는데 그때 쓰이고 있던 포트 (다음에 먼저 해 본다).
- * pid·version: 지금 떠 있는 서버 (pid가 없으면 떠 있는 서버가 없거나 끝나는 중)
+ * pid·version: 지금 떠 있는 서버 (pid가 없으면 떠 있는 서버가 없거나 끝나는 중).
+ * left: 끝나라고 한(적어 둔 것을 지운) 서버. 그 서버가 아직 포트를 잡고 있으면 muwi web이 끈다 (그 포트에서 답한 쪽이 알려 준 pid만 믿고 끄지 않게 여기 적힌 것만 끈다)
  */
-export type WebState = { port: number; token: string; preferredPort?: number; pid?: number; version?: string; startedAt?: string };
+export type WebState = { port: number; token: string; preferredPort?: number; pid?: number; version?: string; startedAt?: string; left?: { pid: number; startedAt?: string } };
 
 export const stateFile = (dir: string) => path.join(dir, '.web.json');
 export const logFile = (dir: string) => path.join(dir, '.web.log');
@@ -53,6 +54,7 @@ export function readState(dir: string): WebState | null {
     const s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8'));
     if (typeof s?.port !== 'number' || typeof s?.token !== 'string' || !s.token) return null;
     if (s.preferredPort !== undefined && typeof s.preferredPort !== 'number') delete s.preferredPort;
+    if (s.left !== undefined && typeof s.left?.pid !== 'number') delete s.left;
     return s;
   } catch {
     return null;
@@ -233,15 +235,36 @@ export function graphReads(rel: string, type: string = 'rename'): boolean {
  *   targeted: 그래프가 읽는 폴더만 하나씩 본다 (기록 폴더, 작업 폴더, .sessions, .subagents와 그 안의 세션 폴더, .trash). Linux의 재귀 감시는
  *     Node가 폴더 전체를 돌며 파일마다 감시를 건다. 작업 폴더에 둔 worktree·node_modules까지 걸어서 시작이 느리고 감시 한도를 다 쓴다
  */
+/** 이름 없는 감시 알림으로 깨우는 가장 짧은 간격 */
+const BLIND_MS = 2000;
+
 export function watchRecords(dir: string, onChange: () => void, mode: 'recursive' | 'targeted' = process.platform === 'linux' ? 'targeted' : 'recursive'): { close(): void } {
   const failed = (e: unknown) => console.error(`muwi web: ${dir}를 감시하지 못해요 (${(e as Error)?.message ?? e}). 페이지는 15초마다 다시 읽어요`);
   if (mode === 'recursive') {
+    // 이름 없는 알림: Windows는 감시 버퍼가 넘치면(파일 수천 개가 한꺼번에 바뀐다: 작업 폴더의 npm install, git checkout) 무엇이 바뀌었는지 없이 알린다.
+    // 그래프가 읽는 것인지 모르므로 깨우되, 바뀌는 동안 계속 다시 읽지 않게 2초에 한 번만 깨운다
+    let blindAt = 0;
+    let blind: NodeJS.Timeout | null = null;
+    const unnamed = () => {
+      if (blind) return;
+      blind = setTimeout(() => {
+        blind = null;
+        blindAt = Date.now();
+        onChange();
+      }, Math.max(0, blindAt + BLIND_MS - Date.now()));
+    };
     try {
       const w = fs.watch(dir, { recursive: true }, (type, file) => {
-        if (!file || graphReads(String(file), type)) onChange();
+        if (!file) unnamed();
+        else if (graphReads(String(file), type)) onChange();
       });
       w.on('error', failed);
-      return { close: () => w.close() };
+      return {
+        close: () => {
+          if (blind) clearTimeout(blind);
+          w.close();
+        },
+      };
     } catch (e) {
       failed(e);
       return { close() {} };
@@ -461,26 +484,37 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
  * 그 포트에서 이 토큰의 웹 서버(같은 기록 폴더의 서버)가 답하는가. 답하면 그 서버의 판과 pid,
  * 그 서버의 파일이 다 있는지(ok. 그 서버가 돌던 패키지를 지웠으면 false. 이것을 알리기 전의 판은 true로 본다)
  */
-export async function hello(port: number, token: string, ms = 1500): Promise<{ version: string; pid: number; ok: boolean } | null> {
+export async function hello(port: number, token: string, ms = 1500): Promise<{ version: string; pid: number; ok: boolean; root?: string } | null> {
   if (!port) return null;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/hello`, { headers: { 'x-muwi-token': token }, signal: AbortSignal.timeout(ms) });
     if (!r.ok) return null;
-    const j = (await r.json()) as { version?: unknown; pid?: unknown; ok?: unknown };
-    return typeof j.version === 'string' && typeof j.pid === 'number' ? { version: j.version, pid: j.pid, ok: j.ok !== false } : null;
+    const j = (await r.json()) as { version?: unknown; pid?: unknown; ok?: unknown; root?: unknown };
+    if (typeof j.version !== 'string' || typeof j.pid !== 'number') return null;
+    return { version: j.version, pid: j.pid, ok: j.ok !== false, ...(typeof j.root === 'string' ? { root: j.root } : {}) };
   } catch {
     return null;
   }
 }
 
-/** 그 포트가 비어 있는가 (들어 보고 바로 놓는다) */
-export function portFree(port: number): Promise<boolean> {
+/**
+ * 듣지 못한 까닭. busy: 다른 프로그램이 쓰고 있다. denied: 쓸 수 없는 포트다 (권한이 없다. Windows는 Hyper-V·WSL·Docker가 예약해 둔 포트 범위를 EACCES로 거절한다)
+ */
+type Refused = 'busy' | 'denied';
+const refusal = (e: NodeJS.ErrnoException): Refused | null => (e.code === 'EADDRINUSE' ? 'busy' : e.code === 'EACCES' || e.code === 'EADDRNOTAVAIL' ? 'denied' : null);
+
+/** 그 포트에 들을 수 있는가 (들어 보고 바로 놓는다). free, 아니면 그 까닭 */
+export function portUse(port: number): Promise<'free' | Refused> {
   return new Promise(resolve => {
     const probe = net.createServer();
-    probe.once('error', () => resolve(false));
-    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
+    probe.once('error', (e: NodeJS.ErrnoException) => resolve(refusal(e) ?? 'busy'));
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve('free')));
   });
 }
+
+/** 듣지 못한 포트를 사람에게 알리는 말 */
+export const refusedText = (ports: number[] | number, why: Refused) =>
+  why === 'denied' ? `포트 ${[ports].flat().join(', ')}을 쓸 수 없어요 (권한이 없거나 이 컴퓨터가 예약해 둔 포트예요)` : `포트 ${[ports].flat().join(', ')}을 다른 프로그램이 쓰고 있어요`;
 
 /** MUWI_WEB_PORT: 사람이 고른 포트. 주지 않았으면 undefined, 0~65535의 정수가 아니면 null */
 export function chosenPort(given: string | undefined): number | undefined | null {
@@ -534,17 +568,18 @@ export function alive(pid: number): boolean {
   }
 }
 
-/** 한 포트에 들어 본다. 쓰이고 있으면 false */
-function tryListen(server: http.Server, port: number): Promise<boolean> {
+/** 한 포트에 들어 본다. 들으면 ok, 쓰이고 있거나 쓸 수 없는 포트면 그 까닭 */
+function tryListen(server: http.Server, port: number): Promise<'ok' | Refused> {
   return new Promise((resolve, reject) => {
     const failed = (e: NodeJS.ErrnoException) => {
       server.off('listening', listening);
-      if (e.code === 'EADDRINUSE') resolve(false);
+      const why = refusal(e);
+      if (why) resolve(why);
       else reject(e);
     };
     const listening = () => {
       server.off('error', failed);
-      resolve(true);
+      resolve('ok');
     };
     server.once('error', failed);
     server.once('listening', listening);
@@ -554,30 +589,33 @@ function tryListen(server: http.Server, port: number): Promise<boolean> {
 
 /**
  * 포트에 듣는다. ports를 앞에서부터 해 본다. 쓰이고 있는 포트에서 이 토큰의 서버가 답하면(끝나는 중인 옛 서버) 몇 초 기다렸다 다시 해 본다.
- * 모두 쓰이고 있으면 비어 있는 아무 포트로 듣는다. strict면 그러지 않고 실패한다 (사람이 고른 포트)
+ * 모두 쓰이고 있거나 쓸 수 없는 포트면(예약된 포트) 비어 있는 아무 포트로 듣는다. strict면 그러지 않고 실패한다 (사람이 고른 포트)
  */
 export async function listen(server: http.Server, ports: number[], o: { token?: string; strict?: boolean; wait?: number } = {}): Promise<number> {
   const list = [...new Set(ports.filter(p => Number.isInteger(p) && p >= 0 && p < 65536))];
+  let why: Refused = 'busy';
   for (const port of list) {
     const until = Date.now() + (o.wait ?? 5000);
     for (;;) {
-      if (await tryListen(server, port)) return (server.address() as AddressInfo).port;
-      if (!o.token || Date.now() >= until || !(await hello(port, o.token, 500))) break;
+      const got = await tryListen(server, port);
+      if (got === 'ok') return (server.address() as AddressInfo).port;
+      why = got;
+      if (got === 'denied' || !o.token || Date.now() >= until || !(await hello(port, o.token, 500))) break;
       await sleep(200);
     }
   }
-  if (o.strict) throw new Error(`포트 ${list.join(', ')}을 다른 프로그램이 쓰고 있어요`);
-  await tryListen(server, 0);
+  if (o.strict) throw new Error(refusedText(list, why));
+  if ((await tryListen(server, 0)) !== 'ok') throw new Error('비어 있는 포트를 찾지 못했어요');
   return (server.address() as AddressInfo).port;
 }
+
+/** 떠 있던 서버를 바꿔 띄울 때 그 서버의 포트를 새 서버에 넘기는 변수 (spawnServer) */
+const KEEP_PORT = 'MUWI_WEB_KEEP_PORT';
 
 /**
  * 남기는 변수: 사람이 정하는 muwi 설정(업데이트 확인, 명령 시간, 대신 쓸 orca·hc·herdr-app)과 orca 명령의 자리.
  * 나머지 MUWI_*·ORCA_*는 세션·터미널·명령 하나에 딸린 것이다
  */
-/** 떠 있던 서버를 바꿔 띄울 때 그 서버의 포트를 새 서버에 넘기는 변수 (spawnServer) */
-const KEEP_PORT = 'MUWI_WEB_KEEP_PORT';
-
 const KEEP = new Set(['MUWI_UPDATE_REGISTRY', 'MUWI_NO_UPDATE_CHECK', 'MUWI_SHELL_TIMEOUT', 'MUWI_ORCA', 'MUWI_HC', 'MUWI_HERDR_APP', 'ORCA_CLI_COMMAND', 'ORCA_CLI_BIN_DIR']);
 /** 그 터미널에 딸린 것 (Herdr·Orca의 칸, VS Code의 디버거가 Node에 붙이는 것) */
 const TERMINAL_PREFIXES = ['MUWI_', 'HERDR_', 'HC_', 'ORCA_', 'VSCODE_'];
@@ -602,17 +640,20 @@ export function serverEnv(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEn
 
 /**
  * 서버를 뒤에서 띄운다. 홈 폴더에서 띄운다 (처음 muwi web을 친 폴더를 계속 잡고 있지 않게: 지우거나 옮길 수 있게).
- * port를 주면 그 포트로만 듣는다 (사람이 고른 포트, 0은 아무 포트)
+ * port: 사람이 고른 포트 (MUWI_WEB_PORT. 그 포트로만 듣는다, 0은 아무 포트). keep: 떠 있던 서버를 바꿔 띄울 때 그 서버의 포트.
+ * 새 서버는 keep을 먼저 해 본다 (열어 둔 페이지가 같은 주소로 이어지게. 원래 원하던 포트가 그사이 비었어도 옮기지 않는다).
+ * script: 띄울 서버 (다른 패키지의 서버를 다시 띄울 때). 기록(.web.log)이 1MB를 넘으면 .web.log.1로 넘기고 새로 쓴다
  */
-/**
- * 서버를 뒤에서 띄운다. port: 사람이 고른 포트 (MUWI_WEB_PORT). keep: 떠 있던 서버를 바꿔 띄울 때 그 서버의 포트.
- * 새 서버는 keep을 먼저 해 본다 (열어 둔 페이지가 같은 주소로 이어지게. 원래 원하던 포트가 그사이 비었어도 옮기지 않는다)
- */
-export function spawnServer(dir: string, env: NodeJS.ProcessEnv, port?: number, keep?: number): ChildProcess {
+export function spawnServer(dir: string, env: NodeJS.ProcessEnv, port?: number, keep?: number, script: string = SELF): ChildProcess {
   fs.mkdirSync(dir, { recursive: true });
+  try {
+    if (fs.statSync(logFile(dir)).size > 1_000_000) fs.renameSync(logFile(dir), `${logFile(dir)}.1`);
+  } catch {
+    // 아직 없다
+  }
   const log = fs.openSync(logFile(dir), 'a');
   try {
-    const child = spawn(nodeBin(env), [SELF, dir], {
+    const child = spawn(nodeBin(env), [script, dir], {
       detached: true,
       stdio: ['ignore', log, log],
       cwd: os.homedir(),
@@ -656,7 +697,7 @@ export async function waitUp(dir: string, child: ChildProcess, ms = 10_000): Pro
   return null;
 }
 
-/** 새 판으로 옮기기를 몇 번까지 해 보나. 실패할 때마다 간격을 두 배로 늘린다 (1분, 2분, 4분) */
+/** 새 판으로 옮기기를 몇 번까지 해 보나. 실패할 때마다 다음까지의 간격을 두 배로 늘린다 (2분 뒤, 4분 뒤. 세 번째 실패에서 그만) */
 const UPGRADE_TRIES = 3;
 /** 이 서버의 파일이 몇 번 이어서 없으면 끝나나 (npm이 파일을 바꾸는 중일 수 있어서 한 번은 기다린다) */
 const MISSING_CHECKS = 2;
