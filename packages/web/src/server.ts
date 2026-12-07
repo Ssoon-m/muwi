@@ -180,6 +180,10 @@ export function pagesMissing(): string[] {
  * 옮기기를 그만둔 뒤) 이 서버는 자기 판의 페이지를 내놓는다 (서버 코드와 페이지의 판이 늘 맞는다). 이름 → 내용.
  * 앞 폴더의 것이 먼저다 (페이지 입구, GPUI 흉내는 gpui.js만, 그래프 칸). 그래프 칸의 모듈은 Herdr 앱의 모듈 이름을 부른다. 같은 폴더의 흉내로 바꿔 둔다
  */
+/** 페이지에 이 서버의 판을 넣는다 (<meta name="muwi-version">) */
+export const withVersion = (html: string) =>
+  html.replace('<head>', `<head>\n    <meta name="muwi-version" content="${VERSION.replace(/[^A-Za-z0-9.+-]/g, '')}" />`);
+
 function pageFiles(): Map<string, PageFile> {
   if (pages) return pages;
   const files = new Map<string, PageFile>();
@@ -197,7 +201,11 @@ function pageFiles(): Map<string, PageFile> {
       if (!type || name.startsWith('.') || name.endsWith('.d.ts') || files.has(name)) continue;
       try {
         const file = path.join(dir, name);
-        files.set(name, { type, body: dir === UI && name.endsWith('.js') ? forDom(fs.readFileSync(file, 'utf8')) : fs.readFileSync(file) });
+        // 페이지(index.html)에 이 서버의 판을 적어 둔다: 페이지는 자기 파일을 내놓은 서버의 판을 알아야 옮겨 뜬 새 서버와 다른지 안다
+        const body = dir === UI && name.endsWith('.js') ? forDom(fs.readFileSync(file, 'utf8'))
+          : dir === APP && name === 'index.html' ? withVersion(fs.readFileSync(file, 'utf8'))
+          : fs.readFileSync(file);
+        files.set(name, { type, body });
       } catch (e) {
         // 읽지 못한 파일은 내놓지 않는다. 페이지는 그 파일을 부르지 못했다고만 알리므로 까닭은 서버 기록에 남긴다
         say(`muwi web: ${path.join(dir, name)}을 내놓지 못해요 (${(e as Error)?.message ?? e})`);
@@ -1061,6 +1069,8 @@ async function main(dir: string, probe = false) {
     busy = true;
     try {
       // muwi web이 서버를 띄우거나 끄는 중이면 이번에는 넘어간다. 끝날 때는 잠금을 푼 뒤에 끝난다
+      /** 옮겨 뜬 새 서버의 포트 (넘겨준 포트를 그사이 다른 프로그램이 잡았으면 다르다) */
+      let movedPort: number | undefined;
       const next = await locked(dir, async (): Promise<'up' | 'quit' | 'stay'> => {
         const text = stateText(dir);
         // 읽지 못했으면 다음 확인에서 다시 한다
@@ -1093,7 +1103,11 @@ async function main(dir: string, probe = false) {
         let child: ChildProcess | undefined;
         try {
           child = spawnServer(dir, process.env, undefined, port, SELF, false);
-          if (await waitUp(dir, child)) return 'up';
+          const up = await waitUp(dir, child);
+          if (up) {
+            movedPort = up.port;
+            return 'up';
+          }
         } catch (e) {
           say(`muwi web: ${latest} 판의 서버를 띄우지 못했어요 (${(e as Error)?.message ?? e})`);
         }
@@ -1107,7 +1121,7 @@ async function main(dir: string, probe = false) {
       }, 0);
       moveError = undefined;
       if (next === 'up') {
-        say(`muwi web: ${VERSION} 판에서 ${latest} 판으로 옮겼어요 (포트 ${now.port})`);
+        say(`muwi web: ${VERSION} 판에서 ${latest} 판으로 옮겼어요 (포트 ${movedPort ?? now.port})`);
         process.exit(0);
       }
       if (next === 'quit') quit();

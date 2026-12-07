@@ -720,7 +720,8 @@ export default class Muwi extends View {
         // 아무도 고르지 않아 맨 위 작업을 보여 줄 때는 적지 않는다 (새 결과는 목록 위쪽에 오므로, 보지 않았는데 지워질 수 있다)
         const sel = data.selected;
         const chosen = this.picked ?? want;
-        if (sel?.unread && chosen && sel.work === chosen && this.variant() !== "list" && !checking()) this.markViewed(sel.work, cx);
+        // 칸이 보이지 않으면(창을 내렸다, 브라우저의 숨은 탭) 사람이 본 것이 아니다: 다시 보일 때 읽으며 적는다
+        if (sel?.unread && chosen && sel.work === chosen && this.variant() !== "list" && !checking() && appWindow()?.visible !== false) this.markViewed(sel.work, cx);
         // 그 작업의 터미널에 키보드가 있으면 그래프 칸이 무엇을 보여 주든 본 것으로 적는다 (목록 칸도)
         this.seenHere(cx);
         if (this.node && !data.selected?.nodes.some((n) => n.id === this.node)) {

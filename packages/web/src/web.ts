@@ -307,19 +307,25 @@ export async function cmdWeb(argv: string[], given: string) {
   }
   if (sub) throw new Fail(`muwi web ${sub}: 모르는 명령이에요. muwi web, muwi web stop, muwi web --status 중에서 써요.`, 2);
   if (a.flags.status === true) {
-    await readable(dir);
-    const s = await find(dir);
-    if (!s) out('웹 보기 서버가 떠 있지 않아요. muwi web으로 띄워요.');
-    else if (!s.current) out(`웹 보기 서버가 꺼지는 중이에요 (판 ${s.version}, pid ${s.pid}). 1분 안에 꺼져요. muwi web으로 다시 띄워요.`);
-    else if (!s.ok) out(`웹 보기 서버가 떠 있지만 그 서버의 파일이 없어졌어요 (판 ${s.version}, pid ${s.pid}. 패키지를 지웠거나 옮겼어요). muwi web으로 다시 띄워요.`);
-    else {
-      out(`웹 보기 서버가 떠 있어요 (판 ${s.version}, pid ${s.pid}).`);
-      out(addressOf(s));
-      const moving = movingText(s, dir);
-      if (moving) out(moving);
-      const moved = movedText(s);
-      if (moved) out(moved);
-    }
+    const show = async () => {
+      await readable(dir);
+      const s = await find(dir);
+      if (!s) out('웹 보기 서버가 떠 있지 않아요. muwi web으로 띄워요.');
+      else if (!s.current) out(`웹 보기 서버가 꺼지는 중이에요 (판 ${s.version}, pid ${s.pid}). 1분 안에 꺼져요. muwi web으로 다시 띄워요.`);
+      else if (!s.ok) out(`웹 보기 서버가 떠 있지만 그 서버의 파일이 없어졌어요 (판 ${s.version}, pid ${s.pid}. 패키지를 지웠거나 옮겼어요). muwi web으로 다시 띄워요.`);
+      else {
+        out(`웹 보기 서버가 떠 있어요 (판 ${s.version}, pid ${s.pid}).`);
+        out(addressOf(s));
+        const moving = movingText(s, dir);
+        if (moving) out(moving);
+        const moved = movedText(s);
+        if (moved) out(moved);
+      }
+    };
+    // 다른 muwi web이 서버를 띄우거나 끄는 중이거나 서버가 새 판으로 옮기는 중이면 끝날 때까지 기다린다 (그 틈에는 답하는 서버가 없다).
+    // 기록 폴더가 아직 없으면 잠글 곳도 없다 (띄운 적이 없다)
+    if (fs.existsSync(dir)) await locked(dir, show);
+    else await show();
     return;
   }
   // 페이지는 muwi setup이 넣은 명령으로 기록을 읽는다. 없으면 서버를 띄워도 목록이 비므로 먼저 알린다.

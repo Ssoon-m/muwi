@@ -7,6 +7,8 @@ const token = params.get("t") ?? "";
 const sample = params.has("sample");
 
 const state = { home: "", platform: "macos", version: "" };
+/** 이 페이지 파일을 내놓은 서버의 판 (서버가 index.html에 적는다) */
+const pageVersion = document.querySelector('meta[name="muwi-version"]')?.getAttribute("content") || "";
 const SHARED = "muwi.shared.";
 const listeners = new Set();
 /** watchFolder로 기다리는 호출들. 서버가 기록이 바뀌었다고 알리면 풀린다 */
@@ -61,6 +63,11 @@ export async function ready() {
     state.platform = /Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux";
   } else {
     Object.assign(state, await hello());
+    // 페이지 파일은 옛 서버에서 받았는데 처음 답한 것이 옮겨 뜬 새 서버다: 새 판의 페이지로 다시 불러온다
+    if (pageVersion && state.version && state.version !== pageVersion) {
+      location.reload();
+      await new Promise(() => {});
+    }
     const wake = () => {
       const now = waiting;
       waiting = [];

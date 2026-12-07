@@ -131,6 +131,8 @@ test('이 컴퓨터의 이름으로, 맞는 토큰으로 부른 것만 받는다
     const page = await call(b.port, `/?t=${TOKEN}`);
     assert.equal(page.status, 200);
     assert.match(page.text, /boot\.js/);
+    // 페이지는 자기 파일을 내놓은 서버의 판을 안다 (옮겨 뜬 새 서버와 견준다)
+    assert.ok(page.text.includes(`<meta name="muwi-version" content="${VERSION}" />`), page.text.slice(0, 300));
     // 기록과 실행: 토큰 머리글이 있어야 하고, 다른 곳(Origin)에서 부르면 막는다
     assert.equal((await call(b.port, '/api/hello')).status, 403);
     assert.equal((await call(b.port, '/api/hello', { headers: { 'x-muwi-token': TOKEN, origin: 'http://evil.example' } })).status, 403);
@@ -622,6 +624,29 @@ test('muwi web --status도 새 판으로 옮기는 형편(다시 해 볼 때, �
   assert.match(await status({ retryAt: Date.now() + 3.5 * 60_000 }), /새 판의 서버가 뜨지 않아서 5분 안에 다시 옮겨 봐요/);
   assert.match(await status({ gaveUp: '9.9.9' }), /9\.9\.9 판의 서버가 몇 번 뜨지 않아서 그 판으로 옮기기를 그만뒀어요/);
   assert.match(await status({}), new RegExp(`1분 안에 스스로 ${VERSION.replace(/\./g, '\\.')} 판으로 옮겨요`));
+});
+
+test('muwi web --status는 다른 쪽이 서버를 띄우거나 옮기는 중이면 끝날 때까지 기다린다 (그 틈에 떠 있지 않다고 하지 않는다)', async () => {
+  const dir = tmp('status-lock');
+  writeState(dir, { port: 0, token: TOKEN });
+  let released = 0;
+  const held = locked(dir, async () => {
+    await sleep(700);
+    released = Date.now();
+  });
+  await sleep(50);
+  const write = process.stdout.write;
+  let printed = '';
+  process.stdout.write = ((chunk: string) => ((printed += chunk), true)) as typeof process.stdout.write;
+  try {
+    await cmdWeb(['--status'], dir);
+  } finally {
+    process.stdout.write = write;
+  }
+  const answered = Date.now();
+  await held;
+  assert.ok(released > 0 && answered >= released, `${answered} ${released}`);
+  assert.match(printed, /떠 있지 않아요/);
 });
 
 test('이 판으로 옮기기를 그만둔 같은 패키지의 서버는 이 판이 뜨는지 보고 바꿔 띄운다 (같은 주소)', async () => {
