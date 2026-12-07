@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { handleHook, nodeStartIn } from '../src/hook.ts';
 import { markNode } from '../src/node.ts';
 import { parsePlan, diffPlan, carryStatus, addNode } from '../src/plan.ts';
-import { attach, pruneAgents, readSession, runningAgents, touchSession } from '../src/session.ts';
+import { agentName, attach, clearAgents, markAgent, pruneAgents, readSession, runningAgents, touchSession } from '../src/session.ts';
 import { modelIn } from '../src/connectors/tools.ts';
 import { SCHEMA, appendEvent, clock, readEvents, readPlan, writePlan, type NodeStatus, type Plan, type RunBy } from '../src/store.ts';
 import { PAST_DAYS, loadBoard, loadView } from '../src/view.ts';
@@ -596,4 +596,73 @@ test('서브에이전트 여럿이 한꺼번에 떠도(훅이 동시에 돈다) 
     c.on('exit', n => (n === 0 ? resolve() : reject(new Error(`exit ${n}`))));
   })));
   assert.deepEqual(runningAgents(s.dir, 'lead').sort(), [...ids].sort());
+});
+
+test('끝난 서브에이전트가 남긴 "곧 시작한다"는 버린다: 부모가 같은 id의 노드를 시작해도 그 서브에이전트의 것이 아니고 표시도 되살아나지 않는다', () => {
+  const s = setup([{ id: 'main' }, { id: 'x', after: ['main'] }, { id: 'y', after: ['main'] }]);
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.node('main', 'doing', 'lead');
+  // 서브에이전트의 명령에 muwi node x start가 들어 있었지만 실행되지 않았다 (권한 거부, 앞 명령의 실패 등)
+  at(2); s.sub.start('ag1'); s.sub.runs('ag1', 'muwi node x start'); s.sub.start('ag2'); s.sub.runs('ag2', 'muwi node y start');
+  s.sub.stop('ag1');
+  // 끝난 서브에이전트의 것만 버린다. 아직 도는 서브에이전트의 것은 남는다
+  assert.deepEqual(Object.keys(readSession(s.dir, 'lead')?.starting ?? {}), ['y']);
+  // 1분 뒤 부모 세션이 같은 id의 노드를 직접 시작한다
+  at(3); s.node('x', 'doing', 'lead');
+  assert.deepEqual(runningAgents(s.dir, 'lead'), ['ag2']);
+  at(4); s.hook({ hook_event_name: 'Stop' });
+  assert.deepEqual([s.of('x').quiet, s.of('x').subLive, s.of('x').agent], ['stopped', undefined, undefined]);
+});
+
+test('창을 닫아 죽은 세션을 다시 열면(--resume) 그때 돌던 서브에이전트의 표시를 지운다. 요약(compact)은 같은 프로세스라 그대로 둔다', () => {
+  const s = setup([{ id: 'ra', run: 'subagent' }]);
+  at(1); s.hook({ hook_event_name: 'SessionStart', source: 'startup' }); s.hook({ hook_event_name: 'UserPromptSubmit' });
+  at(2); s.sub.start('ag1'); s.sub.runs('ag1', 'muwi node ra start'); s.node('ra', 'doing', 'lead');
+  at(3); s.hook({ hook_event_name: 'SessionStart', source: 'compact' });
+  assert.deepEqual(runningAgents(s.dir, 'lead'), ['ag1']);
+  // 끝(SessionEnd) 없이 프로세스가 사라졌고, 사람이 같은 대화를 다시 연다
+  at(4); s.hook({ hook_event_name: 'SessionStart', source: 'resume' }); s.hook({ hook_event_name: 'UserPromptSubmit' });
+  assert.deepEqual(runningAgents(s.dir, 'lead'), []);
+  at(5); s.hook({ hook_event_name: 'Stop' });
+  assert.deepEqual([s.of('ra').quiet, s.of('ra').subLive], ['stopped', undefined]);
+});
+
+test('세션이 시작해 두고 서브에이전트를 띄워 맡긴 노드: 그 서브에이전트가 끝나기 전에는 세션이 차례를 끝내도 멈춤이 아니다', () => {
+  const s = setup([{ id: 'review', run: 'subagent' }, { id: 'next', after: ['review'] }]);
+  at(1); s.hook({ hook_event_name: 'UserPromptSubmit' }); s.node('review', 'doing', 'lead');
+  // 서브에이전트는 노드를 다시 시작하지 않고 일한다
+  at(2); s.sub.start('agH');
+  at(3); s.hook({ hook_event_name: 'Stop' });
+  assert.deepEqual([s.of('review').quiet, s.of('review').subLive], [undefined, true]);
+  assert.deepEqual([s.view().state, s.view().quiet], ['doing', undefined]);
+  at(4); s.sub.stop('agH');
+  assert.deepEqual([s.of('review').quiet, s.of('review').subLive], ['stopped', undefined]);
+});
+
+test('점만으로 된 세션 id나 서브에이전트 id로 표시를 적고 지워도 기록 폴더를 건드리지 않는다', () => {
+  const s = setup([{ id: 'ra' }]);
+  fs.writeFileSync(path.join(s.dir, 'setup.json'), '{}');
+  for (const key of ['..', '.']) {
+    markAgent(s.dir, key, 'setup.json', true);
+    markAgent(s.dir, key, 'setup.json', false);
+    clearAgents(s.dir, key);
+  }
+  markAgent(s.dir, 'lead', '..', true);
+  assert.ok(runningAgents(s.dir, 'lead').includes(agentName('..')));
+  clearAgents(s.dir, 'lead');
+  assert.ok(fs.existsSync(path.join(s.dir, 'setup.json')));
+  assert.ok(readPlan(s.dir, 'w1'));
+});
+
+test('같은 세션의 훅 여럿이 한꺼번에 세션 파일을 고쳐도(서브에이전트들이 노드를 시작하려 한다) 서로의 것을 잃지 않는다', async () => {
+  const s = setup([{ id: 'ra', run: 'subagent' }]);
+  const { spawn } = await import('node:child_process');
+  const code = `const m = await import(${JSON.stringify(new URL('../src/session.ts', import.meta.url).href)});
+const [dir, id] = process.argv.slice(1);
+m.touchSession(dir, 'lead', old => ({ starting: { ...(old?.starting ?? {}), [id]: { agent: id, at: new Date().toISOString() } } }), {});`;
+  const ids = Array.from({ length: 12 }, (_, i) => `n${i}`);
+  await Promise.all(ids.map(id => new Promise<void>((resolve, reject) => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', code, s.dir, id], { stdio: 'ignore' });
+    c.on('exit', n => (n === 0 ? resolve() : reject(new Error(`exit ${n}`))));
+  })));
+  assert.deepEqual(Object.keys(readSession(s.dir, 'lead')?.starting ?? {}).sort(), [...ids].sort());
 });

@@ -214,8 +214,7 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     const started = agent && key ? nodeStartIn(h.command) : null;
     if (started && agent && key) {
       // 명령이 실행되기 전에 불린다. 여기 적어 두면 곧 실행될 muwi node … start가 읽는다
-      const starting = { ...(readSession(dir, key)?.starting ?? {}), [started.node]: { agent, at: nowIso() } };
-      touchSession(dir, key, { starting, hooked: nowIso() }, env);
+      touchSession(dir, key, old => ({ starting: { ...(old?.starting ?? {}), [started.node]: { agent, at: nowIso() } }, hooked: nowIso() }), env);
     }
     return {};
   }
@@ -235,6 +234,9 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     // 요약돼 다시 시작한 것(compact)은 같은 대화가 이어지는 것이라 시작한 때를 그대로 둔다
     const fresh = h.resumed === 'compact' ? {} : { startedAt: nowIso() };
     const session = touchSession(dir, key, { ...patch, ...fresh, endedAt: undefined, ...(got ? { instructions: got } : {}) }, env);
+    // 새로 시작했거나 새 프로세스로 다시 연 세션에는 옛 서브에이전트가 없다. 끝을 알리지 못하고 사라진 것의 표시를 치운다.
+    // 요약(compact)은 같은 프로세스라 뒤에서 도는 서브에이전트가 살아 있다
+    if (h.resumed !== 'compact' && !agent) clearAgents(dir, key);
     // 세션 파일에 이 세션이 도는 터미널, 시작한 때, 에이전트 프로세스가 적힌다 (다시 연 세션은 새 프로세스).
     // 같은 프로세스·터미널에서 /clear 하면 더 늦게 시작한 세션이 생기고, 창을 닫으면 프로세스가 없어져 앞 세션은 닫힌 것으로 보인다 (live.ts)
     // 대화가 요약되면 앞에서 읽은 skill 내용이 흐려질 수 있다. 기록에 남겨 두면 나중에 원인을 볼 때 단서가 된다
@@ -268,7 +270,14 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
     if (!agent) return {};
     // 도는 서브에이전트의 표시는 작업과 상관없이 적는다 (그 서브에이전트가 어느 작업의 노드를 맡을지 모른다)
     markAgent(dir, key, agent, h.kind === 'subagent-start');
-    const session = touchSession(dir, key, patch, env);
+    // 끝난 서브에이전트가 "곧 시작한다"고 남긴 것(실행되지 않은 muwi node … start)은 버린다.
+    // 남겨 두면 부모가 같은 id의 노드를 시작할 때 끝난 서브에이전트의 것으로 적힌다
+    const session = touchSession(
+      dir,
+      key,
+      old => (h.kind === 'subagent-end' && old?.starting ? { ...patch, starting: Object.fromEntries(Object.entries(old.starting).filter(([, v]) => v.agent !== agent)) } : patch),
+      env,
+    );
     const plan = session.work ? readPlan(dir, session.work) : null;
     if (session.work && plan) {
       const kind = h.agentKind;
@@ -276,9 +285,8 @@ export function handleEvent(h: Happened, dir: string, env: NodeJS.ProcessEnv = p
         // 뜨는 순간에 이 세션이 하고 있던 노드를 같이 적는다. 그 노드를 도운 서브에이전트로 본다
         const where = whereNow(plan, session);
         appendEvent(dir, session.work, { type: 'agent', agent, what: 'start', ...(kind ? { kind } : {}), ...where }, key);
-        if (where.node && !session.agents?.[agent]?.own) {
-          touchSession(dir, key, { agents: { ...(session.agents ?? {}), [agent]: { work: session.work, ...where, own: false } } }, env);
-        }
+        const work = session.work;
+        if (where.node) touchSession(dir, key, old => (old?.agents?.[agent]?.own ? {} : { agents: { ...(old?.agents ?? {}), [agent]: { work, ...where, own: false } } }), env);
       } else appendEvent(dir, session.work, { type: 'agent', agent, what: 'stop', ...(kind ? { kind } : {}) }, key);
     }
     return {};

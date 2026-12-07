@@ -449,7 +449,12 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     // 터미널이 있어도 그 앱이 기다리는 세션을 멈춤으로 알려 줄 수 있다. 훅이 서브에이전트를 보지 못한 도구(--sub로 밝힌 것)는 알 수 없으니 그대로다.
     // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)도 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다.
     // 입력을 기다리는 것(권한 확인 등)은 사람이 필요한 일이라 그대로 보여 준다
-    const subLive = n.status === 'doing' && !view.closed && Boolean(doer?.agent && doer.session && sessions[doer.session]?.agents?.includes(agentName(doer.agent)));
+    // 세션이 시작해 두고 서브에이전트에게 맡긴 노드도 같다: 이 회차를 도운 서브에이전트(뜰 때 세션이 이 노드를 하고 있었다)가 아직 돌면 기다리는 중이다.
+    // 뜬 뒤 다른 노드를 직접 맡은 서브에이전트는 그 노드의 것이다 (카드의 +Sub와 같이 센다)
+    const running = doer?.session ? sessions[doer.session]?.agents : undefined;
+    const ownLive = Boolean(doer?.agent && running?.includes(agentName(doer.agent)));
+    const helperLive = !doer?.agent && [...(list[list.length - 1]?.helpers ?? [])].some(a => !owners.has(a) && running?.includes(agentName(a)));
+    const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
     if (subLive) view.subLive = true;
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
     const quiet = (n.bg || subLive) && said === 'stopped' ? undefined : said;

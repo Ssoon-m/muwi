@@ -6,7 +6,7 @@ import { agentProcess, procGone, type Proc } from './proc.ts';
 import { terminals } from './plugins.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { appendEvent, nowIso, readEvents, readJson, readPlan, writeJson } from './store.ts';
+import { appendEvent, nowIso, readEvents, readJson, readPlan, withLock, writeJson } from './store.ts';
 import type { Plan, Where } from './store.ts';
 
 export type Session = {
@@ -72,25 +72,41 @@ export function terminalKey(env: NodeJS.ProcessEnv = process.env): string | null
 export const toolOf = (env: NodeJS.ProcessEnv = process.env): Session['tool'] => detectTool(env);
 
 const safe = (key: string) => key.replace(/[^A-Za-z0-9_.-]/g, '_');
+/** 폴더나 파일 이름으로 쓸 때: 점만으로 된 이름(., ..)은 위 폴더를 가리키므로 앞에 _를 붙인다 */
+const fileName = (key: string) => {
+  const n = safe(key);
+  return /^\.*$/.test(n) ? `_${n}` : n;
+};
 const sessionFile = (dir: string, key: string) => path.join(dir, '.sessions', `${safe(key)}.json`);
 
 export const readSession = (dir: string, key: string) => readJson<Session>(sessionFile(dir, key));
 
+/** 지금 도는 서브에이전트의 표시를 두는 폴더 (~/.agents 같은 다른 도구의 폴더와 이름이 겹치지 않게) */
+const AGENTS = '.subagents';
+
 /**
- * 지금 도는 서브에이전트의 표시: 세션마다 폴더 하나(.agents/<세션>)에 서브에이전트마다 빈 파일 하나.
+ * 지금 도는 서브에이전트의 표시: 세션마다 폴더 하나(.subagents/<세션>)에 서브에이전트마다 파일 하나 (뜬 시각을 적는다).
  * 뜨면(또는 노드를 시작하면) 만들고 끝나면 지운다. 서브에이전트 여럿이 한꺼번에 떠서 훅이 동시에 돌아도 서로의 것을 덮지 않게,
  * 세션 파일을 고쳐 쓰지 않고 파일을 만들고 지우기만 한다. 서브에이전트가 어느 작업의 노드를 하든 같은 표시를 본다 (--work로 다른 작업을 맡을 수 있다)
  */
-const agentsDir = (dir: string, key: string) => path.join(dir, '.agents', safe(key));
+const agentsDir = (dir: string, key: string) => path.join(dir, AGENTS, fileName(key));
 
 /** 그 세션의 서브에이전트가 떴다(up) 또는 끝났다. 적지 못해도 기록은 이어 간다 (그래프에서 멈춤으로 보일 뿐이다) */
 export function markAgent(dir: string, key: string, agent: string, up: boolean) {
-  const file = path.join(agentsDir(dir, key), safe(agent));
+  const file = path.join(agentsDir(dir, key), fileName(agent));
   try {
     if (up) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, nowIso() + '\n');
-    } else fs.rmSync(file, { force: true });
+    } else {
+      fs.rmSync(file, { force: true });
+      // 마지막 서브에이전트가 끝났으면 빈 폴더도 치운다 (남은 것이 있으면 지우지 못하고 그대로 둔다)
+      try {
+        fs.rmdirSync(path.dirname(file));
+      } catch {
+        // 아직 도는 서브에이전트가 있다
+      }
+    }
   } catch {
     // 다음 사건에서 다시 적는다
   }
@@ -105,7 +121,10 @@ export function runningAgents(dir: string, key: string): string[] {
   }
 }
 
-/** 세션이 끝났다: 그 세션의 서브에이전트 표시를 모두 지운다 (끝을 알리지 못하고 사라진 서브에이전트가 남지 않게) */
+/**
+ * 세션이 끝났거나 새 프로세스로 다시 열렸다: 그 세션의 서브에이전트 표시를 모두 지운다 (끝을 알리지 못하고 사라진 서브에이전트가 남지 않게).
+ * 다시 연 세션(--resume)의 새 프로세스에는 옛 서브에이전트가 없다
+ */
 export function clearAgents(dir: string, key: string) {
   try {
     fs.rmSync(agentsDir(dir, key), { recursive: true, force: true });
@@ -118,12 +137,12 @@ export function clearAgents(dir: string, key: string) {
 export function pruneAgents(dir: string, days = 7, now = Date.now()) {
   let names: string[] = [];
   try {
-    names = fs.readdirSync(path.join(dir, '.agents'));
+    names = fs.readdirSync(path.join(dir, AGENTS));
   } catch {
     return;
   }
   for (const name of names) {
-    const at = path.join(dir, '.agents', name);
+    const at = path.join(dir, AGENTS, name);
     try {
       if (now - fs.statSync(at).mtimeMs > days * 86_400_000) fs.rmSync(at, { recursive: true, force: true });
     } catch {
@@ -133,7 +152,7 @@ export function pruneAgents(dir: string, days = 7, now = Date.now()) {
 }
 
 /** 서브에이전트 id를 표시 파일 이름과 견줄 수 있게 (파일 이름에 쓰지 못하는 글자는 _로 적는다) */
-export const agentName = (agent: string) => safe(agent);
+export const agentName = (agent: string) => fileName(agent);
 
 /**
  * 지금 이 쪽(세션, 또는 그 세션의 서브에이전트)이 하고 있는 노드. 계획에 적어 둔 "하고 있는 쪽"에서 읽는다.
@@ -153,10 +172,19 @@ export function whereNow(plan: Plan, session: Pick<Session, 'key' | 'agents'>, a
   return { node: noted.node, attempt: noted.attempt ?? 1, ...(noted.guess ? { guess: true } : {}) };
 }
 
-/** 세션 파일을 만들거나 고친다. 환경에서 알 수 있는 것(도구, 폴더, 터미널)을 채운다 */
-export function touchSession(dir: string, key: string, patch: Partial<Session> = {}, env: NodeJS.ProcessEnv = process.env): Session {
+/**
+ * 세션 파일을 만들거나 고친다. 환경에서 알 수 있는 것(도구, 폴더, 터미널)을 채운다.
+ * 같은 세션의 훅 여럿(한꺼번에 뜬 서브에이전트들)이 동시에 고칠 수 있어서, 읽고 쓰는 동안 잠근다.
+ * 지금 값에 더해 고칠 것(starting, agents)은 patch를 함수로 준다: 잠근 뒤 읽은 값을 받는다
+ */
+export function touchSession(dir: string, key: string, patch: Partial<Session> | ((old: Session | null) => Partial<Session>) = {}, env: NodeJS.ProcessEnv = process.env): Session {
+  return withLock(path.join(dir, '.sessions'), () => writeSession(dir, key, patch, env));
+}
+
+function writeSession(dir: string, key: string, given: Partial<Session> | ((old: Session | null) => Partial<Session>), env: NodeJS.ProcessEnv): Session {
   const at = nowIso();
   const old = readSession(dir, key);
+  const patch = typeof given === 'function' ? given(old) : given;
   const fromEnv: Partial<Session> = {};
   const place = terminals().place(env);
   if (place?.terminal) fromEnv.terminal = place.terminal;
@@ -212,10 +240,12 @@ export function attach(dir: string, key: string, work: string, env: NodeJS.Proce
  */
 export function recordSkill(dir: string, key: string, skill: string, via: 'tool' | 'file', patch: Partial<Session> = {}, env: NodeJS.ProcessEnv = process.env, agent?: string) {
   const at = nowIso();
-  const old = readSession(dir, key);
-  const loaded = { ...(old?.loaded ?? {}) };
-  if (!agent && !loaded[skill]) loaded[skill] = at;
-  const session = touchSession(dir, key, { ...patch, loaded, hooked: at }, env);
+  // 세션이 읽은 skill은 지금 값에 더한다 (그사이 다른 훅이 적은 것을 덮지 않게)
+  const session = touchSession(dir, key, old => {
+    const loaded = { ...(old?.loaded ?? {}) };
+    if (!agent && !loaded[skill]) loaded[skill] = at;
+    return { ...patch, loaded, hooked: at };
+  }, env);
   const plan = session.work ? readPlan(dir, session.work) : null;
   if (session.work && plan) {
     // 읽는 순간에 하고 있던 노드를 같이 적는다

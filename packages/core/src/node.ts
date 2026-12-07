@@ -97,11 +97,14 @@ export function markNode(dir: string, work: string, id: string, status: NodeStat
 
   // 서브에이전트가 직접 시작했으면 그 서브에이전트의 노드로 적어 둔다. 그 뒤에 읽는 skill이 이 노드에 붙는다
   if (plan && key && pending) {
-    const starting = { ...(session?.starting ?? {}) };
-    delete starting[id];
     const node = plan.nodes.find(n => n.id === id);
-    const agents = hooked && node ? { ...(session?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } : session?.agents;
-    touchSession(dir, key, { starting, ...(agents ? { agents } : {}) }, env);
+    // 지금 값에서 이 노드의 것만 지운다 (그사이 다른 서브에이전트가 적은 것을 덮지 않게)
+    touchSession(dir, key, old => {
+      const starting = { ...(old?.starting ?? {}) };
+      delete starting[id];
+      const agents = hooked && node ? { ...(old?.agents ?? {}), [hooked]: { work, node: id, attempt: node.attempt ?? 1, own: true } } : undefined;
+      return { starting, ...(agents ? { agents } : {}) };
+    }, env);
     // 노드를 시작했으니 그 서브에이전트는 돌고 있다. 뜰 때의 훅(SubagentStart)이 오지 않는 세션도 있어서 여기서도 적는다
     if (hooked && node) markAgent(dir, key, hooked, true);
   }
