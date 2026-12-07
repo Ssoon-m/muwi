@@ -454,6 +454,13 @@ export default class Muwi extends View {
     })();
     /** 타임라인 경계를 끄는 중: { work, y(누른 곳), h(누를 때의 몸통 높이), max, moved } */
     this.tlResizing = null;
+    /**
+     * 타임라인 높이를 마지막으로 바꾼 때. 그 직후에 그리는 곳의 크기가 바뀌면 타임라인 때문이므로 사람이 옮기고 키워 둔 그래프를 지킨다.
+     * 크기 변화는 다음 그리기에서야 알려지므로, 마지막으로 움직이고 바로 놓으면 그때는 이미 끌기가 끝나 있다 (tlResizing만으로는 가를 수 없다)
+     */
+    this.tlChangedAt = 0;
+    /** 방금 놓은 끌기가 높이를 바꿨다 (그 누르기를 두 번 누르기로 세지 않는다) */
+    this.tlMoved = false;
     /** 작업마다 마지막으로 그린 타임라인 몸통의 높이 (끌기 시작할 때 쓴다) */
     this.tlShown = new Map();
     if (checking()) {
@@ -1032,6 +1039,7 @@ export default class Muwi extends View {
           const h = Math.round(Math.max(TL_MIN_H, Math.min(r.max, r.h + (r.y - e.position.y) / uiZoom())));
           if (h !== this.timelineH) {
             this.timelineH = h;
+            this.tlChangedAt = Date.now();
             r.moved = true;
             cx.notify();
           }
@@ -1619,6 +1627,7 @@ export default class Muwi extends View {
     const was = Boolean(tl || this.resizing);
     if (tl) {
       this.tlResizing = null;
+      this.tlMoved = tl.moved;
       if (tl.moved) {
         try {
           localStorage.setItem("timelineH", String(this.timelineH));
@@ -2469,12 +2478,14 @@ export default class Muwi extends View {
     const count = view.timeline?.segments?.length ?? 0;
     const lane = this.laneOf(view.work);
     const dragging = this.tlResizing?.work === view.work;
+    const edge = open && count > 0;
     return v_flex().id(`canvas-area-${view.work}`).flex_1().min_w(0).min_h(0)
       .on_size_change((px, cx) => this.areaResized(lane, px, cx))
       .child(this.graph(t, view, now, withControls))
       // 펼친 타임라인의 위쪽 경계: 끌어서 높이를 바꾸고, 두 번 누르면 저절로(줄 수만큼) 돌아간다
-      // 그래프 쪽에만 걸친다 (머리줄에 걸치면 그 아래 절반을 누른 것이 타임라인 접기가 된다)
-      .when(open && count > 0, (el) => el.child(div().id(`timeline-edge-${view.work}`).flex_none().h(6).mt(-6).cursor_row_resize()
+      // 그래프 쪽에만 걸친다 (머리줄에 걸치면 그 아래 절반을 누른 것이 타임라인 접기가 된다).
+      // 보이는 경계선도 이 요소가 그린다 (머리줄의 윗선이면 그 선을 누른 것이 접기가 된다)
+      .when(edge, (el) => el.child(div().id(`timeline-edge-${view.work}`).flex_none().h(6).mt(-6).border_b(1).border_color(t.border).cursor_row_resize()
         .when(dragging, (e2) => e2.bg(t.accent))
         .when(!dragging, (e2) => e2.hover((st) => st.bg(t.border)))
         .tooltip("Drag to resize the timeline. Double-click to fit it to its rows.")
@@ -2486,9 +2497,13 @@ export default class Muwi extends View {
           cx.notify();
         })
         .on_click((e, cx) => {
-          if ((e?.click_count ?? 1) < 2) return;
+          // 끌어서 높이를 바꾼 누르기는 두 번 누르기로 세지 않는다 (놓기를 먼저 받든 누르기를 먼저 받든)
+          const moved = Boolean(this.tlResizing?.moved || this.tlMoved);
+          this.tlMoved = false;
+          if (moved || (e?.click_count ?? 1) < 2) return;
           this.tlResizing = null;
           this.timelineH = null;
+          this.tlChangedAt = Date.now();
           try {
             localStorage.removeItem("timelineH");
           } catch {
@@ -2496,7 +2511,7 @@ export default class Muwi extends View {
           }
           cx.notify();
         })))
-      .child(h_flex().id(`timeline-head-${view.work}`).flex_none().h(TIMELINE_HEAD).px(10).gap(6).items_center().border_t(1).border_color(t.border).bg(t.surface)
+      .child(h_flex().id(`timeline-head-${view.work}`).flex_none().h(TIMELINE_HEAD).px(10).gap(6).items_center().when(!edge, (el) => el.border_t(1).border_color(t.border)).bg(t.surface)
         .cursor_pointer().hover((st) => st.bg(t.hover))
         .on_click((_e, cx) => {
           if (open) this.timelineOpen.delete(view.work);
@@ -2793,8 +2808,8 @@ export default class Muwi extends View {
         const old = lane.px;
         if (!old || Math.abs(old.width - px.width) > 1 || Math.abs(old.height - px.height) > 1) {
           lane.px = { width: px.width, height: px.height };
-          // 크기가 바뀌면 다시 맞춘다. 타임라인 경계를 끄는 동안은 사람이 옮기고 키워 둔 것을 지키고 칸 안에만 둔다
-          if (this.tlResizing) this.clampPan(L, lane);
+          // 크기가 바뀌면 다시 맞춘다. 타임라인 높이 때문에 바뀐 것이면(끄는 중이거나 방금 바꿨으면) 사람이 옮기고 키워 둔 것을 지키고 칸 안에만 둔다
+          if (this.tlResizing || Date.now() - this.tlChangedAt < 1000) this.clampPan(L, lane);
           else lane.focusKey = null;
           cx.notify();
         }
