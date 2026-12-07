@@ -30,6 +30,17 @@ export function onChange(f) {
   listeners.add(f);
 }
 
+/** 서버가 HTTP 오류로 답했을 때 붙이는 안내. 서버가 준 안내가 있으면 그것을 쓴다 */
+const HTTP_HINTS = {
+  // 토큰이 맞지 않는다
+  403: "Run muwi web --status in a terminal and open the address it prints.",
+  // ~/.local/bin/muwi가 setup이 넣은 파일이 아니라 서버가 끝났다
+  409: "Run muwi setup, then muwi web, in a terminal.",
+  // muwi 명령 파일을 잠깐 읽지 못했다 (Windows에서 백신이 잡았다)
+  503: "Try again in a moment. The list reads again by itself.",
+};
+const HTTP_HINT = "If this stays, run muwi web --status in a terminal, or muwi web stop and then muwi web.";
+
 /**
  * 서버를 부른다. 실패하면 그래프 칸이 보여 줄 안내(hint)를 붙인다: 칸의 기본 안내는 Herdr 앱의 것이다 (setup으로 칸 배치를 다시 적는다)
  */
@@ -58,7 +69,7 @@ async function api(path, body) {
   if (!r.ok) {
     throw Object.assign(new Error(j?.error ?? `muwi web answered ${r.status}`), {
       status: r.status,
-      ...(r.status === 403 ? { hint: "Run muwi web --status in a terminal and open the address it prints." } : {}),
+      hint: typeof j?.hint === "string" ? j.hint : HTTP_HINTS[r.status] ?? HTTP_HINT,
     });
   }
   return j;

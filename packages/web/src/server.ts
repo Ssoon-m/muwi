@@ -102,12 +102,15 @@ export function muwiArgs(command: string, args: string[], o: Place & { anyChars?
 /** Windows의 cmd.exe가 명령으로 읽는 글자. muwi.cmd에 이 글자가 든 인자는 그대로 넘길 수 없다 */
 const CMD_CHARS = /[&|<>^%!"\r\n]/;
 
-export type Call = { program: string; args: string[]; verbatim: boolean };
+/** env: 이 실행에만 더할 환경 변수 */
+export type Call = { program: string; args: string[]; verbatim: boolean; env?: Record<string, string> };
 
 /**
  * muwi에 줄 인자를 실제로 실행할 것으로. Windows의 muwi.cmd는 셸 없이 띄울 수 없다 (Node가 spawn EINVAL로 막는다).
  * 그래서 cmd.exe /d /v:off /s /c "<줄>"로 띄우고 줄은 직접 만든다 (windowsVerbatimArguments): /s는 바깥 따옴표 한 쌍만 벗기므로
- * 빈칸이 든 경로(C:\Users\John Doe)와 인자("New title")가 그대로 간다. 따옴표가 든 인자는 muwiArgs가 받지 않는다.
+ * 빈칸이 든 인자("New title")가 그대로 간다. 따옴표가 든 인자는 muwiArgs가 받지 않는다.
+ * muwi.cmd의 경로는 줄에 쓰지 않고 환경 변수(MUWI_WEB_WRAPPER)로 넘겨 따옴표 안에서 펼친다: cmd는 줄의 %이름%을 따옴표 안에서도 펼치지만
+ * 펼친 값을 다시 펼치지는 않는다 (사용자 폴더 이름에 a%PATH%b 같은 것이 있어도 그대로 간다). 펼친 값의 & ^ ( )는 따옴표 안이라 글자로 읽는다.
  * /v:off: 레지스트리로 지연 확장을 켠 사람의 cmd도 경로의 !를 지우지 않게
  */
 export function muwiCall(args: string[], o: Place = {}): Call {
@@ -115,11 +118,16 @@ export function muwiCall(args: string[], o: Place = {}): Call {
   const win = o.win ?? WIN;
   const muwi = muwiPath(home, win);
   if (!win) return { program: muwi, args, verbatim: false };
-  // 안전한 글자로만 된 인자 말고는 따옴표로 감싼다. muwi의 경로는 늘 감싼다 (사용자 폴더 이름에 cmd가 읽는 & ^ ( ) 가 있을 수 있다).
+  // 안전한 글자로만 된 인자 말고는 따옴표로 감싼다.
   // 따옴표로 감싼 인자가 \로 끝나면 \"가 글자 따옴표로 읽힌다 (Windows의 인자 규칙). 끝의 \를 두 배로 쓴다
   const quote = (a: string) => `"${a.replace(/(\\+)$/, '$1$1')}"`;
   const word = (a: string) => (/^[\w@+=:,./\\~-]+$/.test(a) ? a : quote(a));
-  return { program: o.comspec ?? comspecOf(), args: ['/d', '/v:off', '/s', '/c', `"${[quote(muwi), ...args.map(word)].join(' ')}"`], verbatim: true };
+  return {
+    program: o.comspec ?? comspecOf(),
+    args: ['/d', '/v:off', '/s', '/c', `"${['"%MUWI_WEB_WRAPPER%"', ...args.map(word)].join(' ')}"`],
+    verbatim: true,
+    env: { MUWI_WEB_WRAPPER: muwi },
+  };
 }
 
 /**
@@ -151,7 +159,7 @@ function run(c: Call, o: RunOptions): Promise<Ran> {
       // Windows의 muwi.cmd는 cmd.exe가 띄운 node로 돈다: 시간이 지나 Node가 cmd.exe만 끝내면 그 node가 남아 돈다. 시간은 직접 재고 나무째 끝낸다
       let late = false;
       let timer: NodeJS.Timeout | undefined;
-      const child = execFile(c.program, c.args, { ...(WIN ? {} : { timeout: o.timeout }), cwd: o.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, windowsVerbatimArguments: c.verbatim, encoding: 'utf8' }, (err, stdout, stderr) => {
+      const child = execFile(c.program, c.args, { ...(WIN ? {} : { timeout: o.timeout }), ...(c.env ? { env: { ...process.env, ...c.env } } : {}), cwd: o.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, windowsVerbatimArguments: c.verbatim, encoding: 'utf8' }, (err, stdout, stderr) => {
         clearTimeout(timer);
         if (!err) return resolve({ code: 0, stdout, stderr });
         const code = typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1;
@@ -209,11 +217,6 @@ export function pagesMissing(): string[] {
 }
 
 /**
- * 내놓는 파일. 이 프로세스에서 처음 부를 때(서버가 뜰 때) 한 번만 읽는다: npm이 패키지를 바꿔도(옮기기 전, 옮기기에 실패해 다시 들을 때,
- * 옮기기를 그만둔 뒤) 이 서버는 자기 판의 페이지를 내놓는다 (서버 코드와 페이지의 판이 늘 맞는다). 이름 → 내용.
- * 앞 폴더의 것이 먼저다 (페이지 입구, GPUI 흉내는 gpui.js만, 그래프 칸). 그래프 칸의 모듈은 Herdr 앱의 모듈 이름을 부른다. 같은 폴더의 흉내로 바꿔 둔다
- */
-/**
  * Host(또는 Origin의 주소 부분)가 이 컴퓨터의 그 포트인가. 80번 포트면 브라우저와 Node가 Host에서 :80을 빼고 보낸다
  */
 export function localHost(host: string | undefined, port: number | undefined): boolean {
@@ -226,6 +229,11 @@ export function localHost(host: string | undefined, port: number | undefined): b
 export const withVersion = (html: string) =>
   html.replace('<head>', `<head>\n    <meta name="muwi-version" content="${VERSION.replace(/[^A-Za-z0-9.+-]/g, '')}" />`);
 
+/**
+ * 내놓는 파일. 이 프로세스에서 처음 부를 때(서버가 뜰 때) 한 번만 읽는다: npm이 패키지를 바꿔도(옮기기 전, 옮기기에 실패해 다시 들을 때,
+ * 옮기기를 그만둔 뒤) 이 서버는 자기 판의 페이지를 내놓는다 (서버 코드와 페이지의 판이 늘 맞는다). 이름 → 내용.
+ * 앞 폴더의 것이 먼저다 (페이지 입구, GPUI 흉내는 gpui.js만, 그래프 칸). 그래프 칸의 모듈은 Herdr 앱의 모듈 이름을 부른다. 같은 폴더의 흉내로 바꿔 둔다
+ */
 function pageFiles(): Map<string, PageFile> {
   if (pages) return pages;
   const files = new Map<string, PageFile>();
@@ -306,12 +314,6 @@ export function graphReads(rel: string, type: string = 'rename'): boolean {
   return parts.length === 1 || (parts.length === 2 && (last === 'plan.json' || last === 'events.jsonl'));
 }
 
-/**
- * 기록 폴더를 감시하고 그래프가 읽는 것이 바뀌면 부른다. 감시를 시작하지 못하거나 멈춰도 서버는 돈다 (페이지는 15초마다 다시 읽는다).
- *   recursive: 폴더 전체를 한 번에 본다 (macOS·Windows는 운영체제가 해 준다).
- *   targeted: 그래프가 읽는 폴더만 하나씩 본다 (기록 폴더, 작업 폴더, .sessions, .subagents와 그 안의 세션 폴더, .trash). Linux의 재귀 감시는
- *     Node가 폴더 전체를 돌며 파일마다 감시를 건다. 작업 폴더에 둔 worktree·node_modules까지 걸어서 시작이 느리고 감시 한도를 다 쓴다
- */
 /** 이름 없는 감시 알림으로 깨우는 가장 짧은 간격 */
 const BLIND_MS = 2000;
 
@@ -347,6 +349,12 @@ export function readsStamp(dir: string): string {
   return out.join('\n');
 }
 
+/**
+ * 기록 폴더를 감시하고 그래프가 읽는 것이 바뀌면 부른다. 감시를 시작하지 못하거나 멈춰도 서버는 돈다 (페이지는 15초마다 다시 읽는다).
+ *   recursive: 폴더 전체를 한 번에 본다 (macOS·Windows는 운영체제가 해 준다).
+ *   targeted: 그래프가 읽는 폴더만 하나씩 본다 (기록 폴더, 작업 폴더, .sessions, .subagents와 그 안의 세션 폴더, .trash). Linux의 재귀 감시는
+ *     Node가 폴더 전체를 돌며 파일마다 감시를 건다. 작업 폴더에 둔 worktree·node_modules까지 걸어서 시작이 느리고 감시 한도를 다 쓴다
+ */
 export function watchRecords(dir: string, onChange: () => void, mode: 'recursive' | 'targeted' = process.platform === 'linux' ? 'targeted' : 'recursive'): { close(): void } {
   const failed = (e: unknown) => say(`muwi web: ${dir}를 감시하지 못해요 (${(e as Error)?.message ?? e}). 페이지는 15초마다 다시 읽어요`);
   if (mode === 'recursive') {
@@ -533,10 +541,12 @@ export function createServer(o: ServeOptions): http.Server & { closeAll(): void 
         const muwi = muwiArgs(command, args, { home });
         if (!muwi) {
           // Windows에서 cmd가 읽을 글자 때문에 받지 않았으면 그렇다고 알린다 (제목을 바꿀 때 흔하다)
-          const error = WIN && muwiArgs(command, args, { home, anyChars: true })
+          const chars = WIN && muwiArgs(command, args, { home, anyChars: true });
+          const error = chars
             ? 'On Windows, muwi can\'t be given text that contains & | < > ^ % ! " or a line break. Leave those characters out.'
             : `the task graph only runs ${muwiPath(home, WIN)} ${[...PAGE_COMMANDS].join('|')}`;
-          return json(res, 403, { error });
+          // 페이지는 403에 주소 안내를 붙인다 (토큰이 틀렸다). 이것은 주소 문제가 아니라서 안내를 따로 준다
+          return json(res, 403, { error, hint: chars ? 'Change the text and try again.' : 'Reload this page. If this stays, run muwi web in a terminal.' });
         }
         // 실행하기 바로 전에 본다: 그 자리에 setup이 넣지 않은 프로그램이 들어왔으면 실행하지 않고 서버를 끝낸다 (60초마다 보는 것을 기다리지 않는다).
         // 없으면 실행해 본다 (실행하지 못했다고 페이지에 알린다. 없어진 것은 60초마다 볼 때 끝난다).
@@ -1178,6 +1188,30 @@ async function main(dir: string, probe = false) {
     if (before && (before.count >= UPGRADE_TRIES || Date.now() < before.next)) return;
     busy = true;
     try {
+      const count = (before?.count ?? 0) + 1;
+      /** 새 판이 뜨지 않았다: 몇 번째인지 세고 다음에 해 볼 때를 정한다. 이 확인을 시작한 때부터 센다 (뜨기를 기다린 시간 때문에 다음 확인 하나를 건너뛰지 않게) */
+      const failed = (why?: string) => {
+        tried.set(latest, { count, next: began + 60_000 * 2 ** count - 5_000 });
+        const because = why ? ` (${why})` : '';
+        say(
+          count >= UPGRADE_TRIES
+            ? `muwi web: ${latest} 판의 서버가 ${count}번 뜨지 않아서 그만 옮겨요${because}. ${VERSION} 판이 계속 들어요 (${logFile(dir)}를 봐요. muwi web을 치면 그 판이 뜨는지 보고 바꿔 띄워요)`
+            : `muwi web: ${latest} 판의 서버가 뜨지 않아서${because} ${VERSION} 판이 계속 들어요. ${2 ** count}분 뒤에 다시 해 봐요`,
+        );
+      };
+      // 듣기를 닫기 전에 새 판이 뜨는지 본다 (npm이 아직 파일을 바꾸는 중, 새 판이 더 높은 Node를 바란다 등). 뜨지 않으면 듣기를 끊지 않는다:
+      // 열어 둔 페이지가 그동안 서버 없이 남지 않고, 그사이 다른 프로그램이 포트를 잡아 주소가 바뀌지 않게.
+      // 잠금 밖에서 본다: 뜨는지 보기는 .web.json도 포트도 건드리지 않고 30초까지 걸린다 (그동안 muwi web과 setup --remove가 기다리지 않게).
+      // 그사이 바뀐 것(다른 서버가 떴다, 끝나라고 적혔다)은 잠금 안에서 다시 본다. 이 서버가 적혀 있지 않으면 보지 않는다 (잠금 안에서 끝난다)
+      const text = stateText(dir);
+      const probed = text !== undefined && parseState(text)?.pid === process.pid;
+      if (probed) {
+        const why = await probeServer(dir, process.env, SELF);
+        if (why) {
+          failed(why);
+          return;
+        }
+      }
       // muwi web이 서버를 띄우거나 끄는 중이면 이번에는 넘어간다. 끝날 때는 잠금을 푼 뒤에 끝난다
       /** 옮겨 뜬 새 서버의 포트 (넘겨준 포트를 그사이 다른 프로그램이 잡았으면 다르다) */
       let movedPort: number | undefined;
@@ -1186,24 +1220,8 @@ async function main(dir: string, probe = false) {
         // 읽지 못했으면 다음 확인에서 다시 한다
         if (text === undefined) return 'stay';
         if (parseState(text)?.pid !== process.pid) return 'quit';
-        const count = (before?.count ?? 0) + 1;
-        /** 새 판이 뜨지 않았다: 몇 번째인지 세고 다음에 해 볼 때를 정한다. 이 확인을 시작한 때부터 센다 (뜨기를 기다린 시간 때문에 다음 확인 하나를 건너뛰지 않게) */
-        const failed = (why?: string) => {
-          tried.set(latest, { count, next: began + 60_000 * 2 ** count - 5_000 });
-          const because = why ? ` (${why})` : '';
-          say(
-            count >= UPGRADE_TRIES
-              ? `muwi web: ${latest} 판의 서버가 ${count}번 뜨지 않아서 그만 옮겨요${because}. ${VERSION} 판이 계속 들어요 (${logFile(dir)}를 봐요. muwi web을 치면 그 판이 뜨는지 보고 바꿔 띄워요)`
-              : `muwi web: ${latest} 판의 서버가 뜨지 않아서${because} ${VERSION} 판이 계속 들어요. ${2 ** count}분 뒤에 다시 해 봐요`,
-          );
-        };
-        // 듣기를 닫기 전에 새 판이 뜨는지 본다 (npm이 아직 파일을 바꾸는 중, 새 판이 더 높은 Node를 바란다 등). 뜨지 않으면 듣기를 끊지 않는다:
-        // 열어 둔 페이지가 그동안 서버 없이 남지 않고, 그사이 다른 프로그램이 포트를 잡아 주소가 바뀌지 않게
-        const why = await probeServer(dir, process.env, SELF);
-        if (why) {
-          failed(why);
-          return 'stay';
-        }
+        // 잠금 밖에서 뜨는지 보지 못했다 (그때는 .web.json을 읽지 못했다): 다음 확인에서 본다
+        if (!probed) return 'stay';
         const port = now.port;
         await new Promise<void>(resolve => {
           now.server.once('close', () => resolve());

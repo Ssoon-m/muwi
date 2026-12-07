@@ -9,7 +9,7 @@ import { olderThan, wrapperState } from '@muwi/core/setup';
 import {
   Busy, DEFAULT_PORT, ROOT, SELF, VERSION, answered, chosenPort, comspecOf, hello, homeOf, locked as lockedOr, muwiPath, newToken, portUse, probeServer, refusedText, spawnServer, stalled, waitUp,
 } from './server.ts';
-import { alive, appendLog, forget, logFile, readState, reasonOf, serverAlive, stateFile, stateText, type WebState, writeState } from './state.ts';
+import { alive, appendLog, forget, lockFile, logFile, readLock, readState, reasonOf, serverAlive, stateFile, stateText, type WebState, writeState } from './state.ts';
 
 export { releaseServer } from './state.ts';
 
@@ -90,18 +90,48 @@ async function kill(f: Found): Promise<boolean | 'silent'> {
   return true;
 }
 
+/** 잠금(.web.lock)을 쥔 프로세스. 없거나 읽지 못하면 undefined */
+function lockHolder(dir: string): number | undefined {
+  const pid = Number(readLock(lockFile(dir))?.split(' ')[0]);
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
 /**
- * 서버를 띄우거나 끄는 일은 한 번에 하나만 한다 (server.ts의 locked). 오래 잡지 못하면 알린다.
- * 30초까지 기다린다: 서버가 새 판으로 옮기는 동안(뜨는지 보기 10초, 뜨기를 기다리기 10초, 다시 듣기) 잠금을 쥔다
+ * 서버를 띄우거나 끄는 일은 한 번에 하나만 한다 (server.ts의 locked). wait(30초)까지 기다린다.
+ * 잠금을 쥔 쪽이 .web.json에 적힌 서버면 새 판으로 옮기는 중이다 (서버는 잠금을 쥔 채 듣기를 닫고, 새 판이 뜨기를 30초까지 기다리고, 뜨지 못하면 다시 듣는다):
+ * 한 줄 알리고 moving(75초)까지 기다린다. 그래도 잡지 못하면 쥔 프로세스를 알린다.
+ * 잠금을 지우라고 하지 않는다: 잡지 못한 잠금은 쥔 쪽이 살아 있다 (끝났거나 30초 넘게 멈춘 쪽의 잠금은 grabLock이 치운다).
+ * 옮기는 중에 지우면 이 명령이 듣는 서버가 없다고 보고 새로 띄워, 옮겨 뜨는 새 판과 포트를 다투다 다른 주소로 뜬다
  */
-async function locked<T>(dir: string, fn: () => Promise<T>): Promise<T> {
-  try {
-    return await lockedOr(dir, fn, 30_000);
-  } catch (e) {
-    if (e instanceof Busy) throw new Fail(`다른 muwi web이 서버를 띄우거나 끄는 중이거나, 서버가 새 판으로 옮기는 중이에요. 잠시 뒤에 다시 해요 (오래 그대로면 ${e.message}를 지워요).`);
-    throw e;
+export async function waitLock<T>(dir: string, fn: () => Promise<T>, o: { wait?: number; moving?: number; say?: (line: string) => void } = {}): Promise<T> {
+  const { wait = 30_000, moving = 75_000, say = out } = o;
+  const from = Date.now();
+  let told = false;
+  for (;;) {
+    const limit = told ? moving : wait;
+    try {
+      // 조금씩 나눠 기다리며 누가 쥐고 있는지 본다
+      return await lockedOr(dir, fn, Math.max(0, Math.min(1000, from + limit - Date.now())));
+    } catch (e) {
+      if (!(e instanceof Busy)) throw e;
+    }
+    const holder = lockHolder(dir);
+    const server = holder !== undefined && holder === readState(dir)?.pid;
+    if (server && !told) {
+      told = true;
+      say('웹 보기 서버가 새 판으로 옮기는 중이라 끝나기를 기다려요 (1분쯤).');
+      continue;
+    }
+    if (Date.now() - from < limit) continue;
+    throw new Fail(
+      server ? `웹 보기 서버(pid ${holder})가 아직 새 판으로 옮기는 중이에요. 잠시 뒤에 다시 해요 (muwi web --status로 봐요).`
+      : holder !== undefined ? `다른 쪽(pid ${holder})이 웹 보기 서버를 띄우거나 끄는 중이에요. 잠시 뒤에 다시 해요.`
+      : '다른 쪽이 웹 보기 서버를 띄우거나 끄는 중이에요. 잠시 뒤에 다시 해요.',
+    );
   }
 }
+
+const locked = <T>(dir: string, fn: () => Promise<T>) => waitLock(dir, fn);
 
 /**
  * .web.json을 읽을 수 있을 때까지 잠깐(2초) 기다린다. 그래도 읽지 못하면(Windows에서 백신이나 색인이 잡았다) 알린다:
@@ -279,9 +309,9 @@ export async function ensureServer(dir: string, env: NodeJS.ProcessEnv = process
     const keep = chosen === undefined && now ? now.port : undefined;
     const from = logSize(dir);
     const child = spawnServer(dir, env, chosen, keep, script);
-    // 떠 있던 서버를 껐는데 되살릴 서버가 없으면(같은 패키지라 그 서버의 파일이 이미 이 판이다) 늦게 뜨는 서버도 더 기다린다
-    // (첫 실행에 백신이 패키지를 훑으면 10초를 넘기기도 한다). 뜨지 못하고 끝난 서버는 바로 안다
-    const ms = now && !back ? 30_000 : 10_000;
+    // 늦게 뜨는 서버도 30초까지 기다린다 (처음 깐 뒤 첫 실행에 백신이 패키지를 훑으면 10초를 넘기기도 한다). 뜨지 못하고 끝난 서버는 바로 안다.
+    // 되살릴 옛 서버가 있으면(다른 패키지가 띄운 서버를 바꿔 띄운다) 10초만 기다리고 그 서버를 다시 띄운다 (열어 둔 페이지가 오래 끊기지 않게)
+    const ms = back ? 10_000 : 30_000;
     const up = await waitUp(dir, child, ms);
     if (up) return { ...up, started: true, ...(fresh ? { fresh: true } : {}) };
     // 기다린 동안 뜨지 않았는데 아직 돌고 있으면 끈다 (실패라고 알린 뒤에 늦게 떠서 주소를 차지하지 않게)

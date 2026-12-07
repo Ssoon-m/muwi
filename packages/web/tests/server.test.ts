@@ -12,8 +12,8 @@ import net from 'node:net';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { Busy, KEEP_PORT, PROBE_MARK, ROOT, SELF, VERSION, chosenPort, inlineHashes, localHost, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, muwiPath, portUse, probeServer, readState, readsStamp, serverEnv, spawnServer, trimLog, waitUp, watchRecords, withTerminals, writeState } from '../src/server.ts';
-import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, stopServer } from '../src/web.ts';
-import { alive, grabLock, stateFile, stateText } from '../src/state.ts';
+import { cmdWeb, ensureServer, lastLog, movedText, releaseServer, running, stopServer, waitLock } from '../src/web.ts';
+import { alive, grabLock, lockFile, stateFile, stateText } from '../src/state.ts';
 import webView from '../src/view.ts';
 
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `muwi-web-${name}-`));
@@ -102,13 +102,18 @@ test('페이지 실행: 그래프 칸이 부르는 muwi 명령만 받는다 (Win
   assert.deepEqual(muwiCall(['board'], posix), { program: '/h/.local/bin/muwi', args: ['board'], verbatim: false });
   assert.deepEqual(muwiCall(['title', 'w', '--', 'New title'], win), {
     program: win.comspec,
-    args: ['/d', '/v:off', '/s', '/c', '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "New title""'],
+    args: ['/d', '/v:off', '/s', '/c', '""%MUWI_WEB_WRAPPER%" title w -- "New title""'],
     verbatim: true,
+    env: { MUWI_WEB_WRAPPER: 'C:\\Users\\John Doe\\.local\\bin\\muwi.cmd' },
   });
-  // muwi의 경로는 늘 감싼다: 사용자 폴더 이름에 cmd가 읽는 글자(&, ^, 괄호)가 있을 수 있다
-  assert.equal(muwiCall(['board'], { ...win, home: 'C:\\Users\\Tom&Jerry' }).args.at(-1), '""C:\\Users\\Tom&Jerry\\.local\\bin\\muwi.cmd" board"');
+  // muwi의 경로는 줄에 쓰지 않고 환경 변수로 넘겨 따옴표 안에서 펼친다: 사용자 폴더 이름에 cmd가 읽는 글자(&, ^, 괄호)나 %이름%이 있을 수 있다.
+  // cmd는 %를 한 번만 펼쳐서 펼친 값 안의 %PATH%는 그대로 간다
+  const odd = muwiCall(['board'], { ...win, home: 'C:\\Users\\a%PATH%b&c' });
+  assert.equal(odd.args.at(-1), '""%MUWI_WEB_WRAPPER%" board"');
+  assert.equal(odd.env?.MUWI_WEB_WRAPPER, 'C:\\Users\\a%PATH%b&c\\.local\\bin\\muwi.cmd');
+  assert.ok(!odd.args.join(' ').includes('a%PATH%b'));
   // 따옴표로 감싼 인자가 \로 끝나면 \를 두 배로 쓴다 (그러지 않으면 \"가 글자 따옴표가 된다)
-  assert.equal(muwiCall(['title', 'w', '--', 'Fix C:\\Temp\\'], win).args.at(-1), '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "Fix C:\\Temp\\\\""');
+  assert.equal(muwiCall(['title', 'w', '--', 'Fix C:\\Temp\\'], win).args.at(-1), '""%MUWI_WEB_WRAPPER%" title w -- "Fix C:\\Temp\\\\""');
 });
 
 test('Node의 환경 프록시를 켜도(NODE_USE_ENV_PROXY와 HTTP_PROXY, NO_PROXY에 127.0.0.1이 없다) 자기 서버를 찾는다', async () => {
@@ -343,6 +348,31 @@ test('페이지: 200인데 JSON이 아닌 답(muwi web이 아닌 것이 답했�
     await assert.rejects(page.mod.exec('muwi', ['board']), (e: Error & { hint?: string }) => /isn't answering at this address/.test(e.message) && /muwi web --status/.test(e.hint ?? ''));
   } finally {
     page.restore();
+  }
+});
+
+test('페이지: 서버가 HTTP 오류로 답하면 상태에 맞는 웹 보기 안내를 붙인다 (그래프 칸의 기본 안내는 Herdr 칸의 것이다)', async () => {
+  const cases: [number, RegExp][] = [
+    [403, /muwi web --status in a terminal and open the address/],
+    [409, /muwi setup, then muwi web/],
+    [503, /reads again by itself/],
+    [500, /muwi web --status/],
+    [400, /muwi web --status/],
+  ];
+  for (const [status, hint] of cases) {
+    const page = await pageModule(path => (path === '/api/hello' ? helloAnswer() : new Response(JSON.stringify({ error: `failed ${status}` }), { status, headers: { 'content-type': 'application/json' } })));
+    try {
+      await page.mod.ready();
+      await assert.rejects(page.mod.exec('muwi', ['board']), (e: Error & { hint?: string; status?: number }) => {
+        assert.equal(e.message, `failed ${status}`);
+        assert.equal(e.status, status);
+        assert.match(e.hint ?? '', hint);
+        assert.doesNotMatch(e.hint ?? '', /pane|layout/);
+        return true;
+      });
+    } finally {
+      page.restore();
+    }
   }
 });
 
@@ -948,6 +978,38 @@ test('muwi web --status는 다른 쪽이 서버를 띄우거나 옮기는 중이
   assert.match(printed, /떠 있지 않아요/);
 });
 
+test('잠금을 쥔 쪽이 적힌 서버면(새 판으로 옮기는 중) 한 줄 알리고 더 기다린다. 다른 쪽이 쥐고 있으면 잠금을 지우라고 하지 않고 쥔 프로세스를 알린다', async () => {
+  const dir = tmp('wait-lock');
+  const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+  try {
+    writeState(dir, { port: 0, token: TOKEN, pid: holder.pid, version: VERSION, startedAt: new Date().toISOString() });
+    fs.writeFileSync(lockFile(dir), `${holder.pid} aaaa`);
+    const told: string[] = [];
+    const release = setTimeout(() => fs.rmSync(lockFile(dir), { force: true }), 900);
+    const from = Date.now();
+    assert.equal(await waitLock(dir, async () => 'ran', { wait: 300, moving: 5000, say: l => told.push(l) }), 'ran');
+    clearTimeout(release);
+    assert.ok(Date.now() - from >= 800, String(Date.now() - from));
+    assert.equal(told.length, 1);
+    assert.match(told[0], /새 판으로 옮기는 중/);
+    // 적힌 서버가 아닌 쪽(다른 muwi web)이 쥐고 있다: 더 기다리지 않고, 잠금을 지우라고 하지 않는다 (쥔 쪽이 살아 있다)
+    writeState(dir, { port: 0, token: TOKEN });
+    fs.writeFileSync(lockFile(dir), `${holder.pid} bbbb`);
+    told.length = 0;
+    const again = Date.now();
+    await assert.rejects(waitLock(dir, async () => 'ran', { wait: 300, moving: 5000, say: l => told.push(l) }), (e: Error) => {
+      assert.ok(e.message.includes(`pid ${holder.pid}`), e.message);
+      assert.doesNotMatch(e.message, /지워요|\.web\.lock/);
+      return true;
+    });
+    assert.ok(Date.now() - again < 2500);
+    assert.deepEqual(told, []);
+  } finally {
+    holder.kill();
+    fs.rmSync(lockFile(dir), { force: true });
+  }
+});
+
 test('이 판으로 옮기기를 그만둔 같은 패키지의 서버는 이 판이 뜨는지 보고 바꿔 띄운다 (같은 주소)', async () => {
   const dir = tmp('gaveup');
   const { fake, port } = await fakeServer({ root: ROOT, gaveUp: VERSION });
@@ -1503,6 +1565,24 @@ test('기록 폴더가 없으면 muwi web stop은 떠 있는 서버가 없다고
   assert.equal(fs.existsSync(dir), false);
 });
 
+test('setup --remove: 기록 폴더나 .web.json이 없으면(서버를 띄운 적이 없다) 서버가 꺼진다고 알리지 않고 폴더도 만들지 않는다', () => {
+  const missing = path.join(tmp('remove-none'), 'nope');
+  const told: string[] = [];
+  assert.equal(releaseServer(missing, 300, { busy: () => told.push('busy'), unlocked: () => told.push('unlocked') }), false);
+  assert.deepEqual(told, []);
+  assert.equal(fs.existsSync(missing), false);
+  const said: string[] = [];
+  webView.remove!(undefined as never, { dir: missing, log: (m: string) => said.push(m) } as never);
+  assert.deepEqual(said, []);
+  assert.equal(fs.existsSync(missing), false);
+  // 폴더는 있는데 .web.json도 잠금도 없다
+  const empty = tmp('remove-empty');
+  assert.equal(releaseServer(empty, 300, { busy: () => told.push('busy'), unlocked: () => told.push('unlocked') }), false);
+  webView.remove!(undefined as never, { dir: empty, log: (m: string) => said.push(m) } as never);
+  assert.deepEqual([told, said], [[], []]);
+  assert.equal(fs.existsSync(stateFile(empty)), false);
+});
+
 test('오래된 잠금(쥔 프로세스가 없다)은 치우고 잡는다. 치우며 옮겨 둔 파일을 남기지 않고, 산 프로세스의 잠금은 잡지 않는다', () => {
   const dir = tmp('stale-lock');
   const lock = path.join(dir, '.web.lock');
@@ -1597,6 +1677,26 @@ test('패키지의 판이 바뀌면 떠 있는 서버가 스스로 그 판으로
     assert.match(s.log(), /0\.0\.1 판에서 0\.0\.2 판으로 옮겼어요/);
     // npm이 푸는 중일 수 있어서 새 판을 처음 본 확인에서는 옮기지 않는다
     assert.ok(s.log().indexOf('디스크의 판이 0.0.2예요') >= 0 && s.log().indexOf('디스크의 판이 0.0.2예요') < s.log().indexOf('판으로 옮겼어요'), s.log());
+  } finally {
+    s.child.kill();
+    await stopServer(s.dir);
+  }
+});
+
+test('서버가 새 판으로 옮길 때 새 판이 뜨는지 보는 동안은 잠금을 쥐지 않는다 (그동안 muwi web과 setup --remove가 기다리지 않게)', async () => {
+  const s = await copyServer('move-probe', '0.0.1');
+  try {
+    // 새 판은 뜨는지 볼 때(--probe)만 표시를 남기고 1.5초 늦게 뜬다
+    const file = path.join(s.pkg, 'src', 'server.ts');
+    const mark = path.join(s.dir, 'probe-started');
+    fs.writeFileSync(file, `import probeFs from 'node:fs';\nif (process.argv.includes('--probe')) {\n  probeFs.writeFileSync(${JSON.stringify(mark)}, 'x');\n  await new Promise(r => setTimeout(r, 1500));\n}\n${fs.readFileSync(file, 'utf8')}`);
+    s.bump('0.0.2');
+    await until(() => fs.existsSync(mark), 20_000);
+    assert.equal(fs.existsSync(lockFile(s.dir)), false);
+    await until(() => readState(s.dir)?.version === '0.0.2', 20_000);
+    assert.equal((await hello(s.port, TOKEN))?.version, '0.0.2');
+    await until(() => s.child.exitCode !== null);
+    assert.match(s.log(), /0\.0\.1 판에서 0\.0\.2 판으로 옮겼어요/);
   } finally {
     s.child.kill();
     await stopServer(s.dir);
