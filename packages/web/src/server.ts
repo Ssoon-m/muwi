@@ -118,9 +118,11 @@ export function muwiCall(args: string[], o: Place = {}): Call {
   const win = o.win ?? WIN;
   const muwi = muwiPath(home, win);
   if (!win) return { program: muwi, args, verbatim: false };
+  // 안전한 글자로만 된 인자 말고는 따옴표로 감싼다. muwi의 경로는 늘 감싼다 (사용자 폴더 이름에 cmd가 읽는 & ^ ( ) 가 있을 수 있다).
   // 따옴표로 감싼 인자가 \로 끝나면 \"가 글자 따옴표로 읽힌다 (Windows의 인자 규칙). 끝의 \를 두 배로 쓴다
-  const word = (a: string) => (a && !/\s/.test(a) ? a : `"${a.replace(/(\\+)$/, '$1$1')}"`);
-  return { program: o.comspec ?? comspecOf(), args: ['/d', '/s', '/c', `"${[muwi, ...args].map(word).join(' ')}"`], verbatim: true };
+  const quote = (a: string) => `"${a.replace(/(\\+)$/, '$1$1')}"`;
+  const word = (a: string) => (/^[\w@+=:,./\\~-]+$/.test(a) ? a : quote(a));
+  return { program: o.comspec ?? comspecOf(), args: ['/d', '/s', '/c', `"${[quote(muwi), ...args.map(word)].join(' ')}"`], verbatim: true };
 }
 
 /**
@@ -215,6 +217,8 @@ export function graphReads(rel: string, type: string = 'rename'): boolean {
   if (last.endsWith('.tmp') || last.endsWith('.lock')) return false;
   // 폴더(작업 폴더, .sessions, .trash, .subagents와 그 안의 세션 폴더)는 생기거나 없어질 때만 본다.
   // Windows는 폴더 안에 파일을 만들거나 지우면 그 폴더 자체가 바뀌었다고도 알린다. 안의 파일은 따로 알린다
+  // 맨 위의 파일은 config.json만 그래프가 읽는다 (setup.json, layout.json 같은 것은 아니다)
+  if (parts.length === 1 && top !== 'config.json' && /\.(json|jsonl|log|txt|md)$/.test(top)) return false;
   const folder = (parts.length === 1 && top !== 'config.json') || (top === '.subagents' && parts.length === 2);
   if (folder && type === 'change') return false;
   if (top === '.sessions' || top === '.trash') return parts.length <= 2;
@@ -230,7 +234,7 @@ export function graphReads(rel: string, type: string = 'rename'): boolean {
  *     Node가 폴더 전체를 돌며 파일마다 감시를 건다. 작업 폴더에 둔 worktree·node_modules까지 걸어서 시작이 느리고 감시 한도를 다 쓴다
  */
 export function watchRecords(dir: string, onChange: () => void, mode: 'recursive' | 'targeted' = process.platform === 'linux' ? 'targeted' : 'recursive'): { close(): void } {
-  const failed = (e: unknown) => console.error(`watch ${dir}: ${(e as Error)?.message ?? e}`);
+  const failed = (e: unknown) => console.error(`muwi web: ${dir}를 감시하지 못해요 (${(e as Error)?.message ?? e}). 페이지는 15초마다 다시 읽어요`);
   if (mode === 'recursive') {
     try {
       const w = fs.watch(dir, { recursive: true }, (type, file) => {
@@ -711,14 +715,15 @@ async function main(dir: string) {
   /** 새 판마다 옮기기를 해 본 횟수와 다음에 해 볼 때 */
   const tried = new Map<string, { count: number; next: number }>();
   const check = async () => {
+    const began = Date.now();
     if (busy) return;
     if (readState(dir)?.pid !== process.pid) return quit();
-    const gone = !filesOk() ? `${ROOT}의 파일이 없어져서 끝나요 (패키지를 지웠거나 옮겼어요)`
-      : !fs.existsSync(muwiPath(os.homedir())) ? `페이지가 부르는 ${muwiPath(os.homedir())}가 없어져서 끝나요 (setup --remove를 했어요)`
+    const gone = !filesOk() ? `${ROOT}의 파일이 없어져서 끝나요 (패키지를 지웠거나 옮겼어요). muwi web으로 다시 띄워요`
+      : !fs.existsSync(muwiPath(os.homedir())) ? `페이지가 부르는 ${muwiPath(os.homedir())}가 없어져서 끝나요 (setup --remove를 했어요). 다시 쓰려면 setup 뒤에 muwi web으로 띄워요`
       : null;
     if (gone) {
       if (++missing < MISSING_CHECKS) return;
-      console.error(`muwi web: ${gone}. muwi web으로 다시 띄워요`);
+      console.error(`muwi web: ${gone}`);
       // 지금 서버가 없다고 적는다 (포트와 토큰은 남긴다: 다시 띄우면 같은 주소)
       const s = readState(dir);
       if (s?.pid === process.pid) {
@@ -757,7 +762,8 @@ async function main(dir: string) {
           // 이미 끝났다
         }
         const count = (before?.count ?? 0) + 1;
-        tried.set(latest, { count, next: Date.now() + 60_000 * 2 ** count });
+        // 이 확인을 시작한 때부터 센다 (뜨기를 기다린 시간 때문에 다음 확인 하나를 건너뛰지 않게)
+        tried.set(latest, { count, next: began + 60_000 * 2 ** count - 5_000 });
         console.error(
           count >= UPGRADE_TRIES
             ? `muwi web: ${latest} 판의 서버가 ${count}번 뜨지 않아서 그만 옮겨요. ${VERSION} 판이 계속 들어요 (${logFile(dir)}를 보고, muwi web stop 뒤에 muwi web으로 다시 띄워요)`
@@ -766,7 +772,10 @@ async function main(dir: string) {
         now = await start([port], false);
         return 'stay';
       }, 0);
-      if (next === 'up') process.exit(0);
+      if (next === 'up') {
+        console.error(`muwi web: ${VERSION} 판에서 ${latest} 판으로 옮겼어요 (포트 ${now.port})`);
+        process.exit(0);
+      }
       if (next === 'quit') quit();
     } catch (e) {
       if (e instanceof Busy) return;
@@ -784,7 +793,7 @@ async function main(dir: string) {
 if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF)) {
   const dir = process.argv[2];
   if (!dir) {
-    console.error('usage: server <records folder>');
+    console.error('사용법: server <기록 폴더>');
     process.exit(2);
   }
   await main(path.resolve(dir));

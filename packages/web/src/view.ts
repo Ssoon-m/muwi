@@ -21,8 +21,13 @@ const webView: View = {
     return { server: 'muwi web' };
   },
   remove: (_installed, o) => {
-    // 서버는 .web.json의 pid가 자기가 아니면 1분 안에 스스로 끝난다. 기다리지 않고 끝나게 하려고 pid만 지운다
-    if (releaseServer(o.dir)) o.log('  웹 보기 서버는 1분 안에 꺼져요.');
+    // 서버는 .web.json의 pid가 자기가 아니면 1분 안에 스스로 끝난다. 기다리지 않고 끝나게 하려고 pid만 지운다.
+    // 적지 못해도(읽기 전용, 다른 프로그램이 파일을 잡았다) 나머지 제거는 이어 간다: 서버는 muwi 명령이 없어진 것을 보고 2분 안에 끝난다
+    try {
+      if (releaseServer(o.dir)) o.log('  웹 보기 서버는 1분 안에 꺼져요.');
+    } catch (e) {
+      o.log(`  웹 보기 서버에 끝나라고 적지 못했어요 (${(e as Error)?.message ?? e}). 서버는 2분 안에 스스로 꺼져요.`);
+    }
   },
 };
 

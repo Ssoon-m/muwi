@@ -10,7 +10,8 @@ import { test } from 'node:test';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { Busy, VERSION, createServer, graphReads, hello, listen, locked, muwiArgs, muwiCall, readState, serverEnv, watchRecords, withTerminals, writeState } from '../src/server.ts';
-import { ensureServer, releaseServer, running, stopServer } from '../src/web.ts';
+import { ensureServer, lastLog, releaseServer, running, stopServer } from '../src/web.ts';
+import webView from '../src/view.ts';
 
 const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `muwi-web-${name}-`));
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -81,6 +82,8 @@ test('페이지 실행: 그래프 칸이 부르는 muwi 명령만 받는다 (Win
     args: ['/d', '/s', '/c', '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "New title""'],
     verbatim: true,
   });
+  // muwi의 경로는 늘 감싼다: 사용자 폴더 이름에 cmd가 읽는 글자(&, ^, 괄호)가 있을 수 있다
+  assert.equal(muwiCall(['board'], { ...win, home: 'C:\\Users\\Tom&Jerry' }).args[3], '""C:\\Users\\Tom&Jerry\\.local\\bin\\muwi.cmd" board"');
   // 따옴표로 감싼 인자가 \로 끝나면 \를 두 배로 쓴다 (그러지 않으면 \"가 글자 따옴표가 된다)
   assert.equal(muwiCall(['title', 'w', '--', 'Fix C:\\Temp\\'], win).args[3], '""C:\\Users\\John Doe\\.local\\bin\\muwi.cmd" title w -- "Fix C:\\Temp\\\\""');
 });
@@ -226,6 +229,8 @@ test('그래프가 읽는 기록만 깨운다 (작업 폴더에 둔 파일, 잠�
     assert.equal(graphReads(p, 'rename'), true, p);
   }
   for (const p of ['config.json', 'w1/plan.json', 'w1/events.jsonl', '.sessions/s1.json', '.subagents/s1/a1']) assert.equal(graphReads(p, 'change'), true, p);
+  // 맨 위의 파일은 config.json만 본다
+  for (const p of ['setup.json', 'layout.json', 'notes.md']) assert.equal(graphReads(p, 'rename'), false, p);
 });
 
 for (const mode of ['recursive', 'targeted'] as const) {
@@ -375,6 +380,30 @@ test('setup --remove는 서버가 살아 있을 때만 꺼진다고 알린다 (�
   assert.equal(releaseServer(dir), false);
   assert.equal(readState(dir)?.pid, undefined);
   assert.equal(readState(dir)?.token, TOKEN);
+  // 다시 켜기 전에 뜬 서버의 번호를 지금 다른 프로세스가 쓰고 있다
+  writeState(dir, { port: 1, token: TOKEN, pid: process.pid, version: VERSION, startedAt: '2000-01-01T00:00:00.000Z' });
+  assert.equal(releaseServer(dir), false);
+});
+
+test('setup --remove: 서버에 끝나라고 적지 못해도 나머지 제거를 막지 않는다', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const dir = tmp('readonly');
+  writeState(dir, { port: 1, token: TOKEN, pid: process.pid, version: VERSION, startedAt: new Date().toISOString() });
+  const said: string[] = [];
+  fs.chmodSync(dir, 0o500);
+  try {
+    assert.doesNotThrow(() => webView.remove!(undefined as never, { dir, log: (m: string) => said.push(m) } as never));
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+  assert.match(said.join('\n'), /적지 못했어요/);
+});
+
+test('띄우지 못한 까닭은 로그에서 고른다 (Node가 끝에 찍는 판 줄은 건너뛴다)', () => {
+  const dir = tmp('log');
+  fs.writeFileSync(path.join(dir, '.web.log'), 'node:internal/modules\n    at x\nError [ERR_MODULE_NOT_FOUND]: Cannot find package \'@muwi/core\'\n    at y\n\nNode.js v24.21.0\n');
+  assert.equal(lastLog(dir), "Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@muwi/core'");
+  fs.writeFileSync(path.join(dir, '.web.log'), 'muwi web: 포트 7387을 다른 프로그램이 쓰고 있어요\n');
+  assert.equal(lastLog(dir), 'muwi web: 포트 7387을 다른 프로그램이 쓰고 있어요');
 });
 
 test('끝나는 중인 서버(setup --remove 뒤)가 포트를 잡고 있으면 끄고 같은 주소로 띄운다', async () => {

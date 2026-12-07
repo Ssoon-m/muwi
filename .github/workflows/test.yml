@@ -13,6 +13,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [24]
     runs-on: ${{ matrix.os }}
+    # 멈춘 시험(뒤에 띄운 서버를 기다리는 등)이 6시간을 쓰지 않게
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       # pnpm 버전은 package.json의 packageManager를 따른다

@@ -18,13 +18,23 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 type Found = WebState & { pid: number; version: string; current: boolean; ok: boolean };
 
 /**
+ * 적어 둔 서버 프로세스가 아직 살아 있나. 컴퓨터를 다시 켜기 전에 뜬 서버면 살아 있지 않다
+ * (그 번호를 다른 프로세스가 받았을 수 있다)
+ */
+function serverAlive(s: Pick<WebState, 'pid' | 'startedAt'>): boolean {
+  if (!s.pid || !alive(s.pid)) return false;
+  const booted = Date.now() - os.uptime() * 1000;
+  return !(s.startedAt && Date.parse(s.startedAt) < booted);
+}
+
+/**
  * 이 기록 폴더의 서버가 적어 둔 포트에서 적어 둔 토큰으로 답하면 그 서버. current: .web.json에 적힌 지금 서버인가
  * (아니면 setup --remove나 다른 서버가 뜬 뒤라 1분 안에 스스로 끝난다). 적힌 pid가 살아 있는데 답이 늦으면(잠에서 깬 직후) 한 번 더 기다린다
  */
 async function find(dir: string): Promise<Found | null> {
   const s = readState(dir);
   if (!s) return null;
-  const h = (await hello(s.port, s.token)) ?? (s.pid && alive(s.pid) ? await hello(s.port, s.token, 5000) : null);
+  const h = (await hello(s.port, s.token)) ?? (serverAlive(s) ? await hello(s.port, s.token, 5000) : null);
   return h ? { ...s, pid: h.pid, version: h.version, current: h.pid === s.pid, ok: h.ok } : null;
 }
 
@@ -48,8 +58,8 @@ function forget(dir: string) {
  * 그 pid가 살아 있었으면 true (재부팅 뒤처럼 서버 없이 pid만 남아 있었으면 false)
  */
 export function releaseServer(dir: string): boolean {
-  const pid = readState(dir)?.pid;
-  return forget(dir) && pid !== undefined && alive(pid);
+  const s = readState(dir);
+  return forget(dir) && Boolean(s && serverAlive(s));
 }
 
 /** 서버(토큰으로 내 것인지 확인한 pid)를 끄고, 포트를 놓을 때까지 기다린다 */
@@ -85,9 +95,11 @@ export async function stopServer(dir: string): Promise<boolean> {
 }
 
 /** 서버 기록(.web.log)의 마지막 줄. 띄우지 못한 까닭을 알릴 때 쓴다 */
-function lastLog(dir: string): string {
+export function lastLog(dir: string): string {
   try {
-    return fs.readFileSync(logFile(dir), 'utf8').trim().split('\n').at(-1)?.trim() ?? '';
+    // Node가 죽을 때 끝에 찍는 판 줄(Node.js v24…)과 빈 줄은 건너뛰고, 오류나 muwi web의 줄을 고른다
+    const lines = fs.readFileSync(logFile(dir), 'utf8').split('\n').map(l => l.trim()).filter(l => l && !/^Node\.js v\d/.test(l)).slice(-20);
+    return lines.findLast(l => /^muwi web:|Error\b/.test(l)) ?? lines.at(-1) ?? '';
   } catch {
     return '';
   }
