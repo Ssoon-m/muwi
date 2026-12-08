@@ -81,6 +81,8 @@ export type EventBody =
    */
   | {
     type: 'plan'; by: 'ai' | 'human'; why?: string; first?: boolean; added: string[]; removed: string[]; changed: string[];
+    /** 서브에이전트가 적은 계획 (맡긴 세션을 그 작업에 붙이지 않았다). 훅이 알려 줬으면 그 서브에이전트의 id, --sub로 밝혔으면 true */
+    sub?: true | string;
     shapes?: NodeShape[]; edits?: NodeEdit[]; gone?: (NodeShape & { status: NodeStatus })[];
   }
   /**
@@ -88,13 +90,13 @@ export type EventBody =
    * seen: (시작할 때) 이 세션을 훅이 보고 있었는지. false면 이 회차에서 읽은 skill은 관찰하지 못한 것이다
    */
   /** model: 그 노드를 시작할 때 그 세션이 쓰던 모델 (도구의 훅이 알려 줄 때). why: 계획과 다르게 진행한 판단의 근거 (muwi node --why) */
-  | { type: 'node'; node: string; status: NodeStatus; note?: string; attempt?: number; agent?: string; declared?: boolean; seen?: boolean; model?: string; why?: string }
+  | { type: 'node'; node: string; status: NodeStatus; note?: string; attempt?: number; agent?: string; maybe?: string[]; maybeSession?: boolean; declared?: boolean; seen?: boolean; model?: string; why?: string }
   /** 하는 중인 노드가 백그라운드에서 도는 일을 기다린다 (muwi node <id> bg). note: 무엇을 기다리는지 */
   | { type: 'bg'; node: string; note: string; attempt?: number }
   /** agent: 서브에이전트가 읽었으면 그 id. node·attempt: 읽을 때 하고 있던 노드 (없으면 어느 노드도 하고 있지 않았다) */
   | ({ type: 'skill'; skill: string; via: 'tool' | 'file'; carried?: boolean; agent?: string } & Where)
   /** 서브에이전트가 시작하고 끝난 것. 훅이 적는다. node·attempt: 뜰 때 그 세션이 하고 있던 노드 (그 노드를 도운 것으로 본다) */
-  | ({ type: 'agent'; agent: string; what: 'start' | 'stop'; kind?: string } & Where)
+  | ({ type: 'agent'; agent: string; what: 'start' | 'stop'; kind?: string; late?: boolean } & Where)
   /**
    * 노드를 맡길 새 세션을 띄웠다 (muwi run). id: 이번에 띄운 것의 이름표 (뜬 세션이 환경 변수로 받는다).
    * terminal: 터미널 연결이 알려 준 주소, from: 띄운 쪽의 터미널 (맡은 세션이 muwi tell로 알릴 곳), task: 그 세션에 맡긴 말
@@ -136,14 +138,105 @@ export const workDir = (dir: string, work: string) => path.join(dir, work);
 const planFile = (dir: string, work: string) => path.join(workDir(dir, work), 'plan.json');
 const eventsFile = (dir: string, work: string) => path.join(workDir(dir, work), 'events.jsonl');
 
-/** 같은 작업을 여러 세션이 동시에 고쳐도 계획 파일이 깨지지 않게 잠근다 */
-export function withLock<T>(folder: string, fn: () => T): T {
+const statOf = (p: string): fs.Stats | null => {
+  try {
+    return fs.statSync(p);
+  } catch {
+    return null;
+  }
+};
+/** 같은 폴더인가 (지우고 같은 이름으로 새로 만든 폴더는 다르다) */
+const sameDir = (a: fs.Stats | null, b: fs.Stats) => Boolean(a && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs);
+
+/**
+ * 잠금을 쥔 프로세스를 적는 파일: 잠금 폴더 옆의 <잠금>.pid에 "번호 잠금 폴더의 ino 만든 시각"을 적는다.
+ * 폴더 안에 두지 않는다: 옛 판(0.18.0 이하)은 오래된 잠금을 빈 폴더로 보고 rmdir로 넘겨받는데, 안에 파일이 있으면 넘겨받지 못하고 돈다
+ */
+const pidFile = (lock: string) => `${lock}.pid`;
+
+/** 잠금을 쥔 프로세스. 적혀 있지 않거나(막 잡았다, 옛 판이 잡았다) 지금 잠금 폴더의 것이 아니면(앞서 쥔 쪽이 남긴 것) null */
+function lockHolder(lock: string, now: fs.Stats): number | null {
+  try {
+    const [pid, ino, born] = fs.readFileSync(pidFile(lock), 'utf8').trim().split(' ').map(Number);
+    // ino만으로는 모자란다: 지우고 새로 만든 폴더가 같은 ino를 받을 수 있다 (Linux ext4). 만든 시각도 같아야 지금 잠금의 번호다
+    return Number.isInteger(pid) && pid > 0 && ino === now.ino && born === now.birthtimeMs ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 죽었거나 오래된 잠금(seen)을 지운다. 넘겨받기도 잠근다(<잠금>.take): 기다리던 쪽 여럿이 같은 죽은 잠금을 보고 동시에 넘겨받으면,
+ * 늦은 쪽이 먼저 넘겨받은 쪽의 새 잠금을 지워 둘이 함께 쓰게 된다. 그래서 넘겨받기를 잡은 뒤 잠금이 아직 그 잠금인지(폴더, 시각, 쥔 쪽) 다시 보고 지운다.
+ * 지웠으면(또는 이미 없으면) true. 다른 쪽이 넘겨받는 중이면 false (조금 기다렸다 다시 본다)
+ */
+function takeOver(lock: string, seen: fs.Stats, holder: number | null): boolean {
+  const guard = `${lock}.take`;
+  try {
+    fs.mkdirSync(guard);
+  } catch {
+    // 넘겨받다가 죽은 쪽이 남긴 것: 넘겨받기는 몇 ms면 끝나므로 2초 넘은 것은 치운다
+    try {
+      if (Date.now() - fs.statSync(guard).mtimeMs > 2000) fs.rmdirSync(guard);
+    } catch {
+      // 그사이 치워졌다
+    }
+    return false;
+  }
+  try {
+    const now = statOf(lock);
+    if (!now) return true;
+    if (!sameDir(now, seen) || now.mtimeMs !== seen.mtimeMs || lockHolder(lock, now) !== holder) return false;
+    // 쥔 쪽의 번호를 먼저 지운다: 새로 잡은 쪽의 폴더가 같은 ino를 받아도 옛 번호를 그 쪽의 것으로 읽지 않게
+    fs.rmSync(pidFile(lock), { force: true });
+    fs.rmSync(lock, { recursive: true, force: true });
+    return true;
+  } finally {
+    try {
+      fs.rmdirSync(guard);
+    } catch {
+      // 다른 쪽이 오래된 것으로 보고 치웠다
+    }
+  }
+}
+
+/** 그 프로세스가 살아 있나 (권한이 없어 신호를 못 보내도 살아 있다) */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * 같은 작업을 여러 세션이 동시에 고쳐도 계획 파일이 깨지지 않게 잠근다.
+ * name: 잠금 폴더의 이름 (한 폴더 안의 파일마다 따로 잠글 때). orRun: 기다려도 잡지 못하면 잠그지 않고 실행한다 (훅이 실패하는 것보다 낫다).
+ * wait: 얼마나 기다리는가. stale: 이보다 오래된 잠금은 죽은 프로세스가 남긴 것으로 보고 넘겨받는다 (잠그고 하는 일이 짧은 곳은 줄인다).
+ * 쥔 프로세스(잠금 옆에 적은 번호)가 죽었으면 바로 넘겨받는다
+ */
+/** 이 프로세스가 기다리다 잠그지 않고 넘어간 잠금 (그 잠금 폴더의 ino·만든 시각). 같은 잠금이 그대로 있으면 다시 기다리지 않는다 */
+const waitedOut = new Map<string, string>();
+
+export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orRun?: boolean; wait?: number; stale?: number } = {}): T {
   fs.mkdirSync(folder, { recursive: true });
-  const lock = path.join(folder, '.lock');
-  const deadline = Date.now() + 5000;
+  const lock = path.join(folder, o.name ?? '.lock');
+  const deadline = Date.now() + (o.wait ?? 5000);
+  /** 잡은 잠금 폴더 (풀 때 그대로 내 것인지 본다) */
+  let mine: fs.Stats | null = null;
+  let held = false;
   for (;;) {
     try {
       fs.mkdirSync(lock);
+      held = true;
+      mine = statOf(lock);
+      // 쥔 프로세스를 적는다: 그 프로세스가 죽었으면(훅이 시간 제한에 잘렸다) 기다리지 않고 넘겨받는다
+      try {
+        if (mine) fs.writeFileSync(pidFile(lock), `${process.pid} ${mine.ino} ${mine.birthtimeMs}\n`);
+      } catch {
+        // 적지 못해도 잠금은 잡았다 (오래되면 넘겨받는다)
+      }
       break;
     } catch (e: any) {
       // 기다리는 사이에 작업 폴더가 없어졌다 (지웠거나, 계획 없는 빈 폴더를 다른 명령이 치웠다): 다시 만들고 잡는다
@@ -152,24 +245,36 @@ export function withLock<T>(folder: string, fn: () => T): T {
         continue;
       }
       if (e.code !== 'EEXIST') throw e;
-      // 10초 넘은 잠금은 죽은 프로세스가 남긴 것으로 보고 넘겨받는다
-      try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) {
-          fs.rmdirSync(lock);
-          continue;
+      // 쥔 프로세스가 죽었거나, 오래된 잠금(기본 10초. 쥔 번호를 다른 프로세스가 다시 받았을 수 있다)이면 넘겨받는다 (takeOver: 넘겨받기가 겹치지 않게).
+      // 쥔 쪽이 느려서(stale보다 오래 쥐었다) 넘겨받으면 둘이 함께 쓸 수 있다. 그래서 stale은 잠그고 하는 일보다 넉넉히 준다
+      const seen = statOf(lock);
+      if (!seen) continue;
+      const holder = lockHolder(lock, seen);
+      const dead = holder !== null && holder !== process.pid && !pidAlive(holder);
+      if ((dead || Date.now() - seen.mtimeMs > (o.stale ?? 10_000)) && takeOver(lock, seen, holder)) continue;
+      // 쥔 번호를 적기 전에 죽은 쪽이 남긴 잠금은 오래될 때까지 넘겨받지 못한다: 한 번 기다려 넘어갔으면 같은 잠금은 다시 기다리지 않는다
+      // (차례 끝처럼 세션 파일을 여러 번 고치는 훅이 고칠 때마다 기다리지 않게)
+      const id = `${seen.ino}:${seen.birthtimeMs}`;
+      if (Date.now() > deadline || (o.orRun && waitedOut.get(lock) === id)) {
+        if (o.orRun) {
+          waitedOut.set(lock, id);
+          break;
         }
-      } catch {
-        continue;
+        throw new Error('다른 muwi 명령이 같은 작업을 쓰고 있어요. 잠시 뒤 다시 실행하세요.');
       }
-      if (Date.now() > deadline) throw new Error('다른 muwi 명령이 같은 작업을 쓰고 있어요. 잠시 뒤 다시 실행하세요.');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
   try {
     return fn();
   } finally {
+    // 내 잠금일 때만 푼다. 오래 쥐고 있는 사이에 다른 쪽이 넘겨받아 새로 잡았으면 그 잠금은 그대로 둔다
     try {
-      fs.rmdirSync(lock);
+      if (held && (!mine || sameDir(statOf(lock), mine))) {
+        // 번호를 먼저 지운다 (폴더를 먼저 지우면 그사이 새로 잡은 쪽의 번호를 지울 수 있다)
+        if (mine && lockHolder(lock, mine) === process.pid) fs.rmSync(pidFile(lock), { force: true });
+        fs.rmdirSync(lock);
+      }
     } catch {
       // 이미 지워졌으면 그대로 둔다 (작업을 지우면 잠금도 같이 휴지통으로 간다)
     }

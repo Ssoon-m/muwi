@@ -33,11 +33,16 @@ const JUMP = "muwi.jump";
 const PINS = "muwi.pins";
 /** 새 결과를 본 것으로 적기 시작한 칸이 있는 작업들 { 작업: 맡은 때 }. 칸이 여럿이어도(사이드바 목록, 그래프 칸) 한 칸만 적는다 (seen.js의 claimSeen) */
 const SEEN = "muwi.seen";
-const PLACE_NAME = { bottom: "Bottom", top: "Top" };
+const PLACE_NAME = { top: "Top", bottom: "Bottom", right: "Right" };
 /** 큰 그래프 아래 타임라인 머리줄의 높이. 배치에 넘기는 크기를 잴 때 뺀다 */
 const TIMELINE_HEAD = 24;
 /** 펼친 타임라인의 가장 큰 높이: 큰 그래프 자리의 이 비율, 그리고 이 픽셀. 넘치는 줄은 안에서 세로로 넘긴다 (시간 축과 계획 바뀜 줄은 그대로) */
 const TIMELINE_SHARE = 0.4, TIMELINE_MAX = 220;
+/**
+ * 펼친 타임라인 몸통에서 일한 쪽 줄들 말고 늘 차지하는 높이 (위아래 여백, 시간 축, 계획 바뀜 줄),
+ * 사람이 끌어서 정할 수 있는 가장 작은 몸통 높이, 끌어 키워도 그래프에 남기는 높이
+ */
+const TL_BODY = 56, TL_MIN_H = 88, TL_GRAPH_MIN = 100;
 /** 펼친 타임라인의 좌우 여백, 줄 이름의 너비, 줄 이름과 시간 축 사이. 시간 축의 너비를 셀 때도 쓴다 */
 const TL_PAD = 12, TL_LABEL = 60, TL_GAP = 8;
 /** 지도 줄의 높이: 펼쳤을 때(지도 한 줄)와 접었을 때. 큰 그래프 줄 수를 셀 때 뺀다 */
@@ -118,8 +123,12 @@ const QUIET_NAME = { asking: "Session needs input", stopped: "Session stopped" }
  * 세션이 말을 멈춰도 멈춘 것이 아니다 (끝나면 세션이 알아서 이어 간다). 오래된 표시가 눈에 띄게 시간을 붙인다
  */
 const bgText = (bg, now) => `Background wait · ${bg.note} · for ${dur(Math.max(0, now - Date.parse(bg.at)))}`;
-/** 백그라운드 기다림인 노드는 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다. 입력을 기다리는 것(asking)은 사람이 필요한 일이라 그대로 */
-const bgQuiet = (n, q) => (n.bg && q === "stopped" ? null : q);
+/**
+ * 백그라운드 기다림인 노드와, 서브에이전트를 기다리는 노드(subLive: 그 노드를 하는 서브에이전트나, 세션이 직접 하는 노드면 그 세션이 띄운 서브에이전트가 아직 돈다)는
+ * 세션이 멈춘 것(stopped)을 멈춘 것으로 보지 않는다.
+ * 서브에이전트를 뒤에서 돌리는 세션은 차례를 끝내고 기다리므로 앱이 멈춤으로 알려 줄 수 있다. 입력을 기다리는 것(asking)은 사람이 필요한 일이라 그대로
+ */
+const bgQuiet = (n, q) => ((n.bg || n.subLive) && q === "stopped" ? null : q);
 /** 세션(터미널)이 일을 멈춘 것을 처음 본 때. 멈춘 노드의 작업 시간을 거기서 세운다. 칸을 다시 그려도 남도록 칸 밖에 둔다 */
 const QUIET_SINCE = new Map();
 const RUN_NAME = { me: "Self", subagent: "Subagent", session: "New session" };
@@ -431,6 +440,30 @@ export default class Muwi extends View {
       }
     })();
     this.resizing = null;
+    /**
+     * 펼친 타임라인 몸통의 높이. 위쪽 경계를 끌어서 정하고 기억한다 (모든 큰 그래프가 같이 쓴다).
+     * null이면 저절로: 줄 수만큼, 큰 그래프 자리의 40%(넘어도 220)까지. 경계를 두 번 누르면 저절로 돌아간다
+     */
+    this.timelineH = (() => {
+      try {
+        const raw = localStorage.getItem("timelineH");
+        const h = raw === null ? NaN : Number(raw);
+        return Number.isFinite(h) && h >= TL_MIN_H ? h : null;
+      } catch {
+        return null;
+      }
+    })();
+    /** 타임라인 경계를 끄는 중: { work, y(누른 곳), h(누를 때의 몸통 높이), max, moved } */
+    this.tlResizing = null;
+    /**
+     * 타임라인 높이를 마지막으로 바꾼 때. 그 직후에 그리는 곳의 크기가 바뀌면 타임라인 때문이므로 사람이 옮기고 키워 둔 그래프를 지킨다.
+     * 크기 변화는 다음 그리기에서야 알려지므로, 마지막으로 움직이고 바로 놓으면 그때는 이미 끌기가 끝나 있다 (tlResizing만으로는 가를 수 없다)
+     */
+    this.tlChangedAt = 0;
+    /** 방금 놓은 끌기가 높이를 바꿨다 (그 누르기를 두 번 누르기로 세지 않는다) */
+    this.tlMoved = false;
+    /** 작업마다 마지막으로 그린 타임라인 몸통의 높이 (끌기 시작할 때 쓴다) */
+    this.tlShown = new Map();
     if (checking()) {
       this.data = SAMPLE;
       // 나눠 그리는 코드를 점검할 때 큰 그래프와 작은 지도에 그릴 견본 그래프
@@ -512,10 +545,14 @@ export default class Muwi extends View {
     return this.fitPx ? unzoom(this.fitPx) : null;
   }
 
-  /** 그래프를 위→아래로 그릴까: 그리는 곳이 세로로 길 때 */
+  /**
+   * 그래프를 위→아래로 그릴까: 그리는 곳이 세로로 길 때.
+   * 그리는 곳을 아직 재지 못했으면(처음 읽을 때) 오른쪽에 둔 그래프 칸만 세로로 길다고 본다 (재고 나서 다르면 다시 읽는다)
+   */
   wantsDown() {
     const s = this.canvasSize;
-    return Boolean(s) && s.height > s.width * 1.15;
+    if (!s) return this.graphAtNow() === "right";
+    return s.height > s.width * 1.15;
   }
 
   /** 그래프 하나의 옮기기·확대 상태 */
@@ -995,6 +1032,20 @@ export default class Muwi extends View {
       })
       // 오른쪽 기록 칸의 경계를 끄는 중이면 너비를 바꾼다. 그래프 칸이 너무 좁아지지 않게 막는다
       .on_mouse_move((e, cx) => {
+        // 타임라인 위쪽 경계를 끄는 중이면 몸통 높이를 바꾼다 (위로 끌면 커진다). 그래프에 TL_GRAPH_MIN은 남긴다
+        const r = this.tlResizing;
+        if (r) {
+          // 누르기만 하고 손이 조금 떨린 것은 끈 것으로 보지 않는다 (저절로 맞추던 높이가 그대로 굳지 않게)
+          if (!r.moved && Math.abs(r.y - e.position.y) < 3) return;
+          const h = Math.round(Math.max(TL_MIN_H, Math.min(r.max, r.h + (r.y - e.position.y) / uiZoom())));
+          if (h !== this.timelineH) {
+            this.timelineH = h;
+            this.tlChangedAt = Date.now();
+            r.moved = true;
+            cx.notify();
+          }
+          return;
+        }
         if (!this.resizing) return;
         const max = Math.max(DETAIL_MIN, Math.min(900, this.size.width - 360));
         const w = Math.round(Math.max(DETAIL_MIN, Math.min(max, this.resizing.w + (this.resizing.x - e.position.x) / uiZoom())));
@@ -1003,8 +1054,9 @@ export default class Muwi extends View {
           cx.notify();
         }
       })
-      .on_mouse_up("left", () => this.endResize())
-      .on_hover((hovered) => { if (!hovered) this.endResize(); });
+      // 놓으면 경계의 강조색을 지우도록 다시 그린다
+      .on_mouse_up("left", (_e, cx) => { if (this.endResize()) cx.notify(); })
+      .on_hover((hovered, cx) => { if (!hovered && this.endResize()) cx.notify(); });
 
     // 그래프만 그리는 칸은 목록이 필요 없다
     const groups = this.data && variant !== "graph" ? this.groups(t, works, links) : [];
@@ -1533,44 +1585,67 @@ export default class Muwi extends View {
       .when(Boolean(place), (el) => el.child(place));
   }
 
-  /** 지금 그래프 칸의 자리. muwi layout이 만든 화면의 그래프 칸이 아니면 null (옮길 수 없다) */
+  /**
+   * 지금 그래프 칸의 자리. muwi layout이 만든 화면의 그래프 칸이 아니면 null (옮길 수 없다).
+   * muwi layout은 그래프 칸에 모양(variant)을 늘 적는다: 사이드바 목록이 있으면 graph, 없으면 full.
+   * muwi open으로 터미널 옆에 연 칸은 모양을 적지 않으므로 여기서 걸러진다
+   */
   graphAtNow() {
-    if (checking() || this.variant() !== "graph") return null;
+    const v = (blockProps() ?? {}).variant;
+    if (checking() || (v !== "graph" && v !== "full")) return null;
+    // 이 칸이 muwi layout이 만든 묶음 안에 있어야 한다 (묶음 밖에 따로 둔 그래프 칸은 옮길 수 없다)
     const split = findNode(shownLayout(), "muwi-split");
-    if (!split) return null;
-    // 0.10까지 고를 수 있던 오른쪽(가로 묶음)이면 어느 쪽도 고르지 않은 것으로 보인다. 누르면 그 자리로 옮긴다
-    return split.type === "row" ? "right" : split.children?.[0]?.id === "muwi-graph" ? "top" : "bottom";
+    if (!split?.children?.some((c) => c?.id === "muwi-graph")) return null;
+    return split.type === "row" ? "right" : split.children[0]?.id === "muwi-graph" ? "top" : "bottom";
   }
 
   /**
-   * 그래프 칸의 자리 고르기: 위 · 아래. muwi layout이 만든 화면의 그래프 칸에만 둔다.
+   * 그래프 칸의 자리 고르기: 위 · 아래 · 오른쪽. muwi layout이 만든 화면의 그래프 칸에만 둔다.
    * 누르면 지금 레이아웃에서 그래프 칸만 그 자리로 옮긴다 (muwi layout --graph, 레이아웃은 그대로라 번쩍이지 않는다)
    */
   placeControl(t) {
     const now = this.graphAtNow();
     if (!now) return null;
+    // 좁은 칸(오른쪽에 둔 그래프 칸)에서는 머리 글자만 쓴다. 제목 자리를 남긴다 (마우스를 올리면 이름)
+    const short = this.size.width < 560;
     const opt = (where) => {
       const on = now === where;
-      return div().id(`at-${where}`).h(20).px(7).flex().items_center().rounded(5).text_size(10.5)
+      return div().id(`at-${where}`).h(20).px(short ? 6 : 7).flex().items_center().rounded(5).text_size(10.5)
         .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.dim)
-        .when(!on && !this.moving, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .when(short, (el) => el.tooltip(PLACE_NAME[where]))
+        .when(!on, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => this.moveGraph(where, cx)))
-        .child(PLACE_NAME[where]);
+        .child(short ? PLACE_NAME[where][0] : PLACE_NAME[where]);
     };
+    // 옮기는 동안은 단추 대신 "Moving…"만 (단추를 더 누를 수 없고, 머리줄이 넘치지 않게)
     return h_flex().id("place").flex_none().gap(2).p(2).items_center().rounded(7).border_1().border_color(t.border).bg(t.chrome)
-      .when(this.moving, (el) => el.child(div().px(5).text_size(10.5).text_color(t.dim).child("Moving…")))
-      .child(opt("top")).child(opt("bottom"));
+      .when(this.moving, (el) => el.child(div().h(20).px(5).flex().items_center().text_size(10.5).text_color(t.dim).child("Moving…")))
+      .when(!this.moving, (el) => el.child(opt("top")).child(opt("bottom")).child(opt("right")));
   }
 
-  /** 경계 끌기를 끝내고 너비를 기억한다 */
+  /** 경계 끌기를 끝내고 너비(타임라인이면 높이)를 기억한다. 끌던 것이 있었으면 true */
   endResize() {
-    if (!this.resizing) return;
+    const tl = this.tlResizing;
+    const was = Boolean(tl || this.resizing);
+    if (tl) {
+      this.tlResizing = null;
+      this.tlMoved = tl.moved;
+      if (tl.moved) {
+        try {
+          localStorage.setItem("timelineH", String(this.timelineH));
+        } catch {
+          // 기억하지 못해도 이번에는 그 높이로 그린다
+        }
+      }
+    }
+    if (!this.resizing) return was;
     this.resizing = null;
     try {
       localStorage.setItem("detailW", String(this.detailW));
     } catch {
       // 기억하지 못해도 이번에는 그 너비로 그린다
     }
+    return was;
   }
 
   /** 그래프 칸을 다른 자리로 옮긴다. 레이아웃을 다시 만들면 이 칸은 새로 뜬다 */
@@ -1710,19 +1785,21 @@ export default class Muwi extends View {
   /**
    * 하는 노드가 없는 작업(between)을 그 작업에 지금 붙어 있는 세션이 하는 일로 다시 본다.
    * muwi가 읽어 올 때도 나눠 오지만, 세션 상태는 그 사이에도 바뀌므로 Herdr가 알려 주는 지금 상태를 쓴다.
-   * 세션이 무얼 하는지 모르던 작업(Herdr 밖)은 그대로 둔다
+   * 이 앱의 터미널에서 그 작업의 세션을 찾지 못하면(Herdr 밖에서 도는 세션, T3 Code 스레드, 터미널이 없는 웹 보기) muwi가 기록으로 정한 것을 그대로 쓴다
    */
   shownView(w, links, live) {
     if (!w) return w;
     if (!w.between) return this.shownQuiet(w);
     const mine = live.filter((a) => links.get(a.address) === w.work);
+    if (!mine.length) return w;
+    // 세션이 말을 멈췄어도 뒤에서 도는 서브에이전트를 기다리면(subLive) 작업 중이다
     const between = mine.some((a) => a.status === "working") ? "working"
       : mine.some((a) => a.status === "blocked") ? "asking"
-      : mine.length ? "stopped"
-      : w.between === "unknown" ? "unknown" : "gone";
+      : w.subLive ? "working"
+      : "stopped";
     const state = BETWEEN_STATE[between];
     // 맡은 세션이 생겼으면 다른 작업으로 갔다는 표시(movedTo)는 지난 것이다
-    return between === w.between && state === w.state ? w : { ...w, between, state, ...(between === "gone" ? {} : { movedTo: undefined }) };
+    return between === w.between && state === w.state ? w : { ...w, between, state, movedTo: undefined };
   }
 
   /**
@@ -2103,7 +2180,8 @@ export default class Muwi extends View {
     if (checking() || this.bannerClosed) {
       // 견본과 닫은 뒤에는 화면 안내를 보지 않는다
     } else if (!has && variant === "full" && this.data.suggest) {
-      text = "You can put the task list above the Agents panel in the sidebar and keep the graph below the terminal. Your current layout is kept.";
+      const at = { top: "above the terminal", right: "to the right of the terminal" }[this.data.graphAt] ?? "below the terminal";
+      text = `You can put the task list above the Agents panel in the sidebar and keep the graph ${at}. Your current layout is kept.`;
       act = { label: "Switch layout", run: (cx) => this.applyLayout(cx, true) };
       later = { label: "Don't ask again", run: (cx) => this.stopAsking(cx) };
     } else if (has && /^muwi(-\d+)?$/.test(String(shared("layout") ?? ""))) {
@@ -2404,10 +2482,41 @@ export default class Muwi extends View {
     const open = this.timelineOpen.has(view.work);
     const count = view.timeline?.segments?.length ?? 0;
     const lane = this.laneOf(view.work);
+    const dragging = this.tlResizing?.work === view.work;
+    const edge = open && count > 0;
     return v_flex().id(`canvas-area-${view.work}`).flex_1().min_w(0).min_h(0)
       .on_size_change((px, cx) => this.areaResized(lane, px, cx))
       .child(this.graph(t, view, now, withControls))
-      .child(h_flex().id(`timeline-head-${view.work}`).flex_none().h(TIMELINE_HEAD).px(10).gap(6).items_center().border_t(1).border_color(t.border).bg(t.surface)
+      // 펼친 타임라인의 위쪽 경계: 끌어서 높이를 바꾸고, 두 번 누르면 저절로(줄 수만큼) 돌아간다
+      // 그래프 쪽에만 걸친다 (머리줄에 걸치면 그 아래 절반을 누른 것이 타임라인 접기가 된다).
+      // 보이는 경계선도 이 요소가 그린다 (머리줄의 윗선이면 그 선을 누른 것이 접기가 된다)
+      .when(edge, (el) => el.child(div().id(`timeline-edge-${view.work}`).flex_none().h(6).mt(-6).border_b(1).border_color(t.border).cursor_row_resize()
+        .when(dragging, (e2) => e2.bg(t.accent))
+        .when(!dragging, (e2) => e2.hover((st) => st.bg(t.border)))
+        .tooltip("Drag to resize the timeline. Double-click to fit it to its rows.")
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          const area = lane?.areaPx ? unzoom(lane.areaPx) : null;
+          const max = area ? Math.max(TL_MIN_H, area.height - TIMELINE_HEAD - TL_GRAPH_MIN) : 600;
+          this.tlResizing = { work: view.work, y: e.position.y, h: this.tlShown.get(view.work) ?? TL_MIN_H, max, moved: false };
+          cx.notify();
+        })
+        .on_click((e, cx) => {
+          // 끌어서 높이를 바꾼 누르기는 두 번 누르기로 세지 않는다 (놓기를 먼저 받든 누르기를 먼저 받든)
+          const moved = Boolean(this.tlResizing?.moved || this.tlMoved);
+          this.tlMoved = false;
+          if (moved || (e?.click_count ?? 1) < 2) return;
+          this.tlResizing = null;
+          this.timelineH = null;
+          this.tlChangedAt = Date.now();
+          try {
+            localStorage.removeItem("timelineH");
+          } catch {
+            // 기억을 지우지 못해도 이번에는 저절로 그린다
+          }
+          cx.notify();
+        })))
+      .child(h_flex().id(`timeline-head-${view.work}`).flex_none().h(TIMELINE_HEAD).px(10).gap(6).items_center().when(!edge, (el) => el.border_t(1).border_color(t.border)).bg(t.surface)
         .cursor_pointer().hover((st) => st.bg(t.hover))
         .on_click((_e, cx) => {
           if (open) this.timelineOpen.delete(view.work);
@@ -2445,7 +2554,8 @@ export default class Muwi extends View {
   /**
    * 타임라인: 시간 축, 계획이 바뀐 때(◆), 일한 쪽마다 한 줄의 막대 (timeline.js). 한 줄에서 겹치는 막대는 층을 나눠 쌓는다.
    * ◆에 마우스를 올린 동안만 그때를 지나는 세로선을 모든 줄에 긋는다. 늘 그으면 쉬고 있는 줄에도 무언가 한 것처럼 보인다.
-   * 큰 그래프 자리의 40%(넘어도 220)까지만 높아지고, 넘치는 줄은 안에서 세로로 넘긴다. 시간 축과 계획 바뀜 줄은 위에 그대로 둔다.
+   * 저절로는 큰 그래프 자리의 40%(넘어도 220)까지만 높아지고, 위쪽 경계를 끌면 그 높이로 그린다 (this.timelineH).
+   * 넘치는 줄은 안에서 세로로 넘긴다. 시간 축과 계획 바뀜 줄은 위에 그대로 둔다.
    * 막대를 누르면 그 노드를 고른다 (카드를 누른 것과 같다). 고른 노드의 막대는 진하게 그린다
    */
   timeline(t, view, now, lane) {
@@ -2541,10 +2651,19 @@ export default class Muwi extends View {
         ...T.ticks.map((k) => div().absolute().top(2).left(k.left).text_size(9.5).text_color(t.dim).child(clock(new Date(k.at).toISOString()))),
         div().absolute().top(2).right(0).text_size(9.5).text_color(t.dim).child(T.end.open ? "now" : clock(new Date(T.end.at).toISOString())),
       ]));
-    // 펼친 타임라인의 높이를 막는다: 위아래 여백과 시간 축·계획 바뀜 줄(56)을 뺀 만큼 일한 쪽 줄들을 보이고 나머지는 넘긴다
-    const cap = Math.min(TIMELINE_MAX, area ? area.height * TIMELINE_SHARE : TIMELINE_MAX);
+    // 펼친 타임라인의 높이: 위아래 여백과 시간 축·계획 바뀜 줄(TL_BODY)을 뺀 만큼 일한 쪽 줄들을 보이고 나머지는 넘긴다.
+    // 사람이 경계를 끌어 정했으면 그 높이 그대로 (줄이 적으면 아래가 빈다. 그래프에 TL_GRAPH_MIN은 남긴다),
+    // 아니면 줄 수만큼 큰 그래프 자리의 40%(넘어도 220)까지
     const content = T.lanes.reduce((sum, l) => sum + l.height, 0) + 2 * Math.max(0, T.lanes.length - 1);
-    const rowsH = Math.min(content, Math.max(32, cap - 56));
+    let rowsH;
+    if (this.timelineH !== null) {
+      const max = area ? Math.max(TL_MIN_H, area.height - TIMELINE_HEAD - TL_GRAPH_MIN) : this.timelineH;
+      rowsH = Math.max(32, Math.min(this.timelineH, max) - TL_BODY);
+    } else {
+      const cap = Math.min(TIMELINE_MAX, area ? area.height * TIMELINE_SHARE : TIMELINE_MAX);
+      rowsH = Math.min(content, Math.max(32, cap - TL_BODY));
+    }
+    this.tlShown.set(view.work, rowsH + TL_BODY);
     return v_flex().flex_none().min_w(0).bg(t.surface).pt(2).px(TL_PAD).pb(10).gap(2)
       .child(axis).child(plan)
       .child(v_flex().id(`timeline-rows-${view.work}`).flex_none().h(rowsH).min_w(0).gap(2)
@@ -2694,7 +2813,9 @@ export default class Muwi extends View {
         const old = lane.px;
         if (!old || Math.abs(old.width - px.width) > 1 || Math.abs(old.height - px.height) > 1) {
           lane.px = { width: px.width, height: px.height };
-          lane.focusKey = null; // 크기가 바뀌면 다시 맞춘다
+          // 크기가 바뀌면 다시 맞춘다. 타임라인 높이 때문에 바뀐 것이면(끄는 중이거나 방금 바꿨으면) 사람이 옮기고 키워 둔 것을 지키고 칸 안에만 둔다
+          if (this.tlResizing || Date.now() - this.tlChangedAt < 1000) this.clampPan(L, lane);
+          else lane.focusKey = null;
           cx.notify();
         }
       })

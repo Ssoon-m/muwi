@@ -10,7 +10,7 @@ import { cmdBoard } from './board.ts';
 import { cmdPeek, cmdResume, cmdRun, cmdTell, cmdTidy, cmdWait } from './delegate.ts';
 import { Fail, dur, join, needPlan, out, parseArgs, resolveWork, str, type Args } from './kit.ts';
 import { hasTerminals, loadPlugins, pluginFailures, pluginPackages, terminals, views } from './plugins.ts';
-import { fromSubagent, markBg, markNode } from './node.ts';
+import { fromSubagent, markBg, markNode, planFromSubagent, plannedWork } from './node.ts';
 import { addNode, carryStatus, diffPlan, editsOf, isEmptyDiff, moveNode, parsePlan, removeNode, shape, type NodeInput, type PlanInput } from './plan.ts';
 import { readSession, sessionKey, sessionLabel } from './session.ts';
 import { installedTools, newerElsewhere, olderThan, readInstall, refreshSetup, removeSetup, runSetup } from './setup.ts';
@@ -28,7 +28,8 @@ import { PAST_DAYS, loadBoard, loadView, type Actor, type Between, type NodeView
 const HELP = `사용법: muwi <명령>
 
   계획 (이번 작업을 어떻게 진행할지 스스로 정해서 적는다)
-  muwi plan --work <이름> --request "<시킨 말>" '<계획 JSON>'    새 작업의 계획을 적는다
+  muwi plan --work <이름> --request "<시킨 말>" '<계획 JSON>' [--sub]  새 작업의 계획을 적는다
+                                       서브에이전트가 적는 계획이면 --sub를 붙인다 (맡긴 세션을 그 작업에 붙이지 않는다)
   muwi plan --why "<바꾼 이유>" '<계획 JSON>'                    계획을 바꾼다 (같은 id의 노드는 상태를 잇는다)
   muwi add <id> "<제목>" --after a,b | --before c --why "…"    노드 하나를 끼워 넣는다 (--run, --show도 받는다)
                                        자리(--after 또는 --before)를 꼭 준다. 이 작업 안의 일인데 순서와 상관없으면 --alone.
@@ -172,7 +173,7 @@ type Paused = { id: string; by: string[] };
  * make는 잠금을 잡은 뒤에 지금 계획을 받아 새 계획을 만든다 (그 사이에 다른 세션이 바꾼 것을 덮어쓰지 않게).
  * whole: 계획을 통째로 다시 낸 것. 이미 시작했거나 끝난 노드가 빠져 있으면 받지 않는다
  */
-function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInput, a: Args, whole = false): { plan: Plan; created: boolean; changed: boolean; paused: Paused[]; keptTitle?: boolean } {
+function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInput, a: Args, whole = false, sub: string | boolean = false): { plan: Plan; created: boolean; changed: boolean; paused: Paused[]; keptTitle?: boolean } {
   const key = sessionKey();
   const by = a.flags.human || str(a, 'by') === 'human' ? 'human' : 'ai';
   const why = str(a, 'why')?.trim() || undefined;
@@ -197,7 +198,7 @@ function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInp
         nodes: carryStatus([], input.nodes),
       };
       writePlan(dir, plan);
-      appendEvent(dir, work, { type: 'plan', by, ...(why ? { why } : {}), first: true, added: plan.nodes.map(n => n.id), removed: [], changed: [], shapes: input.nodes.map(shape) }, key, at);
+      appendEvent(dir, work, { type: 'plan', by, ...(why ? { why } : {}), ...(sub ? { sub } : {}), first: true, added: plan.nodes.map(n => n.id), removed: [], changed: [], shapes: input.nodes.map(shape) }, key, at);
       return { plan, created: true, changed: true, paused: [] };
     }
     const diff = diffPlan(old.nodes, input.nodes);
@@ -233,7 +234,7 @@ function savePlan(dir: string, work: string, make: (old: Plan | null) => PlanInp
     writePlan(dir, plan);
     if (!isEmptyDiff(diff)) {
       appendEvent(dir, work, {
-        type: 'plan', by, ...(why ? { why } : {}), ...diff,
+        type: 'plan', by, ...(why ? { why } : {}), ...(sub ? { sub } : {}), ...diff,
         // 생긴 노드의 모양과 바뀐 노드의 전과 뒤. 무엇이 어떻게 바뀌었는지 기록만으로 알 수 있게
         ...(diff.added.length ? { shapes: input.nodes.filter(n => diff.added.includes(n.id)).map(shape) } : {}),
         ...(diff.changed.length ? { edits: editsOf(old.nodes, input.nodes, diff.changed) } : {}),
@@ -320,9 +321,12 @@ function cmdPlan(a: Args, dir: string) {
       );
     }
   }
-  const saved = savePlan(dir, work, () => input, a, true);
+  // 서브에이전트가 적는 계획은 맡긴 세션을 그 작업에 붙이지 않는다 (세션이 하던 노드가 다른 작업으로 간 것으로 보이지 않게).
+  // 계획 기록에도 적는다: 그 작업을 맡은 세션이 다른 작업으로 간 것으로 보지 않게 (서브에이전트가 적은 계획은 세션이 직접 한 일이 아니다)
+  const sub = planFromSubagent(dir, work, sessionKey(), Boolean(a.flags.sub));
+  const saved = savePlan(dir, work, () => input, a, true, sub);
   const { created, changed, paused, keptTitle } = saved;
-  join(dir, work);
+  if (!sub) join(dir, work);
   pausePlanned(dir, work, paused, a.flags.json ? () => {} : out);
   const plan = paused.length ? (readPlan(dir, work) ?? saved.plan) : saved.plan;
   if (a.flags.json) return out(JSON.stringify({ work, created, changed, nodes: plan.nodes, ...(paused.length ? { paused } : {}) }, null, 2));
@@ -330,7 +334,10 @@ function cmdPlan(a: Args, dir: string) {
   if (!changed) return out(`바뀐 것이 없어요: ${work}${kept}`);
   out(`${created ? '계획을 적었어요' : '계획을 바꿨어요'}: ${work} (노드 ${plan.nodes.length}개)${kept}`);
   printPlan(plan);
-  if (created) out('노드를 시작할 때 muwi node <id> start, 끝낼 때 muwi node <id> done "<결과 한 줄>"');
+  // 서브에이전트는 세션이 붙지 않았으므로 이 작업에 적는 명령마다 --work를 붙인다 (muwi는 시작이 아닌 명령을 누가 실행했는지 모른다: 붙이지 않으면 맡긴 세션의 작업에 적힌다).
+  // 시작에는 --sub도 붙인다: 훅이 서브에이전트를 알려 주지 않는 도구에서는 밝히지 않은 시작을 세션 자신의 것으로 보고 세션을 그 작업에 붙인다
+  if (created) out(sub ? `노드를 시작할 때 muwi node <id> start --sub --work ${work}, 끝낼 때 muwi node <id> done "<결과 한 줄>" --work ${work}` : '노드를 시작할 때 muwi node <id> start, 끝낼 때 muwi node <id> done "<결과 한 줄>"');
+  if (sub) out(`서브에이전트가 적은 계획이라 맡긴 세션을 ${work}에 붙이지 않았어요. 이 작업에 적는 명령에는 늘 --work ${work}를 붙이고, 시작에는 --sub도 붙여요 (붙이지 않으면 맡긴 세션의 작업에 적히거나 맡긴 세션이 이 작업으로 옮겨 붙어요).`);
   if (created) warnUnhooked(dir);
 }
 
@@ -454,22 +461,46 @@ function cmdNode(id: string | undefined, action: string | undefined, text: strin
   const note = (text ?? str(a, 'result'))?.trim() || undefined;
   if (status === 'waiting' && !note) throw new Fail('무엇을 기다리는지 적어요: muwi node <id> wait "<사람에게 물어볼 것>"');
   if (status === 'blocked' && !note) throw new Fail('왜 막혔는지 적어요: muwi node <id> block "<이유>"');
-  const work = resolveWork(a, dir);
   const key = sessionKey();
+  // 작업을 주지 않은 서브에이전트의 시작이 같은 명령의 앞 muwi plan --work X 뒤에 있으면 그 작업이다 (서브에이전트의 계획은 세션을 X에 붙이지 않는다).
+  // 세션 자신도 이 명령이 갈 작업(세션이 붙은 작업)에서 그 노드를 작업 없이 시작하겠다고 남겼으면 누구의 명령인지 모른다: 그 작업으로 가고 그 서브에이전트를 후보로 적는다
+  let planned: { work?: string; maybe: string[] } | undefined;
+  if (status === 'doing' && !str(a, 'work') && !process.env.MUWI_WORK) {
+    let fallback: string | undefined;
+    try {
+      fallback = resolveWork(a, dir);
+    } catch {
+      fallback = undefined;
+    }
+    planned = plannedWork(dir, id, key, { sub: Boolean(a.flags.sub), ...(fallback ? { fallback } : {}) });
+  }
+  const work = planned?.work && !checkWorkName(planned.work) && readPlan(dir, planned.work) ? planned.work : resolveWork(a, dir);
   // 서브에이전트가 실행한 명령이면 부모 세션이 붙은 작업을 바꾸지 않는다 (--work를 붙여 적어도). 부모에게 갈 말도 받지 않는다
-  const sub = fromSubagent(dir, work, id, key, Boolean(a.flags.sub));
+  const seen = fromSubagent(dir, work, id, key, Boolean(a.flags.sub), status === 'doing');
   const why = str(a, 'why')?.trim() || undefined;
-  const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), ...(why ? { why } : {}) });
+  const took: { entry?: boolean; agent?: string; unsure?: boolean } = {};
+  const result = markNode(dir, work, id, status, note, key, process.env, { sub: Boolean(a.flags.sub), took, ...(why ? { why } : {}), ...(planned?.maybe.length ? { maybe: planned.maybe } : {}) });
+  // 시작이 항목을 썼으면 그 항목의 쪽으로 가른다: 미리 본 첫 항목은 같은 노드를 거의 같은 때에 시작한 다른 쪽이 그사이 가져갔을 수 있다
+  const sub = status === 'doing' && took.entry && !a.flags.sub ? Boolean(took.agent) : seen;
   if (!result) {
     const plan = needPlan(dir, work);
     throw new Fail(`없는 노드예요: ${id}. 있는 노드: ${plan.nodes.map(n => n.id).join(', ')}. 새 노드면 muwi add <id> "<제목>" --after <앞 노드> --why "<이유>"로 먼저 넣어요 (이 작업의 흐름에 없는 일이면 새 작업으로).`);
   }
+  /** 누구의 시작인지 몰라서 옮기지 않은, 세션이 붙어 있는 작업 */
+  let kept: string | undefined;
   if (sub) bySubagent = true;
-  // 노드를 시작할 때만 그 작업에 붙는다. 끝내기·기다리기·멈추기는 --work로 다른 작업에 적어도 붙은 작업을 바꾸지 않는다 (하던 작업 정리)
-  else if (status === 'doing') join(dir, work);
+  // 노드를 시작할 때만 그 작업에 붙는다. 끝내기·기다리기·멈추기는 --work로 다른 작업에 적어도 붙은 작업을 바꾸지 않는다 (하던 작업 정리).
+  // 세션 자신의 항목을 썼지만 같은 자리에 서브에이전트의 항목도 있어 누구의 시작인지 모르면(세션의 명령은 아직 권한 확인을 기다릴 수 있다),
+  // 세션이 붙은 다른 작업에서 옮기지 않는다: 서브에이전트의 명령이었으면 세션이 하던 작업에서 떨어지고, 세션의 명령이 거절돼도 돌아오지 않는다
+  else if (status === 'doing') {
+    const attached = took.unsure && key ? readSession(dir, key)?.work : undefined;
+    if (attached && attached !== work) kept = attached;
+    else join(dir, work);
+  }
   const done = result.nodes.filter(n => n.status === 'done').length;
   const label = { doing: '시작', done: '끝', waiting: '응답 대기', blocked: '막힘', todo: '잠시 멈춤 (다시 start하면 같은 회차로 이어져요)' }[status];
   out(`${status === 'todo' ? '⏸' : MARK[status]} ${id} ${label} (${work}, ${done}/${result.nodes.length} 끝)`);
+  if (kept) out(`※ 이 시작이 이 세션의 것인지 서브에이전트의 것인지 알 수 없어서 이 세션을 ${work}에 붙이지 않았어요 (지금 붙은 작업: ${kept}). 이 세션이 ${work}를 이어 하면 다음 muwi 명령에 --work ${work}를 붙여요.`);
   if (status === 'done' && done === result.nodes.length) out('모든 노드가 끝났어요.');
   // 앞 노드가 끝나기 전에 시작했거나 계획과 다르게 시작해도 따로 말하지 않는다. 일하는 순서는 AI가 정하고,
   // 그래프는 계획 그대로, 실제로 한 순서는 타임라인과 muwi show(순서 앞당김)에 나온다
@@ -485,7 +516,7 @@ function cmdBg(id: string, text: string | undefined, a: Args, dir: string) {
   const work = resolveWork(a, dir);
   const key = sessionKey();
   // 서브에이전트가 적었으면 부모에게 갈 말(바뀐 지침)을 받지 않는다
-  if (fromSubagent(dir, work, id, key, Boolean(a.flags.sub))) bySubagent = true;
+  if (fromSubagent(dir, work, id, key, Boolean(a.flags.sub), false)) bySubagent = true;
   const result = markBg(dir, work, id, note, key);
   if (result === 'missing') {
     const plan = needPlan(dir, work);
@@ -819,7 +850,7 @@ function cmdHook(a: Args, dir: string) {
   // 훅이 실패해도 세션은 계속돼야 한다. 문제는 파일에만 남긴다
   try {
     const text = fs.readFileSync(0, 'utf8');
-    const mode = a.pos[0] === 'command' ? 'command' : 'record';
+    const mode = a.pos[0] === 'command' || a.pos[0] === 'after' ? a.pos[0] : 'record';
     const payload = JSON.parse(text);
     // 입력에 사건 이름을 넣지 않는 도구는 훅 명령이 알려 준다 (--event)
     const named = str(a, 'event');
@@ -1007,7 +1038,7 @@ const CORE = new Set([
 
 /** 명령마다 받는 옵션. 여기 없는 옵션은 오류다 (오타가 조용히 무시되지 않게). 옵션을 더하면 여기에도 적는다 */
 const FLAGS: Record<string, string[]> = {
-  plan: ['work', 'request', 'title', 'why', 'human', 'by', 'file', 'json'],
+  plan: ['work', 'request', 'title', 'why', 'human', 'by', 'file', 'json', 'sub'],
   add: ['work', 'after', 'before', 'alone', 'run', 'show', 'why', 'human', 'by'],
   remove: ['work', 'why', 'human', 'by'],
   move: ['work', 'after', 'why', 'human', 'by'],

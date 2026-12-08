@@ -53,6 +53,7 @@ export function trashWork(dir: string, work: string): number {
   fs.renameSync(workDir(dir, work), to);
   // 잠금을 잡은 채로 옮겼으면 잠금도 같이 왔다. 되살렸을 때 남아 있지 않게 지운다
   fs.rmSync(path.join(to, '.lock'), { recursive: true, force: true });
+  fs.rmSync(path.join(to, '.lock.pid'), { force: true });
   return at;
 }
 

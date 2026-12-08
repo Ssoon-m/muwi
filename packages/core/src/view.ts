@@ -7,7 +7,7 @@ import type { Event, NodeEdit, NodeShape, NodeStatus, Plan, PlanNode, ShowIn } f
 import { clock, listWorks, readEvents, readPlan, resultsSince } from './store.ts';
 import { addedOf, redosOf, timelineOf, type Redo, type Timeline } from './flow.ts';
 import { sessionStates, terminalOwners } from './live.ts';
-import { readSession, sessionLabel } from './session.ts';
+import { agentName, readSession, runningAgents, sessionLabel } from './session.ts';
 
 export type SkillUse = {
   skill: string;
@@ -94,6 +94,12 @@ export type NodeView = PlanNode & {
   /** 하는 중이라고 적혀 있는데 이 노드를 하던 세션이 일을 멈췄다. 그래프는 돌지 않는 것으로 그린다 */
   quiet?: Quiet;
   /**
+   * 서브에이전트를 기다리는 노드다 (훅이 뜬 것을 봤고 끝난 것은 보지 못했다): 서브에이전트가 직접 시작한 노드는 그 서브에이전트가,
+   * 세션이 직접 하는 노드는 그 세션이 띄운 서브에이전트가 하나라도 (어느 작업의 노드를 맡았든) 아직 돈다.
+   * 서브에이전트를 뒤에서 돌리는 세션은 차례를 끝내고 기다리므로, 세션이 말을 멈췄어도 이 노드는 멈춘 것이 아니다
+   */
+  subLive?: boolean;
+  /**
    * 하는 중이라고 적혀 있는데 이 노드를 직접 하던 세션이 살아서 다른 작업에 붙어 있다: 그 작업.
    * 같은 대화에서 새 일을 시켜 세션이 넘어가면 남긴 노드를 적어 줄 쪽이 없다. 하는 중으로 세지 않는다
    */
@@ -150,6 +156,8 @@ export type SessionInfo = {
   work?: string;
   /** 훅이나 터미널 연결이 알려 준 지금 상태: working(일하는 중), blocked(입력을 기다림), done·idle(멈춰서 다음 말을 기다림). 모르면 없다 */
   status?: string;
+  /** 이 세션에서 지금 도는 서브에이전트들 (훅이 뜬 것을 봤고 끝난 것은 보지 못했다. 표시 파일 이름) */
+  agents?: string[];
 };
 
 export type WorkView = {
@@ -169,6 +177,8 @@ export type WorkView = {
   quiet?: Quiet;
   /** 하는 노드가 없을 때(앞 노드를 끝내고 다음 노드를 아직 시작하지 않음), 그 작업에 붙어 있는 세션이 하는 일 */
   between?: Between;
+  /** 하는 노드가 없을 때, 그 작업에 붙어 있는 세션이 뒤에서 도는 서브에이전트를 기다린다 (세션이 말을 멈췄어도 멈춘 것이 아니다) */
+  subLive?: boolean;
   /**
    * 맡은 세션이 없는(gone) 작업에서, 이 작업을 직접 하던 세션이 살아서 다른 작업에 붙어 있으면 그 작업.
    * 같은 대화에서 새 일을 시키면 세션은 새 작업으로 넘어가고, 남긴 노드는 그대로 남는다. 어디로 갔는지 보여 준다
@@ -204,7 +214,10 @@ export type WorkView = {
   counts: Record<NodeStatus, number> & { total: number };
 };
 
-type Doer = { session: string | null; agent?: string; model?: string };
+/** maybe: 이 시작이 그쪽의 것일 수도 있는 다른 서브에이전트 (같은 노드를 시작하겠다고 남긴 서브에이전트가 여럿이었다) */
+/** declared: 후보(maybe)가 짐작이다 (항목 없이 --sub로 밝힌 시작의 후보는 그때 돌던 서브에이전트 전부다) */
+/** maybeSession: 서브에이전트의 것으로 적은 시작이 세션 자신의 것일 수도 있다 */
+type Doer = { session: string | null; agent?: string; maybe?: string[]; maybeSession?: true; declared?: true; model?: string };
 type Draft = {
   n: number;
   startedAt?: string;
@@ -279,12 +292,19 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
         delete d.endedAt;
         if (d.openFrom === null) d.openFrom = ms(e.at);
         const last = d.doers[d.doers.length - 1];
-        if (!last || last.session !== e.session || last.agent !== e.agent) d.doers.push({ session: e.session, ...(e.agent ? { agent: e.agent } : {}), ...(e.model ? { model: e.model } : {}) });
-        // 같은 쪽이 다시 시작하면서 모델이 바뀌었으면 마지막 것
-        else if (e.model) last.model = e.model;
+        if (!last || last.session !== e.session || last.agent !== e.agent) d.doers.push({ session: e.session, ...(e.agent ? { agent: e.agent } : {}), ...(e.maybe?.length ? { maybe: [...e.maybe] } : {}), ...(e.maybeSession ? { maybeSession: true as const } : {}), ...(e.declared ? { declared: true as const } : {}), ...(e.model ? { model: e.model } : {}) });
+        else {
+          // 같은 쪽이 다시 시작하면서 모델이 바뀌었으면 마지막 것
+          if (e.model) last.model = e.model;
+          if (e.maybe?.length) last.maybe = [...new Set([...(last.maybe ?? []), ...e.maybe])];
+          if (e.maybeSession) last.maybeSession = true;
+        }
         if (e.agent) {
           owners.add(e.agent);
           seenAgents.add(e.agent);
+          // 같은 노드를 시작하겠다고 남긴 다른 서브에이전트(후보)도 이 노드를 하는 쪽이다.
+          // 항목 없이 --sub로 밝힌 시작의 후보(그때 돌던 서브에이전트 전부. declared)는 짐작이라 넣지 않는다 (그 서브에이전트들이 도운 다른 노드에서 빠지지 않게)
+          if (!e.declared) for (const m of e.maybe ?? []) owners.add(m);
         }
         d.seen = Boolean(e.seen);
       } else {
@@ -313,7 +333,9 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     } else if (e.type === 'agent') {
       seenAgents.add(e.agent);
       if (e.kind) kinds.set(e.agent, e.kind);
-      if (e.what === 'start') find(e.node, e.attempt)?.helpers.add(e.agent);
+      // 늦게 본 서브에이전트(late)는 언제 떴는지 몰라서 그 노드를 도왔다고 하지 않는다 (그 서브에이전트가 읽은 skill은 확실하지 않다고 붙는다).
+      // 세션이 노드 여럿을 동시에 하는 중에 뜬 서브에이전트(guess)는 제때 뜬 것이라 센다
+      if (e.what === 'start' && !e.late) find(e.node, e.attempt)?.helpers.add(e.agent);
     } else if (e.type === 'join') {
       if (e.session) joined.add(e.session);
     } else if (e.type === 'spawn') {
@@ -351,8 +373,10 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
         : now;
       const spentMs = d.spent + (running ? Math.max(0, until - d.openFrom!) : 0);
       if (running) spans.push([d.openFrom!, Math.max(d.openFrom!, until)]);
-      const own = [...new Set(d.doers.map(x => x.agent).filter((x): x is string => Boolean(x)))];
-      const helped = [...d.helpers].filter(id => !owners.has(id));
+      // 서브에이전트가 시작한 회차의 후보(같은 노드를 시작하겠다고 남긴 다른 서브에이전트. 리뷰어 여럿)도 이 노드를 하는 쪽이다. 짐작한 후보는 넣지 않는다
+      const own = [...new Set(d.doers.flatMap(x => (x.agent ? [x.agent, ...(x.declared ? [] : (x.maybe ?? []))] : [])))];
+      // 세션 자신의 시작으로 적었지만 그 서브에이전트의 시작이었을 수도 있다(maybe): 도운 쪽으로 보인다
+      const helped = [...new Set([...d.helpers, ...d.doers.flatMap(x => (x.agent ? [] : (x.maybe ?? [])))])].filter(id => !owners.has(id));
       let who: Actor | undefined;
       if (owner) {
         // 서브에이전트가 직접 시작했으면 서브에이전트의 것. 세션이 시작해 놓고 서브에이전트를 띄운 경우는,
@@ -436,12 +460,32 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     if (doer?.agent) view.agent = doer.agent;
     const away = n.status === 'doing' && !view.closed && doer?.session && !doer.agent ? sessions[doer.session]?.work : undefined;
     if (away && away !== plan.work) view.moved = away;
-    // 서브에이전트가 하는 노드도 그 세션의 상태로 본다. 뒤에서 도는 서브에이전트를 기다리는 세션은 터미널 연결이 일하는 중으로 알려 준다.
-    // 다른 작업으로 간 세션의 상태는 그 작업의 것이다
-    // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)는 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다.
+    // 서브에이전트가 하는 노드도 그 세션의 상태로 본다. 다른 작업으로 간 세션의 상태는 그 작업의 것이다.
+    // 다만 그 노드를 하는 서브에이전트가 아직 끝나지 않았으면(훅이 뜬 것만 봤다. 세션의 표시 파일, session.ts의 markAgent) 세션이 말을 멈췄어도 멈춘 것이 아니다:
+    // 서브에이전트를 뒤에서 돌리는 세션은 차례를 끝내고 기다린다. 터미널이 없는 세션(Orca의 채팅 세션 등)은 훅이 적은 차례(done)만 알고,
+    // 터미널이 있어도 그 앱이 기다리는 세션을 멈춤으로 알려 줄 수 있다. 훅이 서브에이전트를 보지 못한 도구(--sub로 밝힌 것)는 알 수 없으니 그대로다.
+    // 백그라운드에서 도는 일을 기다리는 노드(muwi node <id> bg)도 세션이 말을 멈춰도 멈춘 것이 아니다. 끝나면 세션이 알아서 이어 간다.
     // 입력을 기다리는 것(권한 확인 등)은 사람이 필요한 일이라 그대로 보여 준다
+    // 세션이 직접 하는 노드도 같다: 그 세션이 띄운 서브에이전트가 하나라도 아직 돌면 세션은 그것을 기다린다 (어느 작업의 노드를 맡았든).
+    // 차례를 끝낸 세션에 남은 서브에이전트는 뒤에서 도는 것이고(앞에서 도는 서브에이전트가 있으면 차례가 끝나지 않는다), 끝나면 세션이 알아서 이어 간다.
+    // 어느 노드를 돕는지는 따지지 않는다: 뜰 때 하던 노드로 짐작한 것이 틀릴 수 있다 (노드 여럿, 이어 시킨 서브에이전트)
+    // 서브에이전트 여럿이 같은 회차를 시작했으면(같은 노드를 나눠 맡은 리뷰어들) 그중 하나라도 돌면 멈춘 것이 아니다
+    // 세션이 직접 시작한 회차는 서브에이전트가 같은 회차를 이어 시작했어도 그 세션의 것이기도 하다: 그 세션이 띄운 서브에이전트가 하나라도 돌면 멈춘 것이 아니다
+    // 지금 그 노드를 하는 세션(마지막으로 시작한 쪽의 세션)의 것만 본다: 같은 회차를 다른 세션이 이어받았으면, 넘겨준 세션(다른 일을 하거나 닫혔다)의
+    // 서브에이전트는 이 노드를 기다리게 하지 않는다. 서브에이전트는 띄운 세션과 세션 id가 같아서 리뷰어 여럿, 세션이 시작한 회차를 서브에이전트가 이어 시작한 경우는 그대로다
+    const cur = last?.who?.session;
+    const doers = (list[list.length - 1]?.doers ?? []).filter(x => cur && x.session === cur);
+    const running = cur ? (sessions[cur]?.agents ?? []) : [];
+    // 그 노드를 시작한 서브에이전트가 돈다. 누구의 시작인지 모르는 후보(maybe)가 돌아도 그렇다
+    const ownLive = doers.some(x => x.agent && [x.agent, ...(x.maybe ?? [])].some(a => running.includes(agentName(a))));
+    // 세션이 직접 시작한 회차(세션 자신의 것일 수도 있는 서브에이전트의 시작도): 그 세션의 서브에이전트가 하나라도 돈다. 그 세션이 다른 작업에 붙어 있으면 그 작업의 일이다
+    // (마지막으로 시작한 쪽이 서브에이전트여도: 그 서브에이전트가 이 노드를 끝내지 않고 끝난 뒤 세션이 다른 작업으로 갔으면 이 노드는 멈췄다)
+    const elsewhere = Boolean(cur && sessions[cur]?.work && sessions[cur].work !== plan.work);
+    const helperLive = !view.moved && !elsewhere && doers.some(x => !x.agent || x.maybeSession) && running.length > 0;
+    const subLive = n.status === 'doing' && !view.closed && (ownLive || helperLive);
+    if (subLive) view.subLive = true;
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
-    const quiet = n.bg && said === 'stopped' ? undefined : said;
+    const quiet = (n.bg || subLive) && said === 'stopped' ? undefined : said;
     if (quiet) view.quiet = quiet;
     if (n.status === 'todo' && (n.attempt ?? 0) > 0) view.paused = true;
     if ((n.status === 'doing' || n.status === 'waiting') && (n.after ?? []).some(p => plan.nodes.find(x => x.id === p)?.status !== 'done')) view.early = true;
@@ -469,7 +513,13 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     : counts.total > 0 && counts.done === counts.total ? 'done'
     : null;
   // 하는 노드가 없다: 앞 노드를 끝내고 다음 노드를 아직 시작하지 않았다. 그 작업에 붙어 있는 세션이 지금 하는 일로 정한다
-  const between = base ? undefined : betweenOf(plan.work, sessions, closed);
+  const attached = base ? undefined : betweenOf(plan.work, sessions, closed);
+  // 서브에이전트가 계획을 적은 작업에는 세션이 붙지 않는다: 붙은 세션이 없어도 마지막으로 이 작업에 적은 서브에이전트가 아직 돌면 작업 중이다
+  // (노드를 끝내고 다음 노드를 시작하기 전, 계획을 적고 첫 노드를 시작하기 전)
+  const handRuns = attached === 'gone' && lastHandRuns(events, sessions, closed);
+  const between: Between | undefined = handRuns ? 'working' : attached;
+  // 그 작업에 붙어 있는 세션이 뒤에서 도는 서브에이전트를 기다린다: 보기가 세션 상태를 새로 볼 때(멈춤) 이것을 보고 작업 중으로 둔다
+  const subLive = handRuns || (between ? Object.entries(sessions).some(([key, s]) => s.work === plan.work && !closed.has(key) && s.agents?.length) : false);
   const state: WorkState = base ?? BETWEEN_STATE[between!];
   // 맡은 세션이 없다: 이 작업을 직접 한 세션(계획이나 노드를 서브에이전트 없이 적은 세션) 중 가장 늦게 적은, 살아 있는 세션이 다른 작업에 붙어 있으면 그리로 간 것이다.
   // 다른 작업의 세션이 서브에이전트로 노드 하나를 도운 것은 따르지 않는다
@@ -500,6 +550,7 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     updatedAt: lastAt > plan.updatedAt ? lastAt : plan.updatedAt,
     state,
     ...(between ? { between } : {}),
+    ...(subLive ? { subLive: true } : {}),
     ...(movedTo ? { movedTo } : {}),
     ...(quiet ? { quiet } : {}),
     ...(unread ? { unread: true } : {}),
@@ -561,8 +612,35 @@ function betweenOf(work: string, sessions: Record<string, SessionInfo>, closed: 
   if (!mine.length) return 'gone';
   if (mine.some(s => s.status === 'working')) return 'working';
   if (mine.some(s => s.status === 'blocked')) return 'asking';
+  // 차례를 끝낸 세션이 뒤에서 도는 서브에이전트를 기다린다 (노드를 끝내고 다음 일을 맡겼다). 끝나면 세션이 알아서 이어 간다
+  if (mine.some(s => s.agents?.length)) return 'working';
   if (mine.some(s => s.status)) return 'stopped';
   return 'unknown';
+}
+
+/**
+ * 이 작업에 마지막으로 적은 서브에이전트가 그 세션에서 아직 도는가 (그 세션은 닫히지 않았다). 서브에이전트가 적은 계획(sub에 그 id)과
+ * 서브에이전트가 시작한 회차의 기록(시작의 agent와 후보 maybe)을 본다. 세션이 직접 한 회차의 기록이 마지막이면 아니다.
+ * 서브에이전트라고만 밝힌 계획(sub가 true)과 그 밖의 계획 바꾸기(muwi add 등. 누가 했는지 모른다)는 보지 않는다
+ */
+function lastHandRuns(events: Event[], sessions: Record<string, SessionInfo>, closed: Map<string, number>): boolean {
+  const starters = new Map<string, string[]>();
+  let hands: string[] = [];
+  let session: string | undefined;
+  for (const e of events) {
+    if (!e.session) continue;
+    if (e.type === 'plan') {
+      if (typeof e.sub !== 'string') continue;
+      hands = [e.sub];
+    } else if (e.type === 'node') {
+      const attempt = `${e.node}#${e.attempt ?? 1}`;
+      if (e.status === 'doing') starters.set(attempt, e.agent ? [e.agent, ...(e.maybe ?? [])] : []);
+      hands = starters.get(attempt) ?? [];
+    } else continue;
+    session = e.session;
+  }
+  const running = session && !closed.has(session) ? (sessions[session]?.agents ?? []) : [];
+  return hands.some(a => running.includes(agentName(a)));
 }
 
 /** 이 작업을 직접 한 세션 중 가장 늦게 적은, 살아 있는 세션이 지금 붙어 있는 다른 작업. 없으면 undefined */
@@ -573,7 +651,8 @@ function movedOf(work: string, events: Event[], sessions: Record<string, Session
   const last = new Map<string, number>();
   events.forEach((e, i) => {
     if (!e.session) return;
-    if (e.type === 'plan') return void last.set(e.session, i);
+    // 서브에이전트가 적은 계획은 세션이 직접 한 일이 아니다 (세션은 그 작업에 붙지 않았다)
+    if (e.type === 'plan') return void (e.sub ? undefined : last.set(e.session, i));
     if (e.type !== 'node') return;
     const attempt = `${e.node}#${e.attempt ?? 1}`;
     if (e.status === 'doing') byAgent.set(attempt, Boolean(e.agent));
@@ -609,6 +688,8 @@ export function sessionsOf(dir: string, events: Event[]): Record<string, Session
       ...(s?.native ? { native: s.native } : {}),
       ...(s?.work ? { work: s.work } : {}),
     };
+    const running = runningAgents(dir, key);
+    if (running.length) out[key].agents = running;
   }
   return out;
 }
@@ -636,7 +717,7 @@ const isLeft = (e: Event) => e.type === 'session' && e.what === 'left';
 /** 이만큼 지나도록 바뀐 것이 없으면 "지난 작업"으로 접는다. 지우지는 않는다 */
 export const PAST_DAYS = 7;
 
-export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' | 'between' | 'movedTo' | 'quiet' | 'unread' | 'archived' | 'createdAt' | 'updatedAt' | 'counts' | 'spentMs'> & {
+export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' | 'between' | 'subLive' | 'movedTo' | 'quiet' | 'unread' | 'archived' | 'createdAt' | 'updatedAt' | 'counts' | 'spentMs'> & {
   /** 이 작업을 한 대화(세션)들: 계획을 낸 대화 먼저, 나머지는 최근에 본 순. 보기가 누를 때 그 대화로 간다 */
   talks?: string[];
   /**
@@ -644,7 +725,7 @@ export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' 
    * quiet: 그 노드를 하던 세션이 일을 멈췄다. moved: 그 노드를 하던 세션이 간 다른 작업.
    * terminal: 그 세션의 터미널 (보기가 지금 상태를 다시 볼 때 쓴다)
    */
-  active: { id: string; title: string; status: NodeStatus; note?: string; bg?: { note: string; at: string }; closed?: boolean; quiet?: Quiet; moved?: string; terminal?: string }[];
+  active: { id: string; title: string; status: NodeStatus; note?: string; bg?: { note: string; at: string }; closed?: boolean; quiet?: Quiet; subLive?: boolean; moved?: string; terminal?: string }[];
   /** 지난 작업: 끝났거나 멈춘 채로 오래됐다. 목록에서 접어 둔다 */
   past: boolean;
   /** 이 작업으로 갈 때 열 터미널 (터미널 연결이 알려 준 주소). 모르면 없다 */
@@ -693,6 +774,7 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
         request: v.request,
         state: v.state,
         ...(v.between ? { between: v.between } : {}),
+        ...(v.subLive ? { subLive: true } : {}),
         ...(v.movedTo ? { movedTo: v.movedTo } : {}),
         ...(v.quiet ? { quiet: v.quiet } : {}),
         talks: talksOf(v),
@@ -709,7 +791,7 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
             const at = n.session ? v.sessions[n.session]?.terminal : undefined;
             return {
               id: n.id, title: n.title, status: n.status, ...(n.note ? { note: n.note } : {}), ...(n.bg ? { bg: n.bg } : {}), ...(n.closed ? { closed: true } : {}),
-              ...(n.quiet ? { quiet: n.quiet } : {}), ...(n.moved ? { moved: n.moved } : {}),
+              ...(n.quiet ? { quiet: n.quiet } : {}), ...(n.subLive ? { subLive: true } : {}), ...(n.moved ? { moved: n.moved } : {}),
               ...(n.status === 'doing' && !n.closed && !n.moved && at && (!owners[at] || owners[at] === n.session) ? { terminal: at } : {}),
             };
           }),
