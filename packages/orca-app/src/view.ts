@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { View, ViewInstall } from '@muwi/core/plugins';
 import { orca, orcaCommands } from '@muwi/orca/orca';
 import { approvalOf, loadPlugin, pluginDir, stagePlugin, unloadPlugin } from './plugin.ts';
@@ -105,9 +106,20 @@ export function removeOrca(installed: ViewInstall, o: { log: (line: string) => v
   fs.rmSync(installed.plugin, { recursive: true, force: true });
 }
 
+/** 함께 붙이는 웹 보기(@muwi/web)의 모듈. 찾지 못하면(패키지가 깨졌다) 이 보기만 붙는다 */
+function webView(): string[] {
+  try {
+    return [fileURLToPath(import.meta.resolve('@muwi/web/view'))];
+  } catch {
+    return [];
+  }
+}
+
 const orcaApp: View = {
   name: 'Orca 앱',
   package: '@muwi/orca-app',
+  // 어느 명령(npm이 건 muwi-orca, ~/.local/bin/muwi, 훅)으로 불러도 웹 보기가 함께 붙는다 (muwi web)
+  companions: webView(),
   help: HELP,
   setup: o => setupOrca(o),
   remove: (installed, o) => removeOrca(installed, o),

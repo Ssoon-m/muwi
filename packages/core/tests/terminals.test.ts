@@ -410,6 +410,8 @@ test('muwi board: 터미널 연결이 여럿이면(Herdr와 Orca를 함께) 그�
   assert.equal(muwi(['run', 'impl', '구현해줘']).code, 0);
   // 연결이 하나면 보기가 스스로 보므로 주지 않는다
   assert.equal(JSON.parse(muwi(['board'], live([{ terminal: 't7' }])).out).terminalStates, undefined);
+  // 볼 수 있는 터미널이 없는 보기(웹 보기)는 --terminals로 연결이 하나여도 받는다
+  assert.deepEqual(JSON.parse(muwi(['board', '--terminals'], live([{ terminal: 't7' }])).out).terminalStates, { t2: 'closed', t7: 'alive' });
   // 다른 앱의 연결: term_로 시작하는 주소만 제 것이다. 목록을 물으면 적어 둔다
   const other = path.join(dir, 'other-terminals.mjs');
   const asked = path.join(dir, 'other-asked');

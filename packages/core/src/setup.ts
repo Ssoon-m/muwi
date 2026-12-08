@@ -140,19 +140,44 @@ const cliFile = (root: string) => {
 };
 
 /**
- * Windows의 PowerShell·cmd에서 쓸 muwi.cmd. setup을 실행한 Node로 cli.ts를 바로 실행한다.
- * 그 Node가 없어졌으면 PATH의 node를 쓴다 (멀티플렉서가 띄운 프로그램도 사용자 PATH를 받는다)
+ * 배치 파일에 적을 경로. 배치 파일은 %를 변수로 읽는다: 경로의 %는 %%로 적는다 (사용자 폴더 이름에 %가 있을 수 있다).
+ * cmd는 배치 파일을 콘솔 코드 페이지(한국어 Windows는 949)로 읽어서 UTF-8로 적은 한글 같은 글자가 어긋난다:
+ * 그런 글자가 든 경로가 사용자 폴더 아래면 그 앞부분을 환경 변수(%LOCALAPPDATA%, %APPDATA%, %USERPROFILE%)로 적는다 (변수의 값은 코드 페이지를 거치지 않는다).
+ * 영문 경로는 그대로 적는다 (환경 변수를 덜어 낸 채 실행되어도 찾게)
  */
-function cmdWrapper(roots: string[]): string {
+function batchPath(p: string, env: NodeJS.ProcessEnv): string {
+  const esc = (s: string) => s.replace(/%/g, '%%');
+  if (/^[\x20-\x7e]*$/.test(p)) return esc(p);
+  const lower = p.toLowerCase();
+  const homes = ['LOCALAPPDATA', 'APPDATA', 'USERPROFILE']
+    .map(name => ({ name, dir: (env[name] ?? '').replace(/[\\/]+$/, '') }))
+    .filter(h => h.dir)
+    // 더 깊은 폴더부터 (%APPDATA%는 %USERPROFILE% 아래에 있다)
+    .sort((a, b) => b.dir.length - a.dir.length);
+  for (const { name, dir } of homes) {
+    const rest = p.slice(dir.length);
+    if (lower.startsWith(dir.toLowerCase()) && (rest === '' || rest[0] === '\\' || rest[0] === '/')) return `%${name}%${esc(rest)}`;
+  }
+  return esc(p);
+}
+
+/**
+ * Windows의 PowerShell·cmd에서 쓸 muwi.cmd. setup을 실행한 Node로 cli.ts를 바로 실행한다.
+ * 그 Node가 없어졌으면 PATH의 node를 쓴다 (멀티플렉서가 띄운 프로그램도 사용자 PATH를 받는다).
+ * env: 사용자 폴더를 찾을 환경 (batchPath)
+ */
+export function cmdWrapper(roots: string[], node = process.execPath, env: NodeJS.ProcessEnv = process.env): string {
+  // 레지스트리로 지연 확장을 켠 사람은 !도 지워진다: 이 파일 안에서는 끈다
+  const at = (p: string) => batchPath(p, env);
   return [
     '@echo off',
     `${CMD_MARK} Do not edit. Run muwi setup again.`,
-    'setlocal',
-    `set "MUWI_NODE=${process.execPath}"`,
+    'setlocal DisableDelayedExpansion',
+    `set "MUWI_NODE=${at(node)}"`,
     'if not exist "%MUWI_NODE%" set "MUWI_NODE=node"',
     // 함께 깐 패키지의 코어들. 앞의 것이 남아 있으면 그것을 쓴다 (뒤에서부터 덮어 적는다)
     'set "MUWI_CLI="',
-    ...[...roots].reverse().map(r => `if exist "${cliFile(r)}" set "MUWI_CLI=${cliFile(r)}"`),
+    ...[...roots].reverse().map(r => `if exist "${at(cliFile(r))}" set "MUWI_CLI=${at(cliFile(r))}"`),
     'if not defined MUWI_CLI (',
     '  echo muwi: no installed muwi found. Reinstall a muwi package and run muwi setup. 1>&2',
     '  exit /b 1',
@@ -163,13 +188,24 @@ function cmdWrapper(roots: string[]): string {
   ].join('\r\n');
 }
 
-function isOurWrapper(file: string): boolean {
+/** setup이 넣은 명령 파일인가 (그 자리에 다른 프로그램이 있으면 setup은 넣지 않고 건드리지도 않는다). 웹 보기도 이것만 실행한다 */
+export function isOurWrapper(file: string): boolean {
+  return wrapperState(file) === 'ours';
+}
+
+/**
+ * 그 자리의 명령 파일: setup이 넣은 것(ours), 다른 파일(foreign), 없음(missing), 읽지 못함(unread: 백신이나 색인이 잠깐 잡았다).
+ * 뒤에서 도는 웹 보기 서버는 읽지 못한 것을 다른 프로그램으로 보지 않고 다음에 다시 본다 (setup은 다른 파일에 다 적은 뒤 바꿔 넣으므로 반쯤 적힌 글은 없다)
+ */
+export function wrapperState(file: string): 'ours' | 'foreign' | 'missing' | 'unread' {
+  let text: string;
   try {
-    const text = fs.readFileSync(file, 'utf8');
-    return text.includes(WRAPPER_MARK) || text.includes(CMD_MARK);
-  } catch {
-    return false;
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : code === 'EISDIR' ? 'foreign' : 'unread';
   }
+  return text.includes(WRAPPER_MARK) || text.includes(CMD_MARK) ? 'ours' : 'foreign';
 }
 
 export type SetupOptions = {
@@ -228,7 +264,7 @@ export function runSetup(o: SetupOptions): Install {
     if (fs.existsSync(p.cmd) && !isOurWrapper(p.cmd)) {
       log(`${p.cmd}에 다른 파일이 있어서 muwi.cmd는 넣지 않았어요.`);
     } else {
-      writeText(p.cmd, cmdWrapper(roots));
+      writeText(p.cmd, cmdWrapper(roots, process.execPath, env));
       install.cmd = p.cmd;
       log(`muwi 명령 (PowerShell·cmd): ${p.cmd}`);
     }
@@ -334,7 +370,13 @@ export function installedTools(env: NodeJS.ProcessEnv = process.env): Tool[] {
 /** muwi setup이 넣은 것을 모두 뺀다. 기록은 남긴다 */
 export function removeSetup(dir: string, log: (line: string) => void = () => {}) {
   const install = readInstall(dir);
+  const loaded = views();
+  /** 적혀 있지 않아도 늘 빼는 보기 (그 보기가 없던 판에서 올리고 setup을 다시 하지 않았다, 설치 기록이 없어졌다). done: 이미 뺀 보기 */
+  const removeAlways = (done: ReadonlySet<(typeof loaded)[number]>) => {
+    for (const view of loaded) if (view.removeAlways && view.remove && !done.has(view)) view.remove({}, { dir, log });
+  };
   if (!install) {
+    removeAlways(new Set());
     log('muwi setup으로 넣은 것이 없어요.');
     return;
   }
@@ -342,14 +384,20 @@ export function removeSetup(dir: string, log: (line: string) => void = () => {})
   if (install.cmd && isOurWrapper(install.cmd)) fs.rmSync(install.cmd, { force: true });
   if (install.hook && isOurWrapper(install.hook)) fs.rmSync(install.hook, { force: true });
   // 보기가 넣은 것은 보기가 뺀다. 그 보기를 불러오지 못했으면 무엇을 되돌려야 하는지 모르므로 알린다
-  const loaded = pluginPaths().views;
+  // 같은 보기의 다른 사본을 불러왔을 수 있다 (Herdr·Orca 패키지가 저마다 웹 보기를 갖고 있어서, 적어 둔 쪽이 아닌 패키지의 명령으로 뺄 때).
+  // 경로가 맞지 않으면 적어 둔 패키지 이름으로 찾는다
+  const paths = pluginPaths().views;
+  const removed = new Set<(typeof loaded)[number]>();
   for (const v of install.views ?? []) {
     if (!v.installed) continue;
-    const i = loaded.indexOf(v.path);
-    const view = i >= 0 ? views()[i] : undefined;
-    if (view?.remove) view.remove(v.installed, { dir, log });
-    else log(`보기를 불러오지 못해서 그 보기가 넣은 것은 빼지 못했어요: ${v.path}`);
+    const i = paths.indexOf(v.path);
+    const view = i >= 0 ? loaded[i] : v.package ? loaded.find(x => x.package === v.package) : undefined;
+    if (view?.remove) {
+      view.remove(v.installed, { dir, log });
+      removed.add(view);
+    } else log(`보기를 불러오지 못해서 그 보기가 넣은 것은 빼지 못했어요: ${v.path}`);
   }
+  removeAlways(removed);
   for (const [id, done] of Object.entries(install.tools ?? {})) removeTool(id, done);
   fs.rmSync(installFile(dir), { force: true });
   log('muwi setup으로 넣은 것을 뺐어요. 기록 폴더는 그대로 있어요.');

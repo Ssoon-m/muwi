@@ -22,6 +22,11 @@ import {
 } from "herdr";
 
 const SELECTED = "muwi.selected";
+/**
+ * 이 칸이 읽을 수 있는 muwi board 출력의 형식 판 (코어의 BOARD_VERSION과 같다). 더 새 형식은 뜻이 바뀌었을 수 있어 그리지 않고 알린다
+ * (muwi 명령만 새 판이다: 칸을 다시 넣지 않았다, 웹 보기 서버가 옛 판에 남았다). 옛 형식은 지금처럼 읽는다
+ */
+const BOARD_FORMAT = 2;
 /** 사람이(또는 따라가기가) 작업을 고른 때. 다른 칸이 계획 없는 세션의 빈 화면을 풀 때 본다 */
 const PICKED = "muwi.picked";
 /**
@@ -668,8 +673,12 @@ export default class Muwi extends View {
           this.oldBoard = Date.now();
           r = await runMuwi(args, { timeout: 20000 });
         }
-        if (r.code !== 0) throw new Error(r.stderr.trim() || `muwi exited with code ${r.code}`);
+        // 흉내 모듈(웹 보기)은 실행 결과에 그 화면에 맞는 안내를 붙여 준다 (실패: hint, 더 새 형식: newerHint)
+        if (r.code !== 0) throw Object.assign(new Error(r.stderr.trim() || `muwi exited with code ${r.code}`), typeof r.hint === "string" ? { hint: r.hint } : {});
         const data = JSON.parse(r.stdout);
+        if (typeof data.version === "number" && data.version > BOARD_FORMAT) {
+          throw Object.assign(new Error(`muwi is newer than this view (records format ${data.version}, this view reads up to ${BOARD_FORMAT}).`), typeof r.newerHint === "string" ? { hint: r.newerHint } : {});
+        }
         // 고른 작업이 없어졌으면 보는 중으로, 보는 중인 작업이 없어졌으면 보는 중을 비운다.
         // 읽는 사이 사람이 다른 작업을 골랐으면(보는 중이 바뀜) 그 선택을 지우지 않는다
         if (main && !data.selected && data.works.length) {
@@ -720,7 +729,8 @@ export default class Muwi extends View {
         // 아무도 고르지 않아 맨 위 작업을 보여 줄 때는 적지 않는다 (새 결과는 목록 위쪽에 오므로, 보지 않았는데 지워질 수 있다)
         const sel = data.selected;
         const chosen = this.picked ?? want;
-        if (sel?.unread && chosen && sel.work === chosen && this.variant() !== "list" && !checking()) this.markViewed(sel.work, cx);
+        // 칸이 보이지 않으면(창을 내렸다, 브라우저의 숨은 탭) 사람이 본 것이 아니다: 다시 보일 때 읽으며 적는다
+        if (sel?.unread && chosen && sel.work === chosen && this.variant() !== "list" && !checking() && appWindow()?.visible !== false) this.markViewed(sel.work, cx);
         // 그 작업의 터미널에 키보드가 있으면 그래프 칸이 무엇을 보여 주든 본 것으로 적는다 (목록 칸도)
         this.seenHere(cx);
         if (this.node && !data.selected?.nodes.some((n) => n.id === this.node)) {
@@ -729,6 +739,8 @@ export default class Muwi extends View {
         }
       } catch (e) {
         this.error = String(e?.message ?? e);
+        // 흉내 모듈(웹 보기)이 그 실패에 맞는 안내를 붙여 줄 수 있다
+        this.errorHint = typeof e?.hint === "string" ? e.hint : null;
       } finally {
         this.loading = false;
         this.lastLoad = Date.now();
@@ -1684,7 +1696,7 @@ export default class Muwi extends View {
     return v_flex().p(14).gap(6).text_size(12)
       .child(div().text_color(t.blocked).font_semibold().child("Couldn't read muwi records"))
       .child(div().text_color(t.muted).child(this.error ?? ""))
-      .child(div().text_color(t.dim).child("Run muwi setup in a terminal. It installs ~/.local/bin/muwi (muwi.cmd on Windows), which this pane uses, and saves the pane layout again."));
+      .child(div().text_color(t.dim).child(this.errorHint ?? "Run muwi setup in a terminal. It installs ~/.local/bin/muwi (muwi.cmd on Windows), which this pane uses, and saves the pane layout again."));
   }
 
   /**

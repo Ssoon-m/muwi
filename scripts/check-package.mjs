@@ -37,10 +37,11 @@ function packWith(folder, local) {
 
 const coreTgz = pack(build('core'));
 const graphTgz = pack(build('graph'));
+const webTgz = packWith('web', { '@muwi/core': coreTgz, '@muwi/graph': graphTgz });
 const herdrTermTgz = packWith('herdr', { '@muwi/core': coreTgz });
-const herdrTgz = packWith('herdr-app', { '@muwi/core': coreTgz, '@muwi/graph': graphTgz, '@muwi/herdr': herdrTermTgz });
+const herdrTgz = packWith('herdr-app', { '@muwi/core': coreTgz, '@muwi/graph': graphTgz, '@muwi/herdr': herdrTermTgz, '@muwi/web': webTgz });
 const orcaTermTgz = packWith('orca', { '@muwi/core': coreTgz });
-const orcaTgz = packWith('orca-app', { '@muwi/core': coreTgz, '@muwi/graph': graphTgz, '@muwi/orca': orcaTermTgz });
+const orcaTgz = packWith('orca-app', { '@muwi/core': coreTgz, '@muwi/graph': graphTgz, '@muwi/orca': orcaTermTgz, '@muwi/web': webTgz });
 
 // Orca 앱 대신 답하는 orca (이 컴퓨터의 Orca를 건드리지 않는다): 있다고 하고, 플러그인을 불러 달라고 하면 됐다고 한다
 const fakeOrca = path.join(tmp, 'fake-orca.cjs');
@@ -62,7 +63,7 @@ function installAlone(label, name, tgz, command = 'muwi') {
 function envFor(name) {
   const home = path.join(tmp, `${name}-home`);
   fs.mkdirSync(path.join(home, '.config', 'herdr-app', 'mods'), { recursive: true });
-  return { home, env: { ...process.env, HOME: home, USERPROFILE: home, MUWI_DIR: path.join(home, '.muwi'), MUWI_SESSION: 'check', MUWI_ORCA: fakeOrca } };
+  return { home, env: { ...process.env, HOME: home, USERPROFILE: home, MUWI_DIR: path.join(home, '.muwi'), MUWI_SESSION: 'check', MUWI_ORCA: fakeOrca, MUWI_WEB_PORT: '0' } };
 }
 
 function runner(env) {
@@ -113,6 +114,55 @@ function onlyAllowedTs(pkg) {
   assert.equal(fs.existsSync(wrapper), false);
 }
 
+// ---- @muwi/web만 깔았을 때: 코어와 그래프 칸(@muwi/graph)이 따라 들어오고, muwi web이 서버를 뒤에서 띄워 그래프 칸을 브라우저에 내놓는다
+{
+  const { pkg: web, bin } = installAlone('web', '@muwi/web', webTgz, 'muwi-web');
+  const core = path.join(web, 'node_modules', '@muwi', 'core');
+  const { home, env } = envFor('web');
+  const run = runner(env);
+  onlyAllowedTs(web);
+  onlyAllowedTs(core);
+  assert.equal(run(bin, ['--version']).trim(), version);
+  assert.match(run(bin, ['--help']), /muwi web/);
+  const muwi = (...args) => (WIN ? run(process.execPath, [path.join(web, 'bin', 'muwi.js'), ...args]) : run(bin, args));
+  muwi('plan', '--work', 'w', '--request', '확인', plan);
+  run(bin, ['setup']);
+  const setup = JSON.parse(fs.readFileSync(path.join(home, '.muwi', 'setup.json'), 'utf8'));
+  assert.equal(setup.views[0].path, path.join(fs.realpathSync(web), 'src', 'view.js'));
+  assert.equal(setup.terminals, undefined);
+  // 서버를 띄운다 (브라우저는 열지 않는다). 주소의 토큰으로 페이지·그래프 칸·board가 나오고, 토큰이 없으면 막는다
+  const said = run(bin, ['web', '--no-open']);
+  const url = said.match(/http:\/\/127\.0\.0\.1:\d+\/\?t=[\w-]+/)?.[0];
+  assert.ok(url, said);
+  const { origin, searchParams } = new URL(url);
+  const token = searchParams.get('t');
+  try {
+    assert.equal((await fetch(url)).status, 200);
+    assert.equal((await fetch(origin + '/')).status, 403);
+    const main = await (await fetch(`${origin}/main.js?t=${token}`)).text();
+    assert.doesNotMatch(main, /from\s*["'](gpui-kit|gpui-base|herdr)["']/);
+    // 그래프 칸과 같은 모양으로 부른다: Windows는 cmd.exe /d /c muwi.cmd …
+    const wrapper = path.join(home, '.local', 'bin', WIN ? 'muwi.cmd' : 'muwi');
+    const exec = args => {
+      const [command, argv] = WIN ? ['cmd.exe', ['/d', '/c', wrapper, ...args]] : [wrapper, args];
+      return fetch(`${origin}/api/exec`, { method: 'POST', headers: { 'x-muwi-token': token, 'content-type': 'application/json' }, body: JSON.stringify({ command, args: argv, cwd: null, timeout: 30000 }) });
+    };
+    const ran = await (await exec(['board'])).json();
+    assert.equal(ran.code, 0, JSON.stringify(ran));
+    assert.equal(JSON.parse(ran.stdout).selected.work, 'w');
+    // 빈칸이 든 인자도 그대로 간다 (Windows는 cmd를 거친다)
+    const titled = await (await exec(['title', 'w', '--', 'New title'])).json();
+    assert.equal(titled.code, 0, JSON.stringify(titled));
+    assert.match(muwi('status'), /New title/);
+    // 그래프 칸이 부르지 않는 명령은 실행하지 않는다
+    assert.equal((await exec(['setup', '--remove'])).status, 403);
+    assert.match(run(bin, ['web', '--status']), /떠 있어요/);
+  } finally {
+    assert.match(run(bin, ['web', 'stop']), /껐어요/);
+  }
+  run(bin, ['setup', '--remove']);
+}
+
 // ---- @muwi/herdr만 깔았을 때: 코어는 그 안에 따라 들어오고, setup이 Herdr 터미널 연결의 경로를 적어 둔다 (보기는 없다)
 {
   const { pkg, bin } = installAlone('herdr', '@muwi/herdr', herdrTermTgz);
@@ -154,9 +204,18 @@ function onlyAllowedTs(pkg) {
   const setup = JSON.parse(fs.readFileSync(path.join(home, '.muwi', 'setup.json'), 'utf8'));
   assert.deepEqual(setup.terminals.map(t => t.path), [path.join(fs.realpathSync(terminals), 'src', 'terminals.js')]);
   assert.equal(setup.views[0].path, path.join(fs.realpathSync(herdr), 'src', 'view.js'));
+  // 웹 보기(@muwi/web)도 함께 붙는다
+  assert.equal(setup.views[1].path, path.join(fs.realpathSync(path.join(herdr, 'node_modules', '@muwi', 'web')), 'src', 'view.js'));
+  assert.match(run(bin, ['--help']), /muwi web/);
   assert.ok(fs.existsSync(path.join(home, '.config', 'herdr-app', 'mods', 'muwi', 'main.js')));
   const wrapper = path.join(home, '.local', 'bin', WIN ? 'muwi.cmd' : 'muwi');
   assert.equal(JSON.parse(run(wrapper, ['board'])).selected.work, 'w');
+  // 웹 보기가 없던 판의 setup이 적은 setup.json(Herdr 앱 보기 하나)이어도 ~/.local/bin/muwi에 웹 보기가 붙고(Herdr 앱 보기가 함께 붙인다),
+  // 그 명령으로 한 setup(훅의 refreshSetup도 같다)이 웹 보기를 함께 적는다
+  fs.writeFileSync(path.join(home, '.muwi', 'setup.json'), JSON.stringify({ ...setup, views: [setup.views[0]] }));
+  assert.match(run(wrapper, ['web', '--status']), /떠 있지 않아요/);
+  run(wrapper, ['setup']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, '.muwi', 'setup.json'), 'utf8')).views.map(v => v.package), ['@muwi/herdr-app', '@muwi/web']);
   // 훅: 모든 도구가 들어오는 입구(tool.sh <도구>)가 지침을 돌려준다 (Windows는 Git Bash의 sh로)
   const start = run(SH, [path.join(core, 'hooks', 'tool.sh'), 'claude'], JSON.stringify({ session_id: 'c1', hook_event_name: 'SessionStart', source: 'startup' }));
   assert.match(JSON.parse(start).hookSpecificOutput.additionalContext, /작업 기록 \(muwi\)/);
@@ -229,6 +288,7 @@ function pluginStaged(home) {
   const setup = JSON.parse(fs.readFileSync(path.join(home, '.muwi', 'setup.json'), 'utf8'));
   assert.deepEqual(setup.terminals.map(t => t.path), [path.join(fs.realpathSync(terminals), 'src', 'terminals.js')]);
   assert.equal(setup.views[0].path, path.join(fs.realpathSync(app), 'src', 'view.js'));
+  assert.equal(setup.views[1].path, path.join(fs.realpathSync(path.join(app, 'node_modules', '@muwi', 'web')), 'src', 'view.js'));
   const plugin = pluginStaged(home);
   // setup이 건 muwi 명령 (Orca 패널의 워커가 부르는 것)으로 그래프 칸이 읽는 기록이 나온다
   const wrapper = path.join(home, '.local', 'bin', WIN ? 'muwi.cmd' : 'muwi');
@@ -239,7 +299,7 @@ function pluginStaged(home) {
   assert.equal(fs.existsSync(plugin), false);
 }
 
-// ---- @muwi/herdr-app과 @muwi/orca-app을 같은 자리에 깔았을 때: 명령이 겹치지 않고(muwi, muwi-orca), 어느 쪽으로 setup해도 두 연결과 두 보기가 함께 남는다
+// ---- @muwi/herdr-app과 @muwi/orca-app을 같은 자리에 깔았을 때: 명령이 겹치지 않고(muwi, muwi-orca), 어느 쪽으로 setup해도 두 연결과 두 보기가 함께 남는다. 둘 다 붙이는 웹 보기는 한 번만
 {
   const prefix = path.join(tmp, 'both-prefix');
   npm(['install', '-g', '--prefix', prefix, herdrTgz, orcaTgz, '--no-audit', '--no-fund', '--silent']);
@@ -249,12 +309,23 @@ function pluginStaged(home) {
   const owners = s => ({ terminals: s.terminals.map(t => path.basename(path.dirname(path.dirname(t.path)))), views: s.views.map(v => path.basename(path.dirname(path.dirname(v.path)))) });
   run(binIn(prefix, 'muwi'), ['setup']);
   run(binIn(prefix, 'muwi-orca'), ['setup']);
-  assert.deepEqual(owners(read()), { terminals: ['orca', 'herdr'], views: ['orca-app', 'herdr-app'] });
+  assert.deepEqual(owners(read()), { terminals: ['orca', 'herdr'], views: ['orca-app', 'web', 'herdr-app'] });
   assert.ok(fs.existsSync(path.join(home, '.config', 'herdr-app', 'mods', 'muwi', 'main.js')));
   pluginStaged(home);
   // Herdr 쪽 명령으로 다시 setup해도 Orca 것이 빠지지 않는다
   run(binIn(prefix, 'muwi'), ['setup']);
-  assert.deepEqual(owners(read()), { terminals: ['herdr', 'orca'], views: ['herdr-app', 'orca-app'] });
+  assert.deepEqual(owners(read()), { terminals: ['herdr', 'orca'], views: ['herdr-app', 'web', 'orca-app'] });
+  // 웹 보기는 두 패키지에 따로 들어 있다. setup.json에 적힌 사본(Orca 쪽)과 다른 쪽(Herdr 쪽) 명령으로 setup --remove해도 그 보기로 빼서 서버가 꺼진다
+  run(binIn(prefix, 'muwi-orca'), ['setup']);
+  assert.match(read().views.find(v => v.package === '@muwi/web').path, /orca-app/);
+  assert.match(run(binIn(prefix, 'muwi'), ['web', '--no-open']), /띄웠어요/);
+  const removed = run(binIn(prefix, 'muwi'), ['setup', '--remove']);
+  assert.doesNotMatch(removed, /불러오지 못해서/);
+  assert.match(removed, /웹 보기 서버는 1분 안에 꺼져요/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.muwi', '.web.json'), 'utf8')).pid, undefined);
+  assert.match(run(binIn(prefix, 'muwi'), ['web', 'stop']), /껐어요/);
+  // 아래는 두 패키지가 모두 setup된 상태에서 시작한다
+  run(binIn(prefix, 'muwi'), ['setup']);
   // Orca 쪽으로 마지막에 setup하고(명령과 훅이 @muwi/orca-app의 코어를 가리킨다) @muwi/orca-app을 지워도, 명령과 훅은 Herdr 쪽 코어로 돈다
   run(binIn(prefix, 'muwi-orca'), ['setup']);
   npm(['rm', '-g', '--prefix', prefix, '@muwi/orca-app', '--no-audit', '--no-fund', '--silent']);
@@ -269,4 +340,4 @@ function pluginStaged(home) {
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });
-console.log(`패키지 확인: @muwi/core·@muwi/graph·@muwi/herdr·@muwi/orca·@muwi/herdr-app·@muwi/orca-app ${version}을 하나씩, 그리고 Herdr·Orca 보기를 함께 npm i -g로 깔아서, npm이 건 명령으로 명령, 그래프 배치, setup, 훅, Claude Code 커넥터, Orca 플러그인이 돈다`);
+console.log(`패키지 확인: @muwi/core·@muwi/graph·@muwi/web·@muwi/herdr·@muwi/orca·@muwi/herdr-app·@muwi/orca-app ${version}을 하나씩, 그리고 Herdr·Orca 보기를 함께 npm i -g로 깔아서, npm이 건 명령으로 명령, 그래프 배치, setup, 훅, Claude Code 커넥터, Orca 플러그인, 웹 보기 서버가 돈다`);

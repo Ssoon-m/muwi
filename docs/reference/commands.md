@@ -4,7 +4,7 @@
 
 사용자가 직접 쓰는 명령은 [보기](#보기)와 [설치와 설정](#설치와-설정)입니다. 나머지는 AI가 일하면서 실행합니다. 사용자가 직접 실행해도 같은 방식으로 기록됩니다.
 
-명령은 모두 코어(`@muwi/core`)에 있습니다. 보기가 더하는 명령도 있습니다. Herdr 앱 보기(`@muwi/herdr-app`)는 `muwi open`과 `muwi layout`을 더합니다. 새 세션에 맡기는 명령(`muwi run` 등)은 터미널 연결(예: `@muwi/herdr`)이 붙어 있을 때 동작합니다. 붙어 있지 않으면 무엇이 필요한지 알립니다.
+명령은 모두 코어(`@muwi/core`)에 있습니다. 보기가 더하는 명령도 있습니다. Herdr 앱 보기(`@muwi/herdr-app`)는 `muwi open`과 `muwi layout`을, 웹 보기(`@muwi/web`. `@muwi/herdr-app`과 `@muwi/orca-app`에도 들어 있습니다)는 `muwi web`을 더합니다. 새 세션에 맡기는 명령(`muwi run` 등)은 터미널 연결(예: `@muwi/herdr`)이 붙어 있을 때 동작합니다. 붙어 있지 않으면 무엇이 필요한지 알립니다.
 
 어느 명령이든 `--help`를 붙이면 실행하지 않고 사용법만 보여 줍니다. 그 명령이 받지 않는 옵션을 주면 실행하지 않고 받는 옵션을 알려 줍니다. 이름이 비슷한 옵션이 있으면 그것도 알려 줍니다 (예: `--wrok` → `--work`).
 
@@ -53,6 +53,16 @@
 | `muwi layout --remove` | 원래 레이아웃으로 돌아가고 muwi가 만든 복제본을 지웁니다. 복제본을 손으로 고쳤으면 지우지 않습니다 |
 
 자세한 내용은 [설치와 설정](setup.md#herdr-앱-화면)에 있습니다.
+
+## 브라우저로 보기 (`@muwi/web`)
+
+| 명령 | 설명 |
+| --- | --- |
+| `muwi web [--no-open]` | 작업 목록과 그래프를 브라우저로 엽니다. 서버가 없으면 뒤에서 띄웁니다 (`127.0.0.1`에서만 열리고, 주소에 토큰이 붙습니다). `--no-open`이면 주소만 알려 줍니다 |
+| `muwi web --status` | 서버가 떠 있는지와 주소를 보여 줍니다 |
+| `muwi web stop` | 서버를 끕니다 |
+
+서버는 터미널을 닫아도 돌고, 주소(포트와 토큰)는 다시 띄워도 그대로입니다. 페이지는 `~/.local/bin/muwi`로 기록을 읽으므로 `muwi setup`을 먼저 해야 합니다. 페이지가 실행할 수 있는 명령은 그래프가 쓰는 것(`board`, `title`, `archive`, `unarchive`, `delete`, `restore`, `viewed`)뿐입니다. 자세한 내용은 [Using muwi in the browser](../guides/web.md)에 있습니다.
 
 ## 설치와 설정
 
@@ -202,11 +212,12 @@
 | `MUWI_WORK` | 없음 | 명령이 다룰 작업 이름입니다. `--work`와 같습니다 |
 | `MUWI_SESSION` | 그 도구의 세션 id (없으면 터미널) | 세션 이름을 직접 정합니다 |
 | `MUWI_TERMINALS` | `muwi setup`이 적어 둔 연결 | 터미널 연결 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 연결 앞에 붙습니다. `@muwi/herdr`·`@muwi/herdr-app`의 `muwi`는 Herdr 연결을, `@muwi/orca`·`@muwi/orca-app`의 `muwi-orca`는 Orca 연결을 앞에 붙입니다 |
-| `MUWI_VIEWS` | `muwi setup`이 적어 둔 보기 | 보기 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 보기 앞에 붙습니다. `@muwi/herdr-app`의 `muwi`는 Herdr 앱 보기를, `@muwi/orca-app`의 `muwi-orca`는 Orca 보기를 앞에 붙입니다 |
+| `MUWI_VIEWS` | `muwi setup`이 적어 둔 보기 | 보기 모듈의 경로들 (경로 구분자로 잇습니다). setup이 적어 둔 보기 앞에 붙습니다. `@muwi/herdr-app`의 `muwi`는 Herdr 앱 보기를, `@muwi/orca-app`의 `muwi-orca`는 Orca 보기를, `@muwi/web`의 `muwi-web`은 웹 보기를 앞에 붙입니다. 웹 보기는 Herdr·Orca 앱 보기가 함께 붙입니다 (보기의 `companions`) |
 | `MUWI_ORCA` | 찾은 `orca` 명령 | Orca 연결과 보기가 부를 `orca` 명령의 경로. 없으면 `$ORCA_CLI_COMMAND`, `$ORCA_CLI_BIN_DIR`, `PATH`의 `orca`(Linux는 `orca-ide`), macOS의 `/Applications/Orca.app`·`~/Applications/Orca.app` 순서로 찾습니다. 그래프 패널의 워커는 자기를 띄운 Orca 앱에 든 CLI를 먼저 쓰고, 찾은 것을 이 변수로 `muwi`에 넘깁니다 |
+| `MUWI_WEB_PORT` | 전에 쓴 포트, 처음이면 7387 | `muwi web`이 서버를 띄울 때 쓸 포트 (1부터 65535. 0은 비어 있는 아무 포트). 주면 그 포트로만 띄우고(쓰이고 있거나 쓸 수 없으면 떠 있는 서버를 그대로 두고 어느 쪽인지 알립니다) 그 뒤로 그 포트를 씁니다. 주지 않았는데 전에 쓴 포트를 다른 프로그램이 쓰고 있거나 쓸 수 없으면(1024 아래 포트, Windows가 예약해 둔 포트) 빈 포트로 띄우고 원하던 주소와 다르다고 알리며, 다음에 띄울 때 원래 포트를 먼저 해 봅니다. 떠 있는 서버가 새 판으로 옮기거나 다른 패키지의 서버로 바꿔 띄울 때는 그 서버의 포트를 그대로 씁니다 |
 | `MUWI_WAIT_POLL_MS` | `2000` | `muwi wait`가 기록을 다시 읽는 간격 (ms) |
 | `MUWI_NO_UPDATE_CHECK` | 없음 | `1`이면 새 버전 알림(대화 자리, 그래프 칸, 터미널)을 끕니다. [업데이트하기](setup.md#업데이트하기) |
 
 ## 내부 명령
 
-`muwi board [--work <작업>…] [--down] [--fit WxH] [--here <터미널>]`와 `muwi hook`은 보기와 훅이 쓰는 명령입니다. 직접 쓸 일이 없습니다. `muwi board`는 보기가 읽는 기록(작업 목록, 고른 작업의 노드와 그래프 좌표, 실제로 일어난 일(타임라인), 이어 하기에 쓸 사실, 최근 세션)을 JSON 한 벌로 냅니다. `--work`를 여러 번 주면 그 작업들의 그래프를 모두 `graphs`로 줍니다 (첫 작업이 고른 작업. 그래프 칸이 여러 작업을 나눠 그릴 때 씁니다). 터미널마다 지금 그 터미널을 쓰는 세션(`owners`)도 줍니다. 터미널 연결이 여럿이면(Herdr와 Orca를 함께 쓸 때) 그래프에 나오는 다른 앱의 터미널이 살아 있는지(`terminalStates`: alive, closed, unknown)도 줍니다. 보기는 `--here`에 자기 앱의 터미널 하나를 주고, 그 앱의 터미널은 빠집니다. 모양이 바뀌면 `version`이 올라갑니다. 기록은 바꾸지 않고, 휴지통에서 30일 지난 작업과 7일 동안 소식이 없는 서브에이전트 표시(기록 폴더의 `.subagents`)만 치웁니다.
+`muwi board [--work <작업>…] [--down] [--fit WxH] [--here <터미널> | --terminals]`와 `muwi hook`은 보기와 훅이 쓰는 명령입니다. 직접 쓸 일이 없습니다. `muwi board`는 보기가 읽는 기록(작업 목록, 고른 작업의 노드와 그래프 좌표, 실제로 일어난 일(타임라인), 이어 하기에 쓸 사실, 최근 세션)을 JSON 한 벌로 냅니다. `--work`를 여러 번 주면 그 작업들의 그래프를 모두 `graphs`로 줍니다 (첫 작업이 고른 작업. 그래프 칸이 여러 작업을 나눠 그릴 때 씁니다). 터미널마다 지금 그 터미널을 쓰는 세션(`owners`)도 줍니다. 터미널 연결이 여럿이면(Herdr와 Orca를 함께 쓸 때) 그래프에 나오는 다른 앱의 터미널이 살아 있는지(`terminalStates`: alive, closed, unknown)도 줍니다. 보기는 `--here`에 자기 앱의 터미널 하나를 주고, 그 앱의 터미널은 빠집니다. 볼 수 있는 터미널이 없는 보기(웹 보기)는 `--terminals`를 주어, 연결이 하나여도 그래프에 나오는 모든 터미널의 상태를 받습니다. 모양이 바뀌면 `version`이 올라갑니다. 기록은 바꾸지 않고, 휴지통에서 30일 지난 작업과 7일 동안 소식이 없는 서브에이전트 표시(기록 폴더의 `.subagents`)만 치웁니다.

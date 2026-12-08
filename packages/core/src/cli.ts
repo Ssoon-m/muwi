@@ -79,7 +79,7 @@ const HELP = `사용법: muwi <명령>
                                        -로 시작하는 제목은 앞에 --를 둔다 (muwi title <작업> -- "<새 제목>")
   muwi session                         이 세션이 붙어 있는 작업과 읽은 skill
   muwi guide                           기록 방법(지침)을 보여 준다. muwi가 업데이트되면 muwi 명령의 출력 끝에도 한 번 나온다
-  muwi board [--work <작업>] [--down] [--fit WxH] [--here <터미널>]   보기가 읽는 기록 (JSON)
+  muwi board [--work <작업>] [--down] [--fit WxH] [--here <터미널> | --terminals]   보기가 읽는 기록 (JSON)
 
   설치와 설정
   muwi setup                         터미널용 muwi 명령과, 붙은 터미널 연결·보기를 넣는다
@@ -1052,7 +1052,7 @@ const FLAGS: Record<string, string[]> = {
   show: ['work', 'json'],
   title: [],
   status: ['json', 'all'],
-  board: ['work', 'fit', 'down', 'here'],
+  board: ['work', 'fit', 'down', 'here', 'terminals'],
   run: ['work', 'show', 'down', 'name', 'agent', 'cwd'],
   wait: ['work', 'timeout'],
   peek: ['work', 'all'],

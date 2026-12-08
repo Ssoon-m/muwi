@@ -9,14 +9,14 @@ muwi가 무엇을 어디에 설치하는지, 설정으로 무엇을 바꿀 수 �
 | Node | 24 이상과 npm |
 | AI 도구 | Claude Code, Codex 등 커넥터가 있는 도구 ([다른 AI 도구에 넣기](#다른-ai-도구에-넣기)) |
 | 멀티플렉서 | 새 세션을 띄울 때 필요합니다. 지금 터미널 연결이 있는 것은 [Herdr](https://herdr.dev)(`@muwi/herdr`)와 [Orca](https://orca.dev)(`@muwi/orca`)입니다 |
-| [Herdr 앱](https://herdr.dev)이나 [Orca](https://orca.dev) | 그래프를 볼 때 필요합니다 (`@muwi/herdr-app`, `@muwi/orca-app`). Orca는 1.4.276 이상 |
+| [Herdr 앱](https://herdr.dev)이나 [Orca](https://orca.dev) | 앱 안에서 그래프를 볼 때 필요합니다 (`@muwi/herdr-app`, `@muwi/orca-app`). Orca는 1.4.276 이상. 브라우저로 볼 때(`muwi web`)는 필요 없습니다 |
 | Git for Windows | Windows에서만. AI 도구가 muwi 훅을 Git Bash의 `sh`로 실행합니다. [Windows에서 쓰기](#windows에서-쓰기)를 보세요 |
 
 PATH에 Node가 없는 곳(멀티플렉서가 띄우는 세션, 그래프 칸)에서는 muwi가 로그인 셸에 물어 Node를 찾고 `~/.cache/muwi/node`에 적어 둡니다. Node 버전을 바꿨다면 `muwi setup`을 다시 실행하세요. 캐시를 버리고 다시 찾습니다. 바꾼 Node에 muwi를 새로 깔았다면 [다른 자리에 새로 깔았을 때](#업데이트하기)를 보세요. 자세한 내용은 [문제 해결하기](../guides/troubleshooting.md#node-24-이상이-필요하다고-나올-때)에 있습니다.
 
 ## 설치하기
 
-muwi는 세 층으로 나뉩니다. 코어가 기록하고 판단하는 일을 모두 하고, 터미널 연결은 멀티플렉서와 이야기만 하고, 보기는 기록을 그리기만 합니다. 쓰는 앱에 맞는 패키지 하나를 까세요. 위 패키지는 아래 패키지를 함께 데려옵니다. Herdr 패키지와 코어는 `muwi`, Orca 패키지는 `muwi-orca` 명령을 내므로 Herdr용과 Orca용은 함께 깔 수 있습니다.
+muwi는 세 층으로 나뉩니다. 코어가 기록하고 판단하는 일을 모두 하고, 터미널 연결은 멀티플렉서와 이야기만 하고, 보기는 기록을 그리기만 합니다. 쓰는 앱에 맞는 패키지 하나를 까세요. 위 패키지는 아래 패키지를 함께 데려옵니다. Herdr 패키지와 코어는 `muwi`, Orca 패키지는 `muwi-orca`, 웹 패키지는 `muwi-web` 명령을 내므로 함께 깔 수 있습니다.
 
 | 패키지 | 들어 있는 것 |
 | --- | --- |
@@ -24,16 +24,18 @@ muwi는 세 층으로 나뉩니다. 코어가 기록하고 판단하는 일을 �
 | `@muwi/herdr` | `@muwi/core`의 모든 것에 더해 Herdr 터미널 연결: Herdr 터미널에 새 세션 띄우기, 세션이 살아 있는지 보기 |
 | `@muwi/orca-app` | `@muwi/orca`의 모든 것에 더해 Orca 보기: 오른쪽 사이드바의 그래프 패널 |
 | `@muwi/orca` | `@muwi/core`의 모든 것에 더해 Orca 터미널 연결: Orca 터미널에 새 세션 띄우기, 세션이 살아 있는지 보기 |
+| `@muwi/web` | `@muwi/core`의 모든 것에 더해 웹 보기: 브라우저로 보는 작업 목록과 그래프(`muwi web`). `@muwi/herdr-app`과 `@muwi/orca-app`에도 들어 있습니다 |
 | `@muwi/core` | 코어: 기록, 명령(새 세션에 맡기기 포함), 세션 상태 판정, 그래프 데이터와 배치, AI에게 주는 지침, 사용법 skill, AI 도구 커넥터 |
 
 ```sh
 npm i -g @muwi/herdr-app   # Herdr 앱에서 그래프로 볼 때
 npm i -g @muwi/herdr       # Herdr 터미널에서 새 세션에 맡기고, 그래프는 보지 않을 때
 npm i -g @muwi/orca-app    # Orca에서 그래프로 볼 때 (처음 setup은 muwi-orca setup)
+npm i -g @muwi/web         # Herdr나 Orca 없이 브라우저로 볼 때 (처음 setup은 muwi-web setup)
 npm i -g @muwi/core        # 기록만 쓸 때
 ```
 
-Orca에서 쓰는 방법과 Herdr와 함께 쓰는 방법은 [Using muwi in Orca](../guides/orca.md)에 있습니다. 다른 멀티플렉서를 쓰려면 그 멀티플렉서의 터미널 연결을 만들어 붙이면 됩니다. 규격은 [동작 원리](../how-it-works.md#터미널-연결과-보기)에 있습니다.
+Orca에서 쓰는 방법과 Herdr와 함께 쓰는 방법은 [Using muwi in Orca](../guides/orca.md)에, 브라우저로 보는 방법은 [Using muwi in the browser](../guides/web.md)에 있습니다. 다른 멀티플렉서를 쓰려면 그 멀티플렉서의 터미널 연결을 만들어 붙이면 됩니다. 규격은 [동작 원리](../how-it-works.md#터미널-연결과-보기)에 있습니다.
 
 ## muwi setup이 설치하는 것
 
@@ -205,7 +207,7 @@ Windows에서도 같은 방법으로 설치합니다. 다른 점은 이렇습니
 | --- | --- |
 | 훅 | AI 도구가 Git Bash의 `sh`로 실행합니다 (`sh ".../tool.sh" <도구>`). Git for Windows가 없으면 훅이 돌지 않아 진행이 기록되지 않습니다. 훅이 실패해도 작업은 막지 않습니다 |
 | AI 도구 안의 `muwi` 명령 | npm이 PATH에 건 `muwi`를 씁니다. npm이 만든 `muwi.cmd`(PowerShell·cmd)와 `muwi`(Git Bash)가 Node로 패키지의 명령을 실행합니다 |
-| 터미널용 명령 | `muwi setup`이 `%USERPROFILE%\.local\bin`에 `muwi`(Git Bash용)와 `muwi.cmd`(PowerShell·cmd용)를 넣습니다. 이 폴더가 PATH에 없으면 추가하세요 |
+| 터미널용 명령 | `muwi setup`이 `%USERPROFILE%\.local\bin`에 `muwi`(Git Bash용)와 `muwi.cmd`(PowerShell·cmd용)를 넣습니다. 이 폴더가 PATH에 없으면 추가하세요. cmd는 `muwi.cmd`를 시스템 코드 페이지로 읽으므로, 영문이 아닌 글자가 든 사용자 폴더 아래 경로는 `%USERPROFILE%`·`%APPDATA%`·`%LOCALAPPDATA%`로 적습니다 |
 | 그래프 칸 | `muwi.cmd`로 기록을 읽습니다 |
 | 줄바꿈 | 저장소의 `.gitattributes`가 스크립트를 LF로 받게 합니다. `core.autocrlf` 설정과 상관없이 Git Bash에서 깨지지 않습니다 |
 
@@ -218,7 +220,7 @@ muwi update            # 최신판으로 올리고 훅·그래프 칸·커넥터
 muwi update --check    # 새 판이 있는지만 본다
 ```
 
-`muwi update`는 지금 `muwi`가 깔린 자리(같은 Node의 npm 전역 자리)에 깐 패키지(`@muwi/herdr-app`, `@muwi/orca-app`, `@muwi/herdr`, `@muwi/orca`, `@muwi/core` 중 깐 것. Herdr용과 Orca용을 함께 깔았으면 둘 다)의 최신판을 받고, 전에 `muwi setup`을 했으면 새 판으로 setup을 다시 해서 터미널용 명령, 훅, 그래프 칸, 커넥터를 맞춥니다. 훅 입구가 바뀐 판도 이걸로 맞춰집니다. AI에게 "muwi 업데이트해 줘"라고 해도 됩니다. 직접 받으려면 `npm i -g @muwi/herdr-app@latest` 뒤 `muwi setup`을 실행하세요.
+`muwi update`는 지금 `muwi`가 깔린 자리(같은 Node의 npm 전역 자리)에 깐 패키지(`@muwi/herdr-app`, `@muwi/orca-app`, `@muwi/web`, `@muwi/herdr`, `@muwi/orca`, `@muwi/core` 중 깐 것. Herdr용과 Orca용을 함께 깔았으면 둘 다)의 최신판을 받고, 전에 `muwi setup`을 했으면 새 판으로 setup을 다시 해서 터미널용 명령, 훅, 그래프 칸, 커넥터를 맞춥니다. 훅 입구가 바뀐 판도 이걸로 맞춰집니다. AI에게 "muwi 업데이트해 줘"라고 해도 됩니다. 직접 받으려면 `npm i -g @muwi/herdr-app@latest` 뒤 `muwi setup`을 실행하세요. Herdr용과 Orca용을 함께 깔았는데 한쪽만 직접 받았으면 받은 패키지의 setup(`muwi setup`이나 `muwi-orca setup`)을 실행하세요. `~/.local/bin/muwi`와 훅은 setup이 맨 앞에 적은 패키지의 코어로 돌아서, 옛 코어가 앞에 있으면 새 판이 더한 명령(예: `muwi web`)을 모릅니다.
 
 새 버전이 나오면 세 곳에서 알려 줍니다.
 
@@ -249,11 +251,11 @@ muwi 0.10.0이 나왔어요 (지금 0.9.0). 업데이트: muwi update · 바뀐 
 
 ## 제거하기
 
-`muwi setup --remove`를 먼저 실행하세요. 패키지를 먼저 지우면 `muwi` 명령을 쓸 수 없습니다. 커넥터, 터미널용 명령, 그래프 칸과 Orca 그래프 패널을 빼고, `muwi layout`으로 화면을 바꿔 뒀으면 원래 레이아웃으로 되돌립니다.
+`muwi setup --remove`를 먼저 실행하세요. 패키지를 먼저 지우면 `muwi` 명령을 쓸 수 없습니다. 커넥터, 터미널용 명령, 그래프 칸과 Orca 그래프 패널을 빼고, 웹 보기 서버는 1분 안에 스스로 꺼지게 하고, `muwi layout`으로 화면을 바꿔 뒀으면 원래 레이아웃으로 되돌립니다.
 
 ```sh
 muwi setup --remove
-npm rm -g @muwi/herdr-app   # 다른 패키지를 깔았으면 그 패키지 (@muwi/orca-app, @muwi/herdr, @muwi/orca, @muwi/core)
+npm rm -g @muwi/herdr-app   # 다른 패키지를 깔았으면 그 패키지 (@muwi/orca-app, @muwi/web, @muwi/herdr, @muwi/orca, @muwi/core)
 ```
 
 기록(`~/.muwi/`)과 Node 경로 캐시(`~/.cache/muwi/`)는 남습니다. 필요 없으면 폴더를 지우세요.

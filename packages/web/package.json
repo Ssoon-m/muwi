@@ -1,0 +1,32 @@
+{
+  "name": "@muwi/web",
+  "version": "0.18.0",
+  "description": "muwi in the browser: the task graph from any terminal, served on this computer only (muwi web)",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "muwi-web": "bin/muwi.js"
+  },
+  "exports": {
+    "./view": "./src/view.ts",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@muwi/core": "workspace:*",
+    "@muwi/graph": "workspace:*"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ssoon-m/muwi.git",
+    "directory": "packages/web"
+  },
+  "scripts": {
+    "test": "node --test \"tests/*.test.ts\""
+  }
+}

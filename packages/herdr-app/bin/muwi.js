@@ -13,5 +13,6 @@ const view = pick(path.resolve(import.meta.dirname, '..', 'src'), 'view');
 // 이 패키지의 것을 앞에 둔다 (이미 준 것이 있으면 뒤에 붙는다. 같은 패키지의 것은 코어가 한 번만 붙인다)
 const first = (mine, given) => [mine, given].filter(Boolean).join(path.delimiter);
 if (terminals) process.env.MUWI_TERMINALS = first(terminals, process.env.MUWI_TERMINALS);
+// 웹 보기(@muwi/web)는 이 보기가 함께 붙인다 (companions: ~/.local/bin/muwi와 훅으로 불러도 붙는다)
 if (view) process.env.MUWI_VIEWS = first(view, process.env.MUWI_VIEWS);
 await import('@muwi/core/cli');

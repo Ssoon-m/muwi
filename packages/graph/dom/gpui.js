@@ -1,5 +1,6 @@
-// GPUI 흉내: Herdr 앱의 gpui-kit·gpui-base 모듈에서 그래프 칸(main.js)이 쓰는 것을 Orca 패널의 DOM 위에 다시 만든다.
-// main.js는 고치지 않고 그대로 돈다 (stagePlugin이 main.js의 import를 이 파일로 바꿔 넣는다).
+// GPUI 흉내: Herdr 앱의 gpui-kit·gpui-base 모듈에서 그래프 칸(main.js)이 쓰는 것을 HTML(DOM) 위에 다시 만든다.
+// Orca 패널(@muwi/orca-app)과 웹 보기(@muwi/web)가 쓴다. 색과 글꼴은 --orca-* CSS 변수를 읽고, 없으면 기본값을 쓴다 (웹 보기는 그 변수를 스스로 채운다).
+// main.js는 고치지 않고 그대로 돈다 (forDom이 main.js의 import를 이 파일로 바꿔 넣는다).
 //   요소: div·h_flex·v_flex·svg·image·Input, window.paint_path. 이어 부르는 메서드가 스타일과 처리기를 모은다
 //   배치: GPUI(Taffy)에 맞춘다. div는 block, h_flex는 가로 flex(세로 가운데), v_flex는 세로 flex. 숫자는 px.
 //         모든 요소가 relative라 absolute 자식은 바로 위 요소에 붙는다. 크기는 테두리까지 (border-box). 글 모양(색, 크기, 굵기)은 자식이 물려받는다
@@ -673,7 +674,7 @@ function writeClipboard(text) {
   }
 }
 
-/** 주소를 기본 브라우저로 연다 (Orca가 연다. 패널은 네트워크를 쓰지 못한다) */
+/** 주소를 기본 브라우저로 연다 (Orca 패널은 네트워크를 쓰지 못해서 Orca가 연다. 웹 보기는 새 탭으로) */
 function openUrl(url) {
   const host = globalThis.orca?.host;
   if (host?.call) host.call("shell.openExternal", { url: String(url) }).catch((e) => console.error(e));

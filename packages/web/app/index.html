@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>muwi · Task graph</title>
+    <link rel="icon" href="data:," />
+    <style>
+      /* gpui.js(그래프 칸을 HTML에 그리는 흉내)가 읽는 색. Orca 패널에서는 Orca가 채우고, 웹 보기는 여기서 채운다 (herdr.js의 theme과 같은 값) */
+      :root { --orca-background: #ffffff; --orca-foreground: #1f2328; --orca-border: #d8dde3; --orca-input: #c9ced6; --orca-popover: #ffffff; --orca-popover-foreground: #1f2328; --orca-muted-foreground: #636c76; --orca-ring: #2563eb; }
+      @media (prefers-color-scheme: dark) {
+        :root { --orca-background: #1b1d22; --orca-foreground: #e6e8eb; --orca-border: #30343b; --orca-input: #3b4048; --orca-popover: #23262c; --orca-popover-foreground: #e6e8eb; --orca-muted-foreground: #9aa1ab; --orca-ring: #4c8dff; }
+      }
+      html, body { margin: 0; height: 100%; overflow: hidden; }
+      body { background: var(--orca-background); color: var(--orca-foreground); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 12px; }
+      #root { position: absolute; inset: 0; display: flex; flex-direction: column; }
+      #boot-error { padding: 12px; white-space: pre-wrap; color: #e5534b; }
+      #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(520px, calc(100vw - 32px)); padding: 8px 12px; border-radius: 8px;
+        border: 1px solid var(--orca-border); background: var(--orca-popover); color: var(--orca-popover-foreground); box-shadow: 0 6px 20px #0003; font-size: 12px; line-height: 1.45;
+        white-space: pre-wrap; overflow-wrap: anywhere; z-index: 2147483646; opacity: 0; pointer-events: none; transition: opacity .15s; }
+      #toast.shown { opacity: 1; pointer-events: auto; }
+      #toast b { display: block; margin-bottom: 2px; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script type="module">
+      // 페이지 입구. boot.js를 받지 못하면(서버가 다시 뜨거나 새 판으로 옮기는 순간) 서버가 다시 답할 때 다시 불러온다 (boot.js 안의 다시 불러오기는 boot.js를 받아야 돈다).
+      // 이 스크립트는 서버가 CSP에 적는 해시로만 돈다 (서버가 이 파일을 읽을 때 구한다). 다시 불러온 횟수는 boot.js와 함께 센다
+      import("./boot.js").catch(async () => {
+        const key = "muwi.bootReloads";
+        let tries = 3;
+        try {
+          tries = Number(sessionStorage.getItem(key) ?? 0);
+        } catch {}
+        if (tries >= 3) return;
+        const token = new URL(location.href).searchParams.get("t") ?? "";
+        for (let wait = 1000; ; wait = Math.min(wait * 2, 5000)) {
+          await new Promise((resolve) => setTimeout(resolve, wait));
+          try {
+            const r = await fetch("/api/hello", { headers: { "x-muwi-token": token }, cache: "no-store" });
+            if (r.ok) {
+              try {
+                sessionStorage.setItem(key, String(tries + 1));
+              } catch {}
+              location.reload();
+              return;
+            }
+            if (r.status < 500) return;
+          } catch {}
+        }
+      });
+    </script>
+  </body>
+</html>

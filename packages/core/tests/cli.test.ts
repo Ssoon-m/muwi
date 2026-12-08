@@ -989,6 +989,22 @@ test('적어 둔 보기를 불러오지 못할 때: 업데이트 뒤에 다시 �
   assert.match(removed.out, /보기를 불러오지 못해서 그 보기가 넣은 것은 빼지 못했어요: .*no.such.view\.ts/);
 });
 
+test('적어 둔 보기와 다른 사본을 불러와도(두 패키지가 같은 보기를 가질 때) setup --remove는 그 보기로 뺀다', () => {
+  const { dir, muwi } = bench();
+  assert.equal(muwi(['setup'], { env: { MUWI_VIEWS: FAKE_VIEW } }).code, 0);
+  const setupFile = path.join(dir, 'setup.json');
+  const mod = path.join(dir, 'fixture-mod');
+  assert.ok(fs.existsSync(mod));
+  // 적어 둔 것은 다른 패키지 안의 사본이다. 이 명령은 제 사본(MUWI_VIEWS)을 먼저 불러와서, 같은 패키지인 적어 둔 사본은 건너뛴다
+  const saved = JSON.parse(fs.readFileSync(setupFile, 'utf8'));
+  fs.writeFileSync(setupFile, JSON.stringify({ ...saved, views: [{ path: '/other/package/view.ts', package: '@muwi/fake-view', installed: { mod } }] }));
+  const removed = muwi(['setup', '--remove'], { env: { MUWI_VIEWS: FAKE_VIEW } });
+  assert.equal(removed.code, 0, removed.err);
+  assert.match(removed.out, /시험 보기 칸을 뺐어요/);
+  assert.doesNotMatch(removed.out, /불러오지 못해서/);
+  assert.ok(!fs.existsSync(mod));
+});
+
 test('setup.json이 깨져도 명령과 훅은 돈다 (훅은 지침을 준다). muwi setup은 새로 적는다', () => {
   const { dir, muwi } = bench();
   const setupFile = path.join(dir, 'setup.json');

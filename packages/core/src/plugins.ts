@@ -74,6 +74,16 @@ export type View = {
   setup?(o: { root: string; dir: string; env: NodeJS.ProcessEnv; log: (line: string) => void; report?: boolean }): ViewInstall | null;
   /** muwi setup --remove: setup이 넣은 것을 뺀다 */
   remove?(installed: ViewInstall, o: { dir: string; log: (line: string) => void }): void;
+  /**
+   * setup.json에 이 보기가 적혀 있지 않아도 setup --remove에서 remove를 부른다 (installed는 빈 값).
+   * 이 보기가 없던 판에서 올리고 setup을 다시 하지 않았어도 뺄 것이 있는 보기 (웹 보기: 뒤에서 도는 서버)
+   */
+  removeAlways?: boolean;
+  /**
+   * 이 보기와 함께 붙일 보기 모듈의 경로들 (Herdr·Orca 앱 보기가 웹 보기를 붙인다). 이 보기를 불러올 때마다 바로 뒤에 불러오므로
+   * 어느 명령(패키지의 muwi, ~/.local/bin/muwi, 훅)으로 불러도 함께 붙고, setup이 함께 적는다
+   */
+  companions?: string[];
 };
 
 /** 불러오지 못한 모듈과 그 까닭 */
@@ -275,11 +285,17 @@ export async function loadPlugins(dir: string, env: NodeJS.ProcessEnv = process.
   if (termSpecs.length) setTerminals(terms.map(t => t.terminals), terms.map(t => t.from));
   const viewSpecs = [...specList(env.MUWI_VIEWS), ...(saved?.views ?? []).map(v => v.path)];
   const loaded: { view: View; from: string | null }[] = [];
-  for (const spec of viewSpecs) {
+  for (let i = 0; i < viewSpecs.length; i++) {
+    const spec = viewSpecs[i];
     if (tried.has(path.resolve(spec))) continue;
     tried.add(path.resolve(spec));
     const got = await importModule(spec, m => typeof m?.name === 'string');
-    if (got.ok && !loaded.some(v => samePlugin(v.view, got.value as View))) loaded.push({ view: got.value as View, from: got.file });
+    if (!got.ok || loaded.some(v => samePlugin(v.view, got.value as View))) continue;
+    const view = got.value as View;
+    loaded.push({ view, from: got.file });
+    // 함께 붙일 보기는 바로 뒤에 불러온다 (setup.json에 적혀 있지 않아도 붙는다. 이미 붙은 패키지의 것은 위에서 건너뛴다)
+    const extra = Array.isArray(view.companions) ? view.companions.filter((x): x is string => typeof x === 'string' && Boolean(x)) : [];
+    viewSpecs.splice(i + 1, 0, ...extra);
   }
   if (viewSpecs.length) viewsNow = loaded;
 }

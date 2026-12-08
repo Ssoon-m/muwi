@@ -5,12 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  binNames, coreRoots, hookLauncher, installBlock, instructionText, newerElsewhere, readInstall, refreshSetup, removeBlock, removeHooks,
+  binNames, cmdWrapper, coreRoots, hookLauncher, installBlock, instructionText, newerElsewhere, readInstall, refreshSetup, removeBlock, removeHooks,
   olderThan, removeSetup, runSetup, uninstallBlock, upsertBlock,
 } from '../src/setup.ts';
 import { installHooks, mergeHooks, uninstallHooks } from '../src/connectors/claude.ts';
 import { toolCommand } from '../src/connectors/settings-hooks.ts';
-import { setTerminals, setViews, type Terminals } from '../src/plugins.ts';
+import { setTerminals, setViews, type Terminals, type View } from '../src/plugins.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 /** sh 래퍼는 Windows에서도 슬래시 경로로 적는다 (Git Bash가 읽기 쉽게) */
@@ -243,6 +243,25 @@ test('muwi setup (Windows): PowerShell·cmd에서 쓸 muwi.cmd를 넣고, 뺄 �
   assert.ok(text.includes('if not exist "%MUWI_NODE%" set "MUWI_NODE=node"'));
   assert.ok(text.includes(`if exist "${path.join(ROOT, 'src', 'cli.ts')}" set "MUWI_CLI=${path.join(ROOT, 'src', 'cli.ts')}"`));
   assert.ok(text.includes('"%MUWI_NODE%" "%MUWI_CLI%" %*'));
+  assert.ok(text.includes('setlocal DisableDelayedExpansion\r\n'));
+  // 배치 파일은 홀로 선 %를 지운다: 경로의 %는 %%로 적는다 (사용자 폴더 이름에 %가 있을 수 있다)
+  const odd = cmdWrapper(['C:\\Users\\100%Fun\\pkg'], 'C:\\Users\\100%Fun\\node.exe');
+  assert.ok(odd.includes('set "MUWI_NODE=C:\\Users\\100%%Fun\\node.exe"'));
+  assert.ok(odd.includes('if exist "C:\\Users\\100%%Fun\\pkg'));
+  assert.ok(odd.includes('set "MUWI_CLI=C:\\Users\\100%%Fun\\pkg'));
+  // cmd는 배치 파일을 콘솔 코드 페이지(한국어 Windows는 949)로 읽는다: 한글 같은 글자가 든 사용자 폴더 아래 경로는 그 앞부분을 환경 변수로 적는다
+  const user = 'C:\\Users\\홍길동';
+  const env = { USERPROFILE: user, APPDATA: `${user}\\AppData\\Roaming`, LOCALAPPDATA: `${user}\\AppData\\Local\\` };
+  const korean = cmdWrapper([`${user}\\AppData\\Roaming\\npm\\node_modules\\@muwi\\core`, 'D:\\tools\\muwi'], `${user.toUpperCase()}\\AppData\\Local\\nvm\\100%\\node.exe`, env);
+  assert.ok(korean.includes('set "MUWI_NODE=%LOCALAPPDATA%\\nvm\\100%%\\node.exe"'), korean);
+  assert.ok(korean.includes('if exist "%APPDATA%\\npm\\node_modules\\@muwi\\core'), korean);
+  assert.ok(korean.includes('set "MUWI_CLI=%APPDATA%\\npm\\node_modules\\@muwi\\core'), korean);
+  assert.ok(korean.includes('if exist "D:\\tools\\muwi'), korean);
+  assert.equal(/[^\x00-\x7f]/.test(korean), false);
+  // 사용자 폴더 밖이거나 이름이 겹치기만 하는 폴더는 그대로 적는다
+  const outside = cmdWrapper([`${user}2\\pkg`], 'C:\\Program Files\\nodejs\\node.exe', env);
+  assert.ok(outside.includes(`if exist "${user}2\\pkg`), outside);
+  assert.ok(outside.includes('set "MUWI_NODE=C:\\Program Files\\nodejs\\node.exe"'), outside);
   // Git Bash에서 쓸 sh 래퍼도 넣는다. 경로는 슬래시로 적는다
   assert.ok(fs.readFileSync(path.join(h.dir, '.local', 'bin', 'muwi'), 'utf8').includes(`for root in "${posix(ROOT)}"`));
   if (process.platform === 'win32') {
@@ -436,5 +455,39 @@ test('Windows: 다른 자리의 muwi.cmd는 그 이름을 bin에 거는 패키�
     assert.deepEqual(newerElsewhere('0.17.0', env, 'win32', ['muwi', 'muwi-orca']), { bin: path.join(tmp, 'muwi-orca.cmd'), version: '0.19.0' });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('setup --remove: 늘 빼는 보기(removeAlways)는 setup.json에 적혀 있지 않아도(setup.json이 없어도) 부르고, 적혀 있으면 적힌 것으로 한 번만 부른다', () => {
+  const h = home();
+  const calls: string[] = [];
+  const view = (name: string, removeAlways?: true): View => ({
+    name,
+    setup: () => ({ server: name }),
+    remove: installed => void calls.push(`${name} ${JSON.stringify(installed)}`),
+    ...(removeAlways ? { removeAlways } : {}),
+  });
+  const froms = [path.join(h.dir, 'pkg', 'web.js'), path.join(h.dir, 'pkg', 'plain.js')];
+  try {
+    // setup.json이 없어도(지웠거나 깨졌다) 늘 빼는 보기는 부른다 (뒤에서 도는 서버를 끈다)
+    setViews([view('web', true), view('plain')], froms);
+    const said: string[] = [];
+    removeSetup(h.records, line => said.push(line));
+    assert.deepEqual(calls, ['web {}']);
+    assert.match(said.join('\n'), /넣은 것이 없어요/);
+    calls.length = 0;
+    // 그 보기들이 없던 판에서 setup을 했다 (setup.json에 보기가 없다)
+    setViews([]);
+    runSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env });
+    setViews([view('web', true), view('plain')], froms);
+    removeSetup(h.records);
+    assert.deepEqual(calls, ['web {}']);
+    calls.length = 0;
+    runSetup({ root: ROOT, version: '0.1.0', dir: h.records, env: h.env });
+    removeSetup(h.records);
+    assert.deepEqual(calls.sort(), ['plain {"server":"plain"}', 'web {"server":"web"}']);
+  } finally {
+    setViews([]);
+    fs.rmSync(h.dir, { recursive: true, force: true });
   }
 });

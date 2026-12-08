@@ -1,12 +1,12 @@
-// Orca 패널의 GPUI 흉내 (app/muwi/gpui.js). 화면 없이 요소가 모으는 스타일·자식, 경로, 키 이름, 자식 맞추기만 본다
+// HTML 화면용 GPUI 흉내 (dom/gpui.js, Orca 패널과 웹 보기가 쓴다). 화면 없이 요소가 모으는 스타일·자식, 경로, 키 이름, 자식 맞추기만 본다
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { asset, div, h_flex, image, Input, InputState, keyName, keystroke, length, matchChildren, paint_path, PathBuilder, svg, v_flex } from '../app/muwi/gpui.js';
+import { asset, div, h_flex, image, Input, InputState, keyName, keystroke, length, matchChildren, paint_path, PathBuilder, svg, v_flex } from '../dom/gpui.js';
 
-const MAIN = fileURLToPath(import.meta.resolve('@muwi/graph/ui/main.js'));
+const MAIN = path.resolve(import.meta.dirname, '..', 'ui', 'main.js');
 
 test('길이: 숫자는 px, 글은 그대로, 숫자가 아니면 두지 않는다', () => {
   assert.equal(length(12), '12px');
@@ -187,4 +187,15 @@ test('자식 맞추기: id는 id로, id 없는 것은 같은 종류끼리 자리
   assert.deepEqual(matchChildren([{ kind: 'div', key: 'x' }, { kind: 'icon', key: null }], [{ kind: 'input', key: 'x' }, { kind: 'div', key: null }]), [-1, -1]);
   // 같은 id가 둘이면 하나만 쓴다
   assert.deepEqual(matchChildren([{ kind: 'div', key: 'x' }, { kind: 'div', key: 'x' }], [{ kind: 'div', key: 'x' }, { kind: 'div', key: 'x' }]), [0, -1]);
+});
+
+test('main.js가 읽을 수 있는 board 형식 판(BOARD_FORMAT)은 코어의 BOARD_VERSION과 같고, 더 새 형식은 그리지 않고 알린다', () => {
+  const main = fs.readFileSync(MAIN, 'utf8');
+  const board = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'core', 'src', 'board.ts'), 'utf8');
+  const format = /const BOARD_FORMAT = (\d+);/.exec(main)?.[1];
+  assert.ok(format, 'main.js에 BOARD_FORMAT이 없다');
+  assert.equal(format, /export const BOARD_VERSION = (\d+);/.exec(board)?.[1]);
+  assert.match(main, /data\.version > BOARD_FORMAT/);
+  // 그 오류에는 흉내 모듈이 준 형식 안내(newerHint)를 붙인다 (실패 안내 hint가 아니다)
+  assert.match(main, /r\.newerHint/);
 });
