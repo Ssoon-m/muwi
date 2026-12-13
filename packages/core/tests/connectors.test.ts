@@ -184,6 +184,13 @@ test('muwi hook --from <도구>: 그 도구의 형식으로 읽고 답한다 (�
   // Antigravity CLI: 입력에 사건 이름이 없어 명령이 알려 준다. 볼 일이 없어도 빈 JSON을 낸다
   assert.equal(run(['--from', 'antigravity-cli', '--event', 'SessionStart'], { conversationId: 'c' }).stdout.trim(), '{}');
   assert.equal(run(['--from', 'antigravity-cli', '--event', 'PostToolUse'], { conversationId: 'c', toolCall: { name: 'view_file', args: { AbsolutePath: '/x/a.md' } } }).stdout.trim(), '{}');
+  assert.equal(run(['--from', 'antigravity-cli', '--event', 'PostToolUse'], { conversationId: 'c', toolCall: { name: 'read_file', args: { Path: '/x/skills/review/SKILL.md' } } }).stdout.trim(), '{}');
+  // Antigravity CLI read_file (Path) is recognized as skill-read and wired in hooks.json matcher
+  assert.equal(adapterOf('antigravity-cli')!.from({ hook_event_name: 'PostToolUse', conversationId: 's1', toolCall: { name: 'read_file', args: { Path: '/home/.gemini/config/skills/muwi/SKILL.md' } } }, 'record', {})?.kind, 'skill-read');
+  const agyHome = tmp('agy');
+  const agyWired = adapterOf('antigravity-cli')!.install({ root: ROOT, hook: '/h', home: agyHome, env: {}, platform: 'darwin' });
+  const agyHooks = JSON.parse(fs.readFileSync(agyWired.settings![0], 'utf8'));
+  assert.equal(agyHooks.muwi.PostToolUse[0].matcher, '^(view_file|read_file)$');
   // 0.5.x의 훅 설정이 부르던 갈래(계획 없이 고칠 때 알림)는 조용히 지나간다: 막지 않는다
   const old = run(['nudge', '--from', 'mastracode'], EDITS.mastracode);
   assert.deepEqual([old.status, old.stdout, old.stderr], [0, '', '']);

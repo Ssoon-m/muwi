@@ -491,3 +491,30 @@ test('setup --remove: 늘 빼는 보기(removeAlways)는 setup.json에 적혀 �
     fs.rmSync(h.dir, { recursive: true, force: true });
   }
 });
+
+test('muwi setup reports other installed-but-unconfigured AI tools and muwi board exposes setupTools and tools', () => {
+  const h = home();
+  const CLI = path.join(ROOT, 'src', 'cli.ts');
+  const env = { ...h.env, PATH: process.env.PATH, MUWI_DIR: h.records };
+  const run = (args: string[]) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env });
+  try {
+    fs.mkdirSync(path.join(h.dir, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(h.dir, '.gemini', 'config'), { recursive: true });
+    // Setting up only claude warns that antigravity-cli is also installed without muwi
+    const onlyClaude = run(['setup', '--tool', 'claude']);
+    assert.equal(onlyClaude.status, 0, onlyClaude.stderr);
+    assert.match(onlyClaude.stdout, /커넥터를 아직 넣지 않은 AI 도구가 있어요:.*antigravity-cli/);
+    // muwi board exposes setupTools and known tools for views
+    const board1 = JSON.parse(run(['board']).stdout);
+    assert.deepEqual(board1.setupTools, ['claude']);
+    assert.ok(board1.tools.some((t: any) => t.id === 'antigravity-cli' && t.command === 'agy'));
+    // Running setup --all connects antigravity-cli and clears the hint
+    const all = run(['setup', '--all']);
+    assert.equal(all.status, 0, all.stderr);
+    assert.doesNotMatch(all.stdout, /커넥터를 아직 넣지 않은 AI 도구가 있어요/);
+    const board2 = JSON.parse(run(['board']).stdout);
+    assert.deepEqual(board2.setupTools.sort(), ['antigravity-cli', 'claude', 'gemini']);
+  } finally {
+    fs.rmSync(h.dir, { recursive: true, force: true });
+  }
+});

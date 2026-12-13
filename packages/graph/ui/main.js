@@ -12,7 +12,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { Input, InputState, v_flex, h_flex } from "gpui-base";
 import { earlyChip, earlyLine, fitChips, redoChip, redoLine, skippedEdge } from "./cards.js";
-import { cmdUnsafe, newTitle, refOf } from "./refs.js";
+import { cmdUnsafe, newTitle, refOf, unconfiguredTool } from "./refs.js";
 import { LANE, justShelved, laneTargets, layoutLanes, togglePin } from "./lanes.js";
 import { claimSeen, seenWorks, talksOf } from "./seen.js";
 import { inBox, keepHover, markUnder, markWidth, MIN_BAR, STEP, timelineLayout } from "./timeline.js";
@@ -1559,6 +1559,7 @@ export default class Muwi extends View {
     // 맨 위 제목 줄에서 고치는 중인 제목 (실패하면 둘째 줄에 이유)
     const edit = view ? this.editAt(view.work, "head") : null;
     const headErr = edit?.error ?? (view && this.renameError?.work === view.work ? this.renameError.text : null);
+    const unconfigured = !view && this.planless ? this.planlessTool() : null;
     const legend = (text, color) => h_flex().gap(5).items_center()
       .child(div().size(8).rounded_full().bg(color))
       .child(div().text_size(10.5).text_color(t.dim).child(text));
@@ -1571,14 +1572,15 @@ export default class Muwi extends View {
             ? el.child(div().flex_1().min_w(0).max_w(560).child(this.renameField(edit, 13, 24)))
             : this.watchBusy(el, edit)
               .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(edit ? t.dim : t.foreground)
-                .child(edit ? edit.next : view ? this.shownTitle(view) : this.planless ? "Session without a plan" : "Task graph"))))
+                .child(edit ? edit.next : view ? this.shownTitle(view) : unconfigured ? `muwi isn't set up for ${unconfigured.name}` : this.planless ? "Session without a plan" : "Task graph"))))
           .when(Boolean(view), (el) => el.child(this.pill(t, STATE_NAME[view.state] ?? view.state, c[view.state] ?? t.muted)))
           // ✎는 상태 배지 뒤에 둔다 (마우스를 올릴 때 배지가 밀리지 않게)
           .when(Boolean(view) && !edit && (this.hoverHead || checking()), (el) => el.child(this.renameButton(t, view, "head", 18))))
         .child(h_flex().min_w(0).gap(6).items_center().text_size(10.5)
           .child(div().id("head-meta").min_w(0).truncate().text_color(headErr ? t.blocked : t.dim).when(Boolean(headErr), (el) => el.tooltip(headErr)).child(headErr ? headErr :
-            // 지금 보는 터미널의 세션은 계획 없이 일한다
-            !view && this.planless ? "The session in your current terminal is working without a plan"
+            // 지금 보는 터미널의 세션은 계획 없이 일하거나 커넥터가 아직 깔리지 않은 도구다
+            !view && unconfigured ? `Run muwi setup --tool ${unconfigured.id}, then start a new ${unconfigured.name} session`
+              : !view && this.planless ? "The session in your current terminal is working without a plan"
               : view ? [`${view.work} · ${view.counts.done}/${view.counts.total} done`,
                 // 작업 시간: 노드들이 작업한 시간의 합. 끝난 작업은 끝난 때도 같이
                 this.workSpent(view, now) > 0 ? `Worked ${dur(this.workSpent(view, now))}` : null,
@@ -1773,8 +1775,32 @@ export default class Muwi extends View {
     return h && p.startsWith(h) ? `~${p.slice(h.length)}` : p;
   }
 
+  /** If the focused planless terminal runs a known AI tool not yet in setup.json, return that tool. */
+  planlessTool() {
+    if (!this.planless || checking() || !this.data) return null;
+    const term = this.lastTerm ?? focused()?.terminal ?? null;
+    if (!term) return null;
+    const agent = agents().find((a) => a.address === term);
+    return unconfiguredTool(agent, this.data.tools, this.data.setupTools);
+  }
+
   /** 키보드가 있는 세션이 계획 없이 일할 때 그래프 자리 */
   planlessNote(t) {
+    const tool = this.planlessTool();
+    if (tool) {
+      const btn = (id, label, args, primary) => h_flex().id(id).h(26).px(12).flex_none().items_center().rounded(6)
+        .bg(primary ? t.accent : t.raised).border_1().border_color(primary ? t.accent : t.border)
+        .text_size(11.5).font_medium().text_color(primary ? t.background : t.muted).cursor_pointer()
+        .when(!primary, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .on_click(() => { const [program, argv] = muwiArgv(args); this.openTerminal(id, [program, ...argv], null, "muwi setup"); })
+        .child(label);
+      return v_flex().flex_1().min_h(0).items_center().justify_center().gap(8).p(16)
+        .child(div().text_size(13).text_color(t.foreground).font_medium().child(`muwi isn't set up for ${tool.name} yet`))
+        .child(div().text_size(11).text_color(t.dim).child(`Connect ${tool.name} once, then start a new session so its plan appears here.`))
+        .child(h_flex().gap(8).mt(4)
+          .child(btn("setup-tool", `Set up ${tool.name}`, ["setup", "--tool", tool.id], true))
+          .child(btn("setup-all", "Set up all tools", ["setup", "--all"], false)));
+    }
     return v_flex().flex_1().min_h(0).items_center().justify_center().gap(6).p(16)
       .child(div().text_size(13).text_color(t.muted).child("No graph"))
       .child(div().text_size(11).text_color(t.dim).child("The session in your current terminal is working without a plan: answering a question or doing a one-step job."))

@@ -4,12 +4,14 @@
 //   새 판이 나왔으면 그것도 (update. 보기가 배너로 알린다. 업데이트는 muwi update가 한다).
 // 보기는 이것만 읽고 그린다. 기록을 바꾸지 않는다 (휴지통에서 30일 지난 작업과, 7일 넘게 남은 서브에이전트 표시만 치운다).
 import path from 'node:path';
+import { TOOLS } from './connectors/tools.ts';
 import { ROOT } from './events.ts';
 import { str, type Args, out } from './kit.ts';
 import { terminalOwners } from './live.ts';
 import { connectors, liveTerminals, ownerOf, pluginPackages, sharingLists, views } from './plugins.ts';
 import { resumeFacts } from './resume.ts';
 import { pruneAgents, recentSessions } from './session.ts';
+import { readInstall } from './setup.ts';
 import { clock, readJson } from './store.ts';
 import { purgeTrash } from './trash.ts';
 import { newerKnown, releaseUrl } from './update.ts';
@@ -97,5 +99,14 @@ async function board(a: Args, dir: string) {
   const newer = newerKnown({ current, root: ROOT, plugins: pluginPackages() });
   const update = newer ? { current: newer.current, latest: newer.latest, url: releaseUrl(newer.latest) } : undefined;
   const states = terminalStates(graphs, process.env, str(a, 'here'), a.flags.terminals === true);
-  out(JSON.stringify({ version: BOARD_VERSION, dir, now, ...board, sessions, owners, ...(states ? { terminalStates: states } : {}), ...extra, ...(update ? { update } : {}), selected, ...(asked.length > 1 ? { graphs } : {}) }));
+  // Expose configured and known AI tools so views can tell an unconfigured agent apart from a planless session
+  let setupTools: string[] | undefined;
+  try {
+    const install = readInstall(dir);
+    if (install) setupTools = Object.keys(install.tools ?? {});
+  } catch {
+    // malformed setup.json shouldn't block board output
+  }
+  const tools = TOOLS.map(t => ({ id: t.id, name: t.name, command: t.command }));
+  out(JSON.stringify({ version: BOARD_VERSION, dir, now, ...board, sessions, owners, ...(states ? { terminalStates: states } : {}), ...(setupTools ? { setupTools } : {}), tools, ...extra, ...(update ? { update } : {}), selected, ...(asked.length > 1 ? { graphs } : {}) }));
 }

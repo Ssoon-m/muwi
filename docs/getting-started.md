@@ -33,7 +33,7 @@ npm i -g @muwi/herdr-app
 ## 2. AI 도구에 커넥터 넣기
 
 ```sh
-muwi setup --tool claude     # 쓰는 도구 이름으로 (codex, gemini …). 깔린 AI 도구 전부에 넣으려면 muwi setup --all
+muwi setup --all             # 이 컴퓨터에 깔린 AI 도구 전부. 하나만 넣으려면 muwi setup --tool <도구> (예: claude, codex, antigravity-cli)
 ```
 
 `muwi setup`이 넣는 것은 이렇습니다.
