@@ -2,6 +2,20 @@
 
 버전마다 바뀐 내용을 적습니다. 0.7.1부터는 패키지별(`@muwi/core`, `@muwi/herdr`, `@muwi/herdr-app`, 여럿에 해당하면 공통)로 나누고, 그 안을 추가, 변경, 뺌, 수정으로 나눕니다.
 
+## 0.19.1 (2026-12-13)
+
+### @muwi/graph & @muwi/core
+
+#### Added
+
+- **Unconfigured AI tool prompt in the graph pane.** When the focused terminal runs a known AI tool that isn't connected in `setup.json` yet (for example Antigravity CLI or Codex after an earlier Claude-only setup), the graph pane shows **"muwi isn't set up for \<Tool\> yet"** with one-click **`Set up <Tool>`** and **`Set up all tools`** actions instead of `"Session without a plan"`.
+- **Unconfigured-tool hints and interactive prompt in `muwi setup`.** `muwi setup` (and `muwi update`) now lists other installed AI tools missing connectors, and running `muwi setup` interactively with no tools configured yet offers to connect all detected tools (`[Y/n]`).
+
+#### Fixed
+
+- **Antigravity CLI skill-read hook (`@muwi/core`).** Added `read_file` and `args.Path` support to the `antigravity-cli` `PostToolUse` hook alongside `view_file`.
+- **Windows lock and JSON write contention (`@muwi/core`).** Retries transient Windows `EPERM`/`EACCES`/`EBUSY` errors in `withLock`, `takeOver`, and `writeJson`.
+
 ## 0.19.0 (2026-12-13)
 
 ### @muwi/web (new)
