@@ -8,7 +8,7 @@
 
 #### Fixed
 
-- **The task list sits above Herdr's Agents block again with Herdr app 0.1.20's sidebar.** Herdr now draws every sidebar block as `sheet-side` (`part: top · spaces · agents · foot`), so `muwi layout` couldn't find the Agents block and left the task list inside the graph pane. It now finds the new Agents block too. Run `muwi layout` once to put the list back in the sidebar.
+- **The task list sits above Herdr's Agents block again with Herdr app 0.1.20's sidebar.** Herdr now draws every sidebar block as `sheet-side` (`part: top · spaces · agents · foot`), so `muwi layout` couldn't find the Agents block and left the task list inside the graph pane. It now finds the new Agents block too, and the placement version goes to 4 so the graph pane offers "Update layout" (or run `muwi layout`) to put the list back in the sidebar.
 
 ## 0.19.1 (2026-12-13)
 

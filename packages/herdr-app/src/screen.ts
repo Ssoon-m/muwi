@@ -22,8 +22,9 @@ export const SPLIT_ID = 'muwi-split';
  *   1: 그래프를 터미널 영역 아래에 끼워 넣음 (높이 고정)
  *   2: 터미널 영역과 그래프를 끌 수 있는 경계로 나눔
  *   3: 사이드바의 Agents 칸을 그대로 두고 그 위에 작업 목록을 끼움 (전에는 Agents 칸 자리를 작업 목록으로 바꿨다)
+ *   4: Herdr 앱 0.1.20의 sheet-side 사이드바에서도 Agents 칸을 찾음 (3판은 그 사이드바에 목록을 넣지 못하고 그래프 칸에 목록을 그렸다)
  */
-export const PLACE_VERSION = 3;
+export const PLACE_VERSION = 4;
 const GRAPH_PX = 300;
 /** 오른쪽에 둘 때의 너비. 세로로 긴 칸이라 그래프는 위→아래로 흐르고, 기록 칸은 그래프 아래로, 여러 작업은 세로로 쌓인다 */
 const GRAPH_SIDE_PX = 480;
