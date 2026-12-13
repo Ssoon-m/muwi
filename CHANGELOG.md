@@ -2,6 +2,42 @@
 
 버전마다 바뀐 내용을 적습니다. 0.7.1부터는 패키지별(`@muwi/core`, `@muwi/herdr`, `@muwi/herdr-app`, 여럿에 해당하면 공통)로 나누고, 그 안을 추가, 변경, 뺌, 수정으로 나눕니다.
 
+## 0.19.0 (2026-12-13)
+
+### @muwi/web (new)
+
+#### Added
+
+- **Browser task graph (`muwi web`) and T3 Code support.** Run `muwi web` (or `muwi web --no-open`) to view the task list and graph in any browser or built-in browser panel such as [T3 Code](https://t3.codes), without needing Herdr or Orca.
+- **Persistent localhost server.** Listens on `127.0.0.1` only with a constant-time token, Host/Origin checks, strict CSP, and an allowlist of graph commands (`board`, `title`, `archive`, `unarchive`, `delete`, `restore`, `viewed`). Keeps the same port and token across restarts (`~/.muwi/.web.json`), pushes record updates over SSE, coalesces concurrent `board` calls, and aborts `board` subprocesses when all callers disconnect.
+- **Included with Herdr and Orca packages.** `@muwi/herdr-app` and `@muwi/orca-app` automatically attach `@muwi/web` as a companion view, so `muwi web` works from any installed app package.
+
+### @muwi/orca & @muwi/orca-app (new)
+
+#### Added
+
+- **Orca terminal connector (`@muwi/orca`).** Supports `muwi run` (beside, below, or new tab), live session and agent state, `peek`, `tell`, `tidy`, and `resume` over Orca's CLI.
+- **Orca task graph panel (`@muwi/orca-app`).** Runs the shared task graph in Orca's right sidebar (`Task graph`) via `muwi-orca setup`.
+- **Shared graph package (`@muwi/graph`).** Extracted the graph pane UI (`main.js`, layout helpers, icons) and HTML stand-in (`@muwi/graph/dom`) into `@muwi/graph` so Herdr, Orca, and the web view share one UI.
+
+### @muwi/herdr-app & @muwi/graph
+
+#### Added
+
+- **Right-side graph pane.** `muwi layout --graph right`, `muwi open --right`, and the `Top · Bottom · Right` buttons let you dock the graph pane on the right (resizable up to 900px).
+- **Resizable timeline.** Drag the top edge of an open timeline to resize its height (persisted across tasks), or double-click to fit rows again.
+
+### @muwi/core
+
+#### Added
+
+- **Multiple terminal connectors and views at once.** Herdr and Orca can run side by side; commands route to the connector that owns a terminal address, and `muwi board` reports cross-app terminal states (`--here` / `--terminals`).
+- **Live subagent tracking and node attribution.** Tracks running subagents per session under `.subagents/<session>/`, keeps nodes live while their subagents are running (including terminal-less chat sessions), and attributes `muwi node start` accurately to the session or subagent via `PreToolUse` and cleanup hooks (`Interrupt`, `PostToolBatch`, `PermissionDenied`, `TeammateIdle`).
+
+#### Fixed
+
+- **Agent process detection with runtime flags (`proc.ts`).** Skips runtime options before the script path (such as `node --no-warnings -r ... /path/to/claude`) while ignoring inline eval flags (`-e`, `--eval`, `-p`, `--print`).
+
 ## 0.18.0 (2026-12-02)
 
 ### @muwi/herdr-app
