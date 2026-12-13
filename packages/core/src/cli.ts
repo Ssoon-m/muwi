@@ -888,6 +888,20 @@ function version(): string {
   return readJson<{ version?: string }>(`${ROOT}/package.json`)?.version ?? '0.0.0';
 }
 
+/** Interactive [Y/n] prompt when running muwi setup in a TTY. Empty Enter defaults to yes. */
+function askYesDefault(question: string): boolean {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+  process.stdout.write(question);
+  try {
+    const buf = Buffer.alloc(64);
+    const n = fs.readSync(0, buf, 0, buf.length, null);
+    const answer = buf.toString('utf8', 0, n).trim();
+    return answer === '' || /^y(es)?$/i.test(answer);
+  } catch {
+    return false;
+  }
+}
+
 function cmdSetup(a: Args, dir: string) {
   // 보기가 넣은 것(그래프 칸, 바꾼 레이아웃)은 보기가 뺀다
   if (a.flags.remove) return removeSetup(dir, out);
@@ -908,13 +922,31 @@ function cmdSetup(a: Args, dir: string) {
   const picked = (str(a, 'tool') ?? '').split(',').map(x => x.trim()).filter(Boolean);
   const unknown = picked.filter(id => !toolById(id));
   if (unknown.length) throw new Fail(`모르는 도구예요: ${unknown.join(', ')}. 아는 도구: ${TOOLS.map(t => t.id).join(', ')}`);
-  const all = a.flags.all ? installedTools().map(t => t.id) : [];
+  let all = a.flags.all ? installedTools().map(t => t.id) : [];
+  // First-time interactive setup without --tool/--all: offer to connect all detected AI tools
+  if (!picked.length && !a.flags.all && process.stdin.isTTY && process.stdout.isTTY) {
+    let prevTools = 0;
+    try {
+      prevTools = Object.keys(readInstall(dir)?.tools ?? {}).length;
+    } catch {
+      // malformed setup.json is handled inside runSetup
+    }
+    if (!prevTools) {
+      const found = installedTools();
+      if (found.length && askYesDefault(`이 컴퓨터에 깔린 AI 도구가 있어요: ${found.map(t => t.id).join(', ')}\n모두 muwi 커넥터를 넣을까요? [Y/n] `)) {
+        all = found.map(t => t.id);
+      }
+    }
+  }
   // 붙은 보기가 있으면 보기도 넣는다 (그래프 칸 같은 것). 보기는 점검하고 지금 어떤지도 알린다
   const install = runSetup({ root: ROOT, version: version(), dir, tools: [...picked, ...all], log: out, report: true });
   const done = Object.keys(install.tools ?? {});
+  const doneSet = new Set(done);
+  const missing = installedTools().filter(t => !doneSet.has(t.id));
   if (!done.length) {
-    const have = installedTools().map(t => t.id);
-    out(`AI 도구에는 아직 넣지 않았어요. 넣으려면 muwi setup --tool <도구> 또는 muwi setup --all${have.length ? ` (이 컴퓨터에 깔린 도구: ${have.join(', ')})` : ''}`);
+    out(`AI 도구에는 아직 넣지 않았어요. 넣으려면 muwi setup --tool <도구> 또는 muwi setup --all${missing.length ? ` (이 컴퓨터에 깔린 도구: ${missing.map(t => t.id).join(', ')})` : ''}`);
+  } else if (missing.length) {
+    out(`커넥터를 아직 넣지 않은 AI 도구가 있어요: ${missing.map(t => t.id).join(', ')} (추가: muwi setup --all 또는 muwi setup --tool <도구>)`);
   }
   tellNewer();
 }

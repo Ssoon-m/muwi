@@ -170,6 +170,10 @@ function lockHolder(lock: string, now: fs.Stats): number | null {
  * 늦은 쪽이 먼저 넘겨받은 쪽의 새 잠금을 지워 둘이 함께 쓰게 된다. 그래서 넘겨받기를 잡은 뒤 잠금이 아직 그 잠금인지(폴더, 시각, 쥔 쪽) 다시 보고 지운다.
  * 지웠으면(또는 이미 없으면) true. 다른 쪽이 넘겨받는 중이면 false (조금 기다렸다 다시 본다)
  */
+const WIN_TRANSIENT = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const winTransient = (e: unknown) => process.platform === 'win32' && WIN_TRANSIENT.has((e as NodeJS.ErrnoException)?.code ?? '');
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 function takeOver(lock: string, seen: fs.Stats, holder: number | null): boolean {
   const guard = `${lock}.take`;
   try {
@@ -188,8 +192,12 @@ function takeOver(lock: string, seen: fs.Stats, holder: number | null): boolean 
     if (!now) return true;
     if (!sameDir(now, seen) || now.mtimeMs !== seen.mtimeMs || lockHolder(lock, now) !== holder) return false;
     // 쥔 쪽의 번호를 먼저 지운다: 새로 잡은 쪽의 폴더가 같은 ino를 받아도 옛 번호를 그 쪽의 것으로 읽지 않게
-    fs.rmSync(pidFile(lock), { force: true });
-    fs.rmSync(lock, { recursive: true, force: true });
+    try {
+      fs.rmSync(pidFile(lock), { force: true });
+      fs.rmSync(lock, { recursive: true, force: true });
+    } catch {
+      return false;
+    }
     return true;
   } finally {
     try {
@@ -244,6 +252,15 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
         fs.mkdirSync(folder, { recursive: true });
         continue;
       }
+      // On Windows, creating a directory right after another process removes it can transiently fail with EPERM/EACCES/EBUSY
+      if (winTransient(e)) {
+        if (Date.now() > deadline) {
+          if (o.orRun) break;
+          throw e;
+        }
+        pause(25);
+        continue;
+      }
       if (e.code !== 'EEXIST') throw e;
       // 쥔 프로세스가 죽었거나, 오래된 잠금(기본 10초. 쥔 번호를 다른 프로세스가 다시 받았을 수 있다)이면 넘겨받는다 (takeOver: 넘겨받기가 겹치지 않게).
       // 쥔 쪽이 느려서(stale보다 오래 쥐었다) 넘겨받으면 둘이 함께 쓸 수 있다. 그래서 stale은 잠그고 하는 일보다 넉넉히 준다
@@ -262,7 +279,7 @@ export function withLock<T>(folder: string, fn: () => T, o: { name?: string; orR
         }
         throw new Error('다른 muwi 명령이 같은 작업을 쓰고 있어요. 잠시 뒤 다시 실행하세요.');
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      pause(25);
     }
   }
   try {
@@ -293,7 +310,18 @@ export function writeJson(file: string, value: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
-  fs.renameSync(tmp, file);
+  for (let i = 0; ; i++) {
+    try {
+      fs.renameSync(tmp, file);
+      return;
+    } catch (e) {
+      if (!winTransient(e) || i >= 9) {
+        fs.rmSync(tmp, { force: true });
+        throw e;
+      }
+      pause(25);
+    }
+  }
 }
 
 export function readJson<T>(file: string): T | null {

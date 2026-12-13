@@ -188,14 +188,14 @@ export const kimi: Adapter = {
 //    사람이 말할 때의 사건이 없다
 const AGY: Shape = {
   id: 'antigravity-cli', on: { start: 'SessionStart', before: 'PreToolUse', after: 'PostToolUse' },
-  tools: { shell: ['run_command'], read: ['view_file'] },
+  tools: { shell: ['run_command'], read: ['view_file', 'read_file'] },
   normalize: p => ({
     hook_event_name: p.hook_event_name,
     session_id: p.conversationId,
     cwd: Array.isArray(p.workspacePaths) ? p.workspacePaths[0] : undefined,
     model: p.modelName,
     tool_name: p.toolCall?.name,
-    tool_input: { file_path: p.toolCall?.args?.TargetFile ?? p.toolCall?.args?.AbsolutePath, command: p.toolCall?.args?.CommandLine },
+    tool_input: { file_path: p.toolCall?.args?.TargetFile ?? p.toolCall?.args?.AbsolutePath ?? p.toolCall?.args?.Path, command: p.toolCall?.args?.CommandLine },
   }),
   reply(h: Happened, r: Reply): HookResult {
     if (r.say && h.kind === 'session-start') return { stdout: JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: r.say } }] }) };
