@@ -1,6 +1,6 @@
 {
   "name": "@muwi/web",
-  "version": "0.19.1",
+  "version": "0.19.2",
   "description": "muwi in the browser: the task graph from any terminal, served on this computer only (muwi web)",
   "license": "MIT",
   "type": "module",
