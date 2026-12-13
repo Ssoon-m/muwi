@@ -1,6 +1,6 @@
 {
   "name": "@muwi/orca-app",
-  "version": "0.19.1",
+  "version": "0.19.2",
   "description": "muwi in the Orca app: the task graph panel, and new sessions in Orca terminals",
   "license": "MIT",
   "type": "module",
