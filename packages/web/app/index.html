@@ -27,9 +27,10 @@
     <div id="root"></div>
     <div id="toast" role="status" aria-live="polite"></div>
     <script type="module">
-      // 페이지 입구. boot.js를 받지 못하면(서버가 다시 뜨거나 새 판으로 옮기는 순간) 서버가 다시 답할 때 다시 불러온다 (boot.js 안의 다시 불러오기는 boot.js를 받아야 돈다).
-      // 이 스크립트는 서버가 CSP에 적는 해시로만 돈다 (서버가 이 파일을 읽을 때 구한다). 다시 불러온 횟수는 boot.js와 함께 센다
-      import("./boot.js").catch(async () => {
+      // Entry point. Catches both module fetch failures and boot errors, then polls /api/hello and reloads once the server answers again (up to 3 times).
+      // Allowed by CSP via its sha256 hash computed when the server reads this file.
+      import("./boot.js").catch(async (e) => {
+        if (e?.status && e.status < 500) return;
         const key = "muwi.bootReloads";
         let tries = 3;
         try {

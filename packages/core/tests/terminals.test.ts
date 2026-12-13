@@ -486,11 +486,17 @@ test('에이전트 프로세스: 부모 쪽으로 셸을 건너뛰고 처음 만
     '  500   100 Mon Nov 30 00:04:00 2026 node /opt/homebrew/bin/codex',
     '  510   500 Mon Nov 30 00:05:00 2026 /bin/zsh -c muwi status',
     '  600   200 Mon Nov 30 00:06:00 2026 node --test tests/a.test.ts',
+    '  700   100 Mon Nov 30 00:07:00 2026 node --no-warnings -r ./preload.js /opt/homebrew/bin/claude --resume xyz',
+    '  710   700 Mon Nov 30 00:07:00 2026 /bin/sh -c muwi status',
+    '  800   100 Mon Nov 30 00:08:00 2026 node -e claude',
     'garbage',
   ].join('\n'));
-  assert.equal(rows.length, 8);
+  assert.equal(rows.length, 11);
   assert.deepEqual(agentOf(rows, 310, 'claude'), { pid: 200, start: 'Mon Nov 30 00:02:00 2026' });
   assert.deepEqual(agentOf(rows, 510, 'codex'), { pid: 500, start: 'Mon Nov 30 00:04:00 2026' });
+  // Runtime flags before the script path are skipped; inline eval is not treated as the tool script
+  assert.deepEqual(agentOf(rows, 710, 'claude'), { pid: 700, start: 'Mon Nov 30 00:07:00 2026' });
+  assert.equal(agentOf(rows, 800, 'claude'), null);
   // 시험 실행기(셸이 아닌 것)가 사이에 있다: 짐작하지 않는다
   assert.equal(agentOf(rows, 600, 'claude'), null);
   // 다른 도구를 찾으면 없다
