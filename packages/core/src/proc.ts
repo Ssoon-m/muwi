@@ -32,10 +32,29 @@ export function parsePs(text: string): ProcRow[] {
 
 const base = (word: string | undefined) => path.basename((word ?? '').replace(/^-/, ''));
 
-/** 이 프로세스가 그 도구의 명령인가 (claude, codex …). node 같은 실행기로 돈 스크립트면 그다음 인자를 본다 */
+/** Runtime flags that execute inline code instead of a script file */
+const INLINE_FLAGS = new Set(['-e', '--eval', '-p', '--print', '-c', '--check']);
+/** Runtime flags whose value is passed as the next separate token */
+const VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file', '--env-file-if-exists', '--diagnostic-dir', '--redirect-warnings', '--title', '-W', '-X']);
+
+/** 이 프로세스가 그 도구의 명령인가 (claude, codex …). node 같은 실행기로 돈 스크립트면 실행기 옵션을 건너뛰고 스크립트 이름을 본다 */
 function isTool(args: string, command: string): boolean {
-  const [first, second] = args.split(/\s+/);
-  return base(first) === command || (RUNTIMES.has(base(first)) && base(second) === command);
+  const parts = args.trim().split(/\s+/);
+  const first = parts[0];
+  if (base(first) === command) return true;
+  if (!RUNTIMES.has(base(first))) return false;
+  for (let i = 1; i < parts.length; i += 1) {
+    const token = parts[i];
+    if (token === '--') return base(parts[i + 1]) === command;
+    if (INLINE_FLAGS.has(token)) return false;
+    if (VALUE_FLAGS.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('-')) continue;
+    return base(token) === command;
+  }
+  return false;
 }
 
 /**
