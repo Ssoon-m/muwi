@@ -151,6 +151,12 @@ function trailTo(node: LayoutNode, match: (n: LayoutNode) => boolean, trail: Lay
   return null;
 }
 
+/**
+ * Herdr의 Agents 칸. 옛 레이아웃은 mod "agents"이고, Herdr 앱 0.1.20부터의 기본 레이아웃은
+ * 사이드바의 칸을 모두 mod "sheet-side"로 그리고 props.part로 나눈다 (top · spaces · agents · foot)
+ */
+const isAgents = (n: LayoutNode) => n.content?.mod === 'agents' || (n.content?.mod === 'sheet-side' && n.content.props?.part === 'agents');
+
 /** 레이아웃에 muwi 칸이 들어 있는가 */
 export function hasMuwi(tree: LayoutNode): boolean {
   let found = false;
@@ -178,7 +184,7 @@ export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: 
     list = true;
     if (n.content.props.sessions === false) above = true;
   });
-  const agentsAt = list ? null : trailTo(root, n => n.type === 'block' && n.content?.mod === 'agents');
+  const agentsAt = list ? null : trailTo(root, n => n.type === 'block' && isAgents(n));
   if (agentsAt) {
     const agents = agentsAt[agentsAt.length - 1];
     const parent = agentsAt.length > 1 ? agentsAt[agentsAt.length - 2] : null;
