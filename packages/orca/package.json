@@ -1,6 +1,6 @@
 {
   "name": "@muwi/orca",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "description": "muwi in Orca terminals: hand nodes to new sessions, see whether sessions are alive",
   "license": "MIT",
   "type": "module",
