@@ -22,8 +22,9 @@ export const SPLIT_ID = 'muwi-split';
  *   1: 그래프를 터미널 영역 아래에 끼워 넣음 (높이 고정)
  *   2: 터미널 영역과 그래프를 끌 수 있는 경계로 나눔
  *   3: 사이드바의 Agents 칸을 그대로 두고 그 위에 작업 목록을 끼움 (전에는 Agents 칸 자리를 작업 목록으로 바꿨다)
+ *   4: Herdr 앱 0.1.20의 sheet-side 사이드바에서도 Agents 칸을 찾음 (3판은 그 사이드바에 목록을 넣지 못하고 그래프 칸에 목록을 그렸다)
  */
-export const PLACE_VERSION = 3;
+export const PLACE_VERSION = 4;
 const GRAPH_PX = 300;
 /** 오른쪽에 둘 때의 너비. 세로로 긴 칸이라 그래프는 위→아래로 흐르고, 기록 칸은 그래프 아래로, 여러 작업은 세로로 쌓인다 */
 const GRAPH_SIDE_PX = 480;
@@ -151,6 +152,12 @@ function trailTo(node: LayoutNode, match: (n: LayoutNode) => boolean, trail: Lay
   return null;
 }
 
+/**
+ * Herdr의 Agents 칸. 옛 레이아웃은 mod "agents"이고, Herdr 앱 0.1.20부터의 기본 레이아웃은
+ * 사이드바의 칸을 모두 mod "sheet-side"로 그리고 props.part로 나눈다 (top · spaces · agents · foot)
+ */
+const isAgents = (n: LayoutNode) => n.content?.mod === 'agents' || (n.content?.mod === 'sheet-side' && n.content.props?.part === 'agents');
+
 /** 레이아웃에 muwi 칸이 들어 있는가 */
 export function hasMuwi(tree: LayoutNode): boolean {
   let found = false;
@@ -178,7 +185,7 @@ export function placeMuwi(tree: LayoutNode, where: GraphAt = 'bottom'): { tree: 
     list = true;
     if (n.content.props.sessions === false) above = true;
   });
-  const agentsAt = list ? null : trailTo(root, n => n.type === 'block' && n.content?.mod === 'agents');
+  const agentsAt = list ? null : trailTo(root, n => n.type === 'block' && isAgents(n));
   if (agentsAt) {
     const agents = agentsAt[agentsAt.length - 1];
     const parent = agentsAt.length > 1 ? agentsAt[agentsAt.length - 2] : null;

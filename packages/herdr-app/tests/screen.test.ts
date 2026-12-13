@@ -541,3 +541,16 @@ esac
   const splits = fs.readFileSync(calls, 'utf8').split('\n').filter(l => l.startsWith('pane.split ')).map(l => JSON.parse(l.slice('pane.split '.length)));
   assert.deepEqual(splits, [{ direction: 'right', mod: 'muwi', pane: 'p1' }, { direction: 'down', mod: 'muwi', pane: 'p1' }]);
 });
+
+test('Herdr 앱 0.1.20의 사이드바(sheet-side)에서도 Agents 칸 위에 작업 목록을 끼운다', () => {
+  const sheet = structuredClone(MAIN);
+  find(sheet, 'spaces')!.content = { mod: 'sheet-side', props: { part: 'spaces' } };
+  find(sheet, 'agents')!.content = { mod: 'sheet-side', props: { part: 'agents' } };
+  const { tree, list, above } = placeMuwi(sheet);
+  assert.ok(list && above);
+  assert.deepEqual(find(tree, 'sidebar-lists')!.children!.map(c => c.id), ['spaces', 'muwi-list', 'agents']);
+  assert.deepEqual(find(tree, 'agents')!.content, { mod: 'sheet-side', props: { part: 'agents' } });
+  // Agents가 아닌 sheet-side 칸은 건드리지 않는다
+  find(sheet, 'agents')!.content = { mod: 'sheet-side', props: { part: 'foot' } };
+  assert.equal(placeMuwi(sheet).list, false);
+});
