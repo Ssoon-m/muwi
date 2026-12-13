@@ -106,20 +106,24 @@ async function hello() {
   }
 }
 
+/** Reload the page once the server reports a different version, capped at 3 tries per tab to avoid reload loops. */
+function reloadForVersion() {
+  const n = versionReloads();
+  if (n >= 3) return false;
+  versionReloads(n + 1);
+  location.reload();
+  return true;
+}
+
 /** 서버에서 첫 상태를 받고 알림을 듣는다. 칸을 띄우기 전에 부른다 */
 export async function ready() {
   if (sample) {
     state.platform = /Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux";
   } else {
     Object.assign(state, await hello());
-    // 페이지 파일은 옛 서버에서 받았는데 처음 답한 것이 옮겨 뜬 새 서버다: 새 판의 페이지로 다시 불러온다 (세 번까지)
+    // 페이지 파일은 옛 서버에서 받았는데 처음 답한 것이 새 서버다: 새 판의 페이지로 다시 불러온다 (세 번까지)
     if (pageVersion && state.version && cleanVersion(state.version) !== pageVersion) {
-      const n = versionReloads();
-      if (n < 3) {
-        versionReloads(n + 1);
-        location.reload();
-        await new Promise(() => {});
-      }
+      if (reloadForVersion()) await new Promise(() => {});
     } else versionReloads(null);
     const wake = () => {
       const now = waiting;
@@ -156,7 +160,9 @@ export async function ready() {
         const opening = first;
         first = false;
         const now = await api("/api/hello").catch(() => null);
-        if (now?.version && now.version !== state.version) return location.reload();
+        if (now?.version && now.version !== state.version) {
+          if (reloadForVersion()) return;
+        }
         if (!opening) wake();
       });
     };
@@ -189,7 +195,7 @@ export async function ready() {
  */
 const EXEC_HINT = "Run muwi status in a terminal to see the same error, and muwi setup if muwi itself doesn't run there.";
 /** muwi가 이 페이지보다 새 기록 형식을 줄 때의 안내: muwi는 새 판인데 이 페이지의 서버는 옛 판에 남았다 */
-const NEWER_HINT = "muwi was updated, but this page's server still runs the previous version. Run muwi web in a terminal: it says when the server moves to the new version or why it can't, and this page reloads once it moves.";
+const NEWER_HINT = "muwi was updated, but this page's server still runs the previous version. Run muwi web in a terminal to restart it, and this page reloads automatically.";
 
 /** 프로그램을 실행한다. 서버는 muwi 명령만 실행한다 (~/.local/bin/muwi) */
 export async function exec(command, args = [], options = {}) {

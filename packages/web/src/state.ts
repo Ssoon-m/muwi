@@ -130,20 +130,28 @@ export function canWrite(dir: string): boolean {
   return true;
 }
 
+const REAP_STALE = 10_000;
+
+function isStaleLock(lock: string, held: string, maxAge = LOCK_STALE): boolean {
+  const pid = Number(held.split(' ')[0]);
+  return (pid > 0 && !alive(pid)) || Date.now() - fs.statSync(lock).mtimeMs > maxAge;
+}
+
 /**
- * 서버를 띄우거나 끄는 일의 잠금(.web.lock)을 한 번 잡아 본다. 잡았으면 true, 다른 쪽이 쥐고 있으면 false.
- * 잡은 쪽이 끝났거나 멈춰서 남은 잠금(그 pid가 없거나 30초 넘게 그대로)은 치우고 다시 해 본다.
- * 치울 때는 읽은 그대로일 때만 지운다 (그사이 다른 쪽이 새로 잡은 것을 지우지 않게). 잠금을 만들 수 없으면(폴더가 없다, 읽기 전용) 던진다
+ * Acquire the server lifecycle lock (.web.lock) once. Returns true if acquired, false if held by another live process.
+ * Stale locks (dead pid or untouched for >30s) are reaped under a short-lived .reap guard so a live lock acquired
+ * concurrently is never moved or deleted.
  */
 export function grabLock(lock: string, mine: string): boolean {
+  const reap = `${lock}.reap`;
   for (let i = 0; i < 10; i++) {
     try {
       fs.writeFileSync(lock, mine, { flag: 'wx' });
       return true;
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
-      // Windows는 지우는 중인 파일(다른 쪽이 방금 풀었는데 백신이나 다른 쪽이 그 파일을 열고 있다)을 만들 때 EPERM·EACCES·EBUSY를 낸다: 잡혀 있는 것으로 본다.
-      // 다만 그 폴더에 다른 이름의 파일도 만들지 못하면 쓸 수 없는 폴더다 (읽기 전용, 권한): 던진다 (기다리지 않는다)
+      // Windows reports EPERM/EACCES/EBUSY when recreating a file just unlinked while AV/indexer holds a handle.
+      // Distinguish that from an unwritable directory by probing with a separate filename.
       if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
         if (!canWrite(path.dirname(lock))) throw e;
         return false;
@@ -151,32 +159,40 @@ export function grabLock(lock: string, mine: string): boolean {
       if (code !== 'EEXIST') throw e;
     }
     const held = readLock(lock);
-    if (held === null) continue; // 방금 풀렸다
+    if (held === null) continue;
     let stale: boolean;
     try {
-      const pid = Number(held.split(' ')[0]);
-      stale = (pid > 0 && !alive(pid)) || Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE;
+      stale = isStaleLock(lock, held);
     } catch {
-      continue; // 방금 풀렸다
+      continue;
     }
     if (!stale) return false;
-    // 읽은 것과 같은지 보고 지우는 사이에 다른 쪽이 그 잠금을 치우고 새로 잡을 수 있다: 먼저 내 이름으로 옮기고(옮기기는 한 번에 된다) 옮긴 것을 본다.
-    // 다른 쪽의 새 잠금을 옮겼으면 그 자리가 비어 있을 때 되돌린다
-    const aside = `${lock}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+    // Serialize stale-lock removal so two reapers cannot clobber a freshly acquired lock.
     try {
-      fs.renameSync(lock, aside);
-    } catch {
-      continue; // 다른 쪽이 먼저 치웠다
-    }
-    const moved = readLock(aside);
-    if (moved !== null && moved !== held) {
+      fs.writeFileSync(reap, mine, { flag: 'wx' });
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') return false;
+      const reapHeld = readLock(reap);
       try {
-        fs.writeFileSync(lock, moved, { flag: 'wx' });
+        if (reapHeld !== null && isStaleLock(reap, reapHeld, REAP_STALE)) fs.rmSync(reap, { force: true });
       } catch {
-        // 그새 또 다른 쪽이 잡았다
+        // already removed
       }
+      return false;
     }
-    fs.rmSync(aside, { force: true });
+    try {
+      const current = readLock(lock);
+      if (current === held) {
+        try {
+          if (isStaleLock(lock, current)) fs.rmSync(lock, { force: true });
+        } catch {
+          // already removed
+        }
+      }
+    } finally {
+      releaseLock(reap, mine);
+    }
   }
   return false;
 }
@@ -220,15 +236,6 @@ export function releaseServer(dir: string, wait = 30_000, o: { busy?: () => void
     return forget(dir) && Boolean(s && serverAlive(s));
   } finally {
     if (got) releaseLock(lock, mine);
-  }
-}
-
-/** 서버 기록(.web.log)에 한 줄 더한다. 적지 못해도 넘어간다 */
-export function appendLog(dir: string, line: string) {
-  try {
-    fs.appendFileSync(logFile(dir), `${new Date().toISOString()} ${line}\n`);
-  } catch {
-    // 기록은 돕는 것이다
   }
 }
 
