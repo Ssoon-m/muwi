@@ -94,6 +94,11 @@ export type NodeView = PlanNode & {
   /** 하는 중이라고 적혀 있는데 이 노드를 하던 세션이 일을 멈췄다. 그래프는 돌지 않는 것으로 그린다 */
   quiet?: Quiet;
   /**
+   * 결정을 기다린다고 적힌 노드인데(waiting) 그 뒤에 사람이 답해서 세션이 다시 일한다. AI가 다음 start를 적기 전이다
+   * (답을 받고 대화를 요약하거나 다른 일을 먼저 하면 몇 초~몇 분 걸린다). 사람을 기다리지 않으니 Needs you로 세지 않는다
+   */
+  answered?: boolean;
+  /**
    * 서브에이전트를 기다리는 노드다 (훅이 뜬 것을 봤고 끝난 것은 보지 못했다): 서브에이전트가 직접 시작한 노드는 그 서브에이전트가,
    * 세션이 직접 하는 노드는 그 세션이 띄운 서브에이전트가 하나라도 (어느 작업의 노드를 맡았든) 아직 돈다.
    * 서브에이전트를 뒤에서 돌리는 세션은 차례를 끝내고 기다리므로, 세션이 말을 멈췄어도 이 노드는 멈춘 것이 아니다
@@ -156,6 +161,8 @@ export type SessionInfo = {
   work?: string;
   /** 훅이나 터미널 연결이 알려 준 지금 상태: working(일하는 중), blocked(입력을 기다림), done·idle(멈춰서 다음 말을 기다림). 모르면 없다 */
   status?: string;
+  /** 사람이 마지막으로 말을 건 시각 (훅이 적은 차례가 working으로 시작한 때). 결정 대기에 답했는지 보는 데 쓴다 */
+  promptAt?: string;
   /** 이 세션에서 지금 도는 서브에이전트들 (훅이 뜬 것을 봤고 끝난 것은 보지 못했다. 표시 파일 이름) */
   agents?: string[];
 };
@@ -487,6 +494,7 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     const said = n.status === 'doing' && !view.closed && !view.moved && last?.who?.session ? quietOf(sessions[last.who.session]?.status) : undefined;
     const quiet = (n.bg || subLive) && said === 'stopped' ? undefined : said;
     if (quiet) view.quiet = quiet;
+    if (n.status === 'waiting' && !view.closed && answeredAfter(n.id, plan.work, events, sessions)) view.answered = true;
     if (n.status === 'todo' && (n.attempt ?? 0) > 0) view.paused = true;
     if ((n.status === 'doing' || n.status === 'waiting') && (n.after ?? []).some(p => plan.nodes.find(x => x.id === p)?.status !== 'done')) view.early = true;
     if (mine.length) view.spawn = mine[mine.length - 1];
@@ -499,16 +507,16 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
   for (const n of nodes) counts[n.status] += 1;
   // 작업의 상태는 살아 있는 세션이 하는 노드로 정한다. 닫힌 세션이 남긴 "응답 대기"가 목록 맨 위에 붙어 있지 않게.
   // 다른 작업으로 간 세션이 남긴 "작업 중"도 세지 않는다
-  const alive = (status: NodeStatus) => nodes.some(n => n.status === status && !n.closed && !n.moved);
+  const alive = (status: NodeStatus) => nodes.some(n => n.status === status && !n.closed && !n.moved && !n.answered);
   // 하는 노드를 하던 세션이 모두 일을 멈췄으면 응답 대기다. 하나라도 일하고 있거나 알 수 없으면 작업 중으로 둔다
-  const doing = nodes.filter(n => n.status === 'doing' && !n.closed && !n.moved);
+  const doing = nodes.filter(n => (n.status === 'doing' || n.answered) && !n.closed && !n.moved);
   const quiet: Quiet | undefined =
     alive('waiting') || alive('blocked') || !doing.length || doing.some(n => !n.quiet) ? undefined
     : doing.some(n => n.quiet === 'asking') ? 'asking' : 'stopped';
   const base: WorkState | null =
     alive('waiting') ? 'waiting'
     : alive('blocked') ? 'blocked'
-    : alive('doing') ? (quiet ? 'waiting' : 'doing')
+    : alive('doing') || doing.length ? (quiet ? 'waiting' : 'doing')
     : nodes.some(n => n.closed) ? 'stalled'
     : counts.total > 0 && counts.done === counts.total ? 'done'
     : null;
@@ -607,6 +615,27 @@ export function unionMs(spans: [number, number][]): number {
 }
 
 /** 하는 노드가 없는 작업에서, 그 작업에 지금 붙어 있는 (닫히지 않은) 세션이 하는 일 */
+/**
+ * 기다린다고 적은 뒤 사람이 답했나: 기다림을 적은 세션에 사람이 그 뒤에 말을 걸었고(새 차례), 그 세션이 지금도 이 작업에서 일한다.
+ * - 기다림을 적은 그 차례는 답이 아니다: 질문을 띄우는 중이거나 같은 차례에서 다른 일을 이어 하는 중이다 (터미널은 그동안에도 working이다)
+ * - 세션이 다른 작업으로 갔으면 답한 것이 아니다 ("B 먼저 해"): 이 작업은 여전히 사람을 기다린다
+ * - 지금 세션이 입력을 기다리거나(blocked) 멈췄으면 답을 받고 일하는 중이 아니다
+ * 질문 창(AskUserQuestion)으로 받은 답은 새 차례가 아니라서 여기서 알 수 없다: AI가 다음 start를 적을 때까지 그대로 기다림으로 둔다 (보여 주는 쪽으로 틀린다)
+ */
+function answeredAfter(node: string, work: string, events: Event[], sessions: Record<string, SessionInfo>): boolean {
+  let wait: Event | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.type !== 'node' || e.node !== node) continue;
+    if (e.status === 'waiting') wait = e;
+    break;
+  }
+  const s = wait?.session ? sessions[wait.session] : undefined;
+  if (!wait || !s?.promptAt || Date.parse(s.promptAt) <= Date.parse(wait.at)) return false;
+  if (s.work && s.work !== work) return false;
+  return !s.status || s.status === 'working';
+}
+
 function betweenOf(work: string, sessions: Record<string, SessionInfo>, closed: Map<string, number>): Between {
   const mine = Object.entries(sessions).filter(([key, s]) => s.work === work && !closed.has(key)).map(([, s]) => s);
   if (!mine.length) return 'gone';
@@ -687,6 +716,7 @@ export function sessionsOf(dir: string, events: Event[]): Record<string, Session
       ...(s?.model ? { model: s.model } : {}),
       ...(s?.native ? { native: s.native } : {}),
       ...(s?.work ? { work: s.work } : {}),
+      ...(s?.turn === 'working' && s.turnAt ? { promptAt: s.turnAt } : {}),
     };
     const running = runningAgents(dir, key);
     if (running.length) out[key].agents = running;
@@ -725,7 +755,7 @@ export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' 
    * quiet: 그 노드를 하던 세션이 일을 멈췄다. moved: 그 노드를 하던 세션이 간 다른 작업.
    * terminal: 그 세션의 터미널 (보기가 지금 상태를 다시 볼 때 쓴다)
    */
-  active: { id: string; title: string; status: NodeStatus; note?: string; bg?: { note: string; at: string }; closed?: boolean; quiet?: Quiet; subLive?: boolean; moved?: string; terminal?: string }[];
+  active: { id: string; title: string; status: NodeStatus; note?: string; bg?: { note: string; at: string }; closed?: boolean; quiet?: Quiet; answered?: boolean; subLive?: boolean; moved?: string; terminal?: string }[];
   /** 지난 작업: 끝났거나 멈춘 채로 오래됐다. 목록에서 접어 둔다 */
   past: boolean;
   /** 이 작업으로 갈 때 열 터미널 (터미널 연결이 알려 준 주소). 모르면 없다 */
@@ -791,8 +821,8 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
             const at = n.session ? v.sessions[n.session]?.terminal : undefined;
             return {
               id: n.id, title: n.title, status: n.status, ...(n.note ? { note: n.note } : {}), ...(n.bg ? { bg: n.bg } : {}), ...(n.closed ? { closed: true } : {}),
-              ...(n.quiet ? { quiet: n.quiet } : {}), ...(n.subLive ? { subLive: true } : {}), ...(n.moved ? { moved: n.moved } : {}),
-              ...(n.status === 'doing' && !n.closed && !n.moved && at && (!owners[at] || owners[at] === n.session) ? { terminal: at } : {}),
+              ...(n.quiet ? { quiet: n.quiet } : {}), ...(n.answered ? { answered: true } : {}), ...(n.subLive ? { subLive: true } : {}), ...(n.moved ? { moved: n.moved } : {}),
+              ...((n.status === 'doing' || n.answered) && !n.closed && !n.moved && at && (!owners[at] || owners[at] === n.session) ? { terminal: at } : {}),
             };
           }),
         // 아직 안 본 결과는 오래돼도 접지 않는다

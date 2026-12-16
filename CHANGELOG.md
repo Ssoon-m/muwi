@@ -2,6 +2,19 @@
 
 버전마다 바뀐 내용을 적습니다. 0.7.1부터는 패키지별(`@muwi/core`, `@muwi/herdr`, `@muwi/herdr-app`, 여럿에 해당하면 공통)로 나누고, 그 안을 추가, 변경, 뺌, 수정으로 나눕니다.
 
+## Unreleased
+
+### @muwi/graph & @muwi/core
+
+#### Added
+
+- **A summary strip under each graph's header.** One line shows `NOW` (the node in progress) and `NEXT` (up to three nodes left, in plan order), so you can read where a task stands without reading the graph. When the task asks you something, the strip turns into an `ASKS YOU` band with the whole question and an **Answer in terminal** button that goes to the session that asked. A blocked node shows `BLOCKED` with its reason in the same place.
+- **Herdr app: the Dock icon shows how many tasks need you.** The badge counts tasks in Needs you and clears when none are left. Web and Orca views don't set it.
+
+#### Fixed
+
+- **A question you already answered no longer keeps the task in Needs you.** After the AI writes `muwi node <id> wait`, a new message from you in that session, while the session works on the same task, now counts as the answer, even before the AI writes the next `start` (it can take a while, for example when the conversation is compacted first). The node is drawn as in progress with "answered, resuming". Answers given in a question dialog (AskUserQuestion) still wait for the AI's `start`.
+
 ## 0.19.2 (2026-12-14)
 
 ### @muwi/herdr-app

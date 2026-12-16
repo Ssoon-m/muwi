@@ -311,3 +311,34 @@ test('업데이트: 지침 파일로 지침을 받는 도구는 그 파일에 �
   touchSession(dir, 'c3', { tool: 'codex' }, env);
   assert.match(guideUpdate(dir, 'c3', env, root)!, /새로 생긴 규칙/);
 });
+
+test('결정 대기: 묻고 난 뒤 사람이 말을 걸어 세션이 이 작업에서 다시 일하면, AI가 다음 start를 적기 전이어도 Needs you로 세지 않는다', () => {
+  const t = setup([{ id: 'spec' }, { id: 'api', after: ['spec'] }]);
+  at(0); t.node('spec', 'doing', 'lead');
+  at(1); t.node('spec', 'done', 'lead');
+  at(2); t.node('api', 'waiting', 'lead', '송출 화면을 새 창으로 할까요?');
+  const iso = (min: number) => new Date(T0 + min * 60_000).toISOString();
+  const view = (s: Record<string, unknown>) => buildView(readPlan(t.dir, 'w1')!, readEvents(t.dir, 'w1'), { lead: { label: 'lead', tool: 'claude', ...s } }, T0 + 5 * 60_000);
+  const api = (v: ReturnType<typeof view>) => v.nodes.find(n => n.id === 'api')!;
+  const waiting = (s: Record<string, unknown>, why: string) => {
+    const v = view(s);
+    assert.equal(v.state, 'waiting', why);
+    assert.equal(api(v).answered, undefined, why);
+  };
+  waiting({ status: 'blocked' }, '질문 창이 떠 있다');
+  waiting({ status: 'done' }, '묻고 차례를 끝냈다');
+  // 묻는 그 차례에서 이어 일한다 (터미널은 working): 아직 답이 아니다
+  waiting({ status: 'working', promptAt: iso(1) }, '같은 차례');
+  waiting({ status: 'working' }, '차례를 모른다');
+  // 사람이 말을 걸었지만 세션은 다른 작업으로 갔다 ("B 먼저 해")
+  waiting({ status: 'working', promptAt: iso(3), work: 'other' }, '다른 작업으로 감');
+  // 말을 걸었는데 세션이 다시 입력을 기다린다
+  waiting({ status: 'blocked', promptAt: iso(3) }, '다시 묻는다');
+  // 묻고 난 뒤 사람이 말을 걸었고 이 작업에서 일한다: 답을 받았다
+  for (const s of [{ status: 'working', promptAt: iso(3) }, { promptAt: iso(3) }, { status: 'working', promptAt: iso(3), work: 'w1' }]) {
+    const v = view(s);
+    assert.equal(api(v).answered, true, JSON.stringify(s));
+    assert.equal(v.state, 'doing');
+    assert.equal(api(v).status, 'waiting'); // 기록은 그대로다. AI가 start를 적으면 풀린다
+  }
+});

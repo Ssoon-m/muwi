@@ -20,6 +20,8 @@ import {
   exec, home, theme, watchFolder, checking, shared, setShared, agents, panes, terminals, focused, updates, run, notify,
   layout as shownLayout, props as blockProps, window as appWindow, settings,
 } from "herdr";
+// 앱에 따라 없는 기능(Dock 배지 등)은 이름으로 가져오지 않는다: 그 앱이나 옛 판에는 없어서 칸이 뜨지 않는다
+import * as host from "herdr";
 
 const SELECTED = "muwi.selected";
 /**
@@ -106,6 +108,32 @@ const SHELF = {
   delete: { done: "지웠어요", busy: "Deleting…", fail: "Couldn't delete", text: (n) => `Deleted ${tasks(n)}. You can restore ${n === 1 ? "it" : "them"} within 30 days.`, undo: "restore" },
   restore: { done: "되살렸어요", busy: "Restoring…", fail: "Couldn't restore", text: (n) => `Restored ${tasks(n)}. Find ${them(n)} under "Archived" at the bottom.`, undo: "delete" },
 };
+let badgeShown;
+/**
+ * 앱 아이콘(macOS Dock)의 배지에 나를 기다리는 작업(Needs you) 수를 띄운다. 그래프 칸을 보지 않아도, 다른 앱에 가 있어도 보인다.
+ * 칸이 여럿이어도 같은 수를 적으니 마지막 것이 이겨도 같다. 바뀔 때만 적는다. 배지가 없는 앱(웹 보기, Orca)에서는 하지 않는다
+ */
+function showBadge(data) {
+  if (typeof host.setBadge !== "function" || checking()) return;
+  const n = (data.works ?? []).filter((w) => w.state === "waiting" && !w.archived).length;
+  const text = n > 0 ? String(n) : null;
+  if (text === badgeShown) return;
+  badgeShown = text;
+  host.setBadge(text);
+}
+
+/**
+ * 결정을 기다린다고 적혔지만 사람이 이미 답해서 세션이 다시 일하는 노드(answered)는 하는 중으로 그린다.
+ * 기록은 AI가 다음 start를 적을 때 풀리지만, 그사이(대화 요약 등으로 몇 초~몇 분) 사람에게 Needs you로 보이지 않게
+ */
+function resumeAnswered(data) {
+  const fix = (n) => {
+    if (n?.answered && n.status === "waiting") n.status = "doing";
+  };
+  for (const g of [...(data.graphs ?? []), data.selected].filter(Boolean)) for (const n of g.nodes ?? []) fix(n);
+  for (const w of data.works ?? []) for (const n of w.active ?? []) fix(n);
+}
+
 const STATE_NAME = { waiting: "Needs you", blocked: "Blocked", doing: "In progress", stalled: "Stalled", done: "Done" };
 /**
  * 하는 노드가 없는 작업(앞 노드를 끝내고 다음 노드를 아직 시작하지 않음)은 그 작업의 세션이 하는 일로 보여 준다 (muwi의 between).
@@ -679,6 +707,8 @@ export default class Muwi extends View {
         if (typeof data.version === "number" && data.version > BOARD_FORMAT) {
           throw Object.assign(new Error(`muwi is newer than this view (records format ${data.version}, this view reads up to ${BOARD_FORMAT}).`), typeof r.newerHint === "string" ? { hint: r.newerHint } : {});
         }
+        resumeAnswered(data);
+        showBadge(data);
         // 고른 작업이 없어졌으면 보는 중으로, 보는 중인 작업이 없어졌으면 보는 중을 비운다.
         // 읽는 사이 사람이 다른 작업을 골랐으면(보는 중이 바뀜) 그 선택을 지우지 않는다
         if (main && !data.selected && data.works.length) {
@@ -1225,6 +1255,7 @@ export default class Muwi extends View {
       // 점검(herdr-app check)에서는 터미널로 이동 단추도 견본으로 그려 본다
       .child(this.laneHead(t, work, v ?? row, on, now, head, checking() ? { terminal: "check", name: "견본" } : row ? this.talkOf(row, links) : null,
         Boolean(head.here) && (row?.talks ?? []).includes(head.here)))
+      .when(Boolean(v?.nodes?.length), (el) => el.child(this.laneSummary(t, work, v, checking() ? { terminal: "check", name: "견본" } : row ? this.talkOf(row, links) : null)))
       .child(v ? this.canvas(t, v, now, on) : div().flex_1().p(12).text_size(11).text_color(t.dim)
         .child(this.asked.has(work) && !this.loading ? "Couldn't load the graph" : "Loading…"));
   }
@@ -1274,6 +1305,57 @@ export default class Muwi extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); flip(cx); })
         .child(svg(`mods/muwi/${head.split ? "focus" : "split"}.svg`).size(13).text_color(t.muted)));
+  }
+
+  /**
+   * 큰 그래프 머리줄 아래의 요약 띠. 그래프를 읽지 않아도 "지금 뭐 하고, 다음은 뭐고, 나한테 묻는 게 있나"를 한 줄로 답한다.
+   *   - 결정을 기다리면(답하지 않은 waiting) 그 질문을 잘리지 않게 다 보여 주고, 그 대화의 터미널로 가는 단추를 둔다
+   *   - 막혔으면 막힌 이유를 같은 자리에 보여 준다
+   *   - 그 밖에는 NOW(하는 노드)와 NEXT(남은 노드, 계획 순서로 셋까지)를 한 줄로. 끝난 작업에는 띠가 없다
+   */
+  laneSummary(t, work, v, talk) {
+    const c = this.colors(t);
+    const nodes = v.nodes ?? [];
+    const ask = nodes.find((n) => n.status === "waiting" && !n.answered && !n.closed);
+    const stuck = !ask && nodes.find((n) => n.status === "blocked" && !n.closed);
+    const label = (text, color) => div().flex_none().text_size(9.5).font_semibold().text_color(color).child(text);
+    if (ask || stuck) {
+      const n = ask ?? stuck;
+      // 그 질문을 한 세션의 터미널로 간다 (작업에 세션이 여럿이면 다른 세션의 터미널일 수 있다)
+      const own = n.session ? v.sessions?.[n.session] : null;
+      if (own?.terminal) talk = { terminal: own.terminal, name: own.label ?? talk?.name ?? own.terminal };
+      const color = ask ? c.waiting : c.blocked;
+      return h_flex().id(`lane-sum-${work}`).flex_none().px(10).py(6).gap(8).items_start()
+        .border_b(1).border_color(tint(color, 0.5)).bg(tint(color, 0.12))
+        .child(label(ask ? "ASKS YOU" : "BLOCKED", color))
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.foreground)
+          .child(`${n.note || n.title}`))
+        .when(Boolean(ask && talk), (el) => el.child(div().id(`lane-sum-go-${work}`).flex_none().h(20).px(8).flex().items_center().rounded(5)
+          .bg(color).text_color(t.background).text_size(10.5).font_semibold().cursor_pointer()
+          .tooltip(`Go to terminal (${talk.name})`)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.select(work, cx);
+            this.jump(talk.terminal);
+          })
+          .child("Answer in terminal")));
+    }
+    const now = nodes.filter((n) => (n.status === "doing" || n.answered) && !n.closed);
+    const next = nodes.filter((n) => n.status === "todo").slice(0, 3).map((n) => n.title);
+    const more = nodes.filter((n) => n.status === "todo").length - next.length;
+    // 보여 줄 것이 없다 (끝난 작업, 남은 노드가 모두 닫힌 세션의 것): 띠를 그리지 않는다
+    if (!now.length && !next.length) return div();
+    return h_flex().id(`lane-sum-${work}`).flex_none().h(24).px(10).gap(8).items_center()
+      .border_b(1).border_color(t.border).bg(t.chrome)
+      .when(now.length > 0, (el) => el
+        .child(label("NOW", c.doing))
+        .child(div().flex_shrink_0().max_w(320).truncate().text_size(11).text_color(t.foreground)
+          .child(now.map((n) => n.title).join(" · ") + (now.some((n) => n.answered) ? " (answered, resuming)" : ""))))
+      .when(next.length > 0, (el) => el
+        .child(label("NEXT", t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted)
+          .child(next.join(" → ") + (more > 0 ? ` +${more}` : ""))));
   }
 
   /** 지도 줄: 큰 그래프에 못 들어간 작업의 작은 지도들. 머리를 누르면 접는다 (접으면 상태 색 점만) */
