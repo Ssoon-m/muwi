@@ -61,7 +61,7 @@ function terminalOfNode(v: WorkView, n: NodeView, joined: Set<string>): string |
 const SPOT: Record<ShowIn, (down: boolean) => Spot> = { pane: down => (down ? 'below' : 'beside'), tab: () => 'tab' };
 
 /** 새 세션의 프로그램과 첫 말. --agent로 도구 이름을 주면 그 도구가 첫 말을 받는 모양으로, 명령을 주면 그 명령 그대로 */
-function programFor(a: Args, dir: string, brief: string): { argv: string[]; inArgs: boolean; model?: string } {
+export function programFor(a: Args, dir: string, brief: string): { argv: string[]; inArgs: boolean; model?: string } {
   const me = sessionKey();
   const asked = str(a, 'agent')?.trim();
   const other = toolById(asked);

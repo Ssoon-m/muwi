@@ -730,6 +730,8 @@ export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' 
   past: boolean;
   /** 이 작업으로 갈 때 열 터미널 (터미널 연결이 알려 준 주소). 모르면 없다 */
   terminal?: string;
+  /** 이 작업을 넘긴 봇 (muwi bot hand). muwi board만 채운다 */
+  bot?: string;
 };
 
 const URGENT: Partial<Record<NodeStatus, number>> = { waiting: 0, blocked: 1, doing: 2 };
