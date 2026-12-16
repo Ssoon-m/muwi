@@ -119,7 +119,7 @@ function readPlanText(a: Args): string {
 const MARK: Record<NodeStatus, string> = { todo: '○', doing: '●', waiting: '⏸', blocked: '✗', done: '✓' };
 /** 노드의 표시. 시작한 적이 있는데 아직으로 돌아간 노드는 잠시 멈춘 것이다 */
 const markOf = (n: PlanNode) => (n.status === 'todo' && (n.attempt ?? 0) > 0 ? '⏸' : MARK[n.status]);
-const STATE_NAME: Record<WorkView['state'], string> = { waiting: '응답 대기', blocked: '막힘', doing: '작업 중', stalled: '멈춤', done: '끝' };
+const STATE_NAME: Record<WorkView['state'], string> = { waiting: '응답 대기', blocked: '막힘', doing: '작업 중', aside: '치워 둠', stalled: '멈춤', done: '끝' };
 /** 하는 노드가 없을 때 그 작업의 세션이 하는 일 (세션이 무얼 하는지 모르면 적지 않는다) */
 const BETWEEN_NAME: Partial<Record<Between, string>> = { working: '다음 노드 준비 중', asking: '세션이 입력을 기다림', stopped: '세션이 멈춤', gone: '맡은 세션이 없음' };
 /** 하는 중이라고 적힌 노드를 하던 세션이 일을 멈췄을 때 */
@@ -554,8 +554,8 @@ function cmdArchive(a: Args, dir: string, on: boolean) {
     return v;
   });
   // 하나라도 받을 수 없으면 아무것도 적지 않는다
-  const busy = on ? views.filter(v => v.state !== 'done' && v.state !== 'stalled' && !v.archived) : [];
-  if (busy.length) throw new Fail(`아직 하는 중이라 보관하지 않아요: ${busy.map(v => `${v.work}(${STATE_NAME[v.state]})`).join(', ')}. 끝났거나 멈춘 작업만 보관해요`);
+  const busy = on ? views.filter(v => v.state !== 'done' && v.state !== 'stalled' && v.state !== 'aside' && !v.archived) : [];
+  if (busy.length) throw new Fail(`아직 하는 중이라 보관하지 않아요: ${busy.map(v => `${v.work}(${STATE_NAME[v.state]})`).join(', ')}. 끝났거나 멈췄거나 치워 둔 작업만 보관해요`);
   for (const v of views) {
     if (on === Boolean(v.archived)) {
       out(`${v.work}: ${on ? '이미 보관했어요' : '보관한 작업이 아니에요'}`);

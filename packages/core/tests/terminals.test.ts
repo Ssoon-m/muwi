@@ -124,7 +124,7 @@ test('하는 노드가 없는 작업은 그 세션이 하는 일로 보인다: �
   assert.deepEqual(shown(ENV), ['doing', 'unknown']);
   // 세션이 다른 작업으로 갔다
   attach(s.dir, 'lead', 'other', ENV);
-  assert.deepEqual(shown(one('working')), ['stalled', 'gone']);
+  assert.deepEqual(shown(one('working')), ['aside', 'gone']);
 });
 
 test('하는 중이라고 적힌 노드도 그 세션이 일을 멈췄으면 멈춘 것으로 보인다. 목록에는 그 세션의 터미널도 준다', () => {
