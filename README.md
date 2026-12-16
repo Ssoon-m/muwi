@@ -147,6 +147,7 @@ AI가 기록에서 원인을 찾습니다. 예를 들어 브랜치를 만든 노
 | --- | --- |
 | 처음 써 보기 | [시작하기](docs/getting-started.md) |
 | 할 일 찾기 | [결과가 이상할 때 원인 찾기](docs/guides/find-cause.md) · [진행 중에 계획 바꾸기](docs/guides/change-plan.md) · [하던 작업 이어 가기](docs/guides/continue-work.md) · [서브에이전트와 새 세션 다루기](docs/guides/delegation.md) · [정해 둔 순서로 진행시키기](docs/guides/fixed-workflow.md) · [문제 해결하기](docs/guides/troubleshooting.md) · [Using muwi in Orca](docs/guides/orca.md) · [Using muwi in the browser](docs/guides/web.md) |
+| 봇에게 일 맡기기 | [봇에게 요청 맡기기](docs/guides/bot.md) |
 | 정확한 내용 확인하기 | [그래프 화면](docs/reference/graph.md) · [명령어](docs/reference/commands.md) · [설치와 설정](docs/reference/setup.md) · [기록 파일](docs/reference/records.md) · [제한 사항](docs/reference/limits.md) |
 | 원리 이해하기 | [동작 원리](docs/how-it-works.md) |
 | 코드 고치기 | [개발과 기여](CONTRIBUTING.md) |
