@@ -936,14 +936,31 @@ export default class Muwi extends View {
   }
 
   /** 그 터미널로 간다. pane에 있으면 그 pane으로, pane 없이 떠 있으면 그 자리에서 들여다본다 */
-  go(terminal) {
+  go(terminal, w = null, cx = null) {
     if (!terminal || checking()) return;
     if (panes().some((p) => p.terminal === terminal)) run("pane.focus", { terminal });
+    // 작업 줄에서 눌렀는데 그 세션이 탭 없이 돈다: 그 작업의 Space에 탭으로 두고 그리로 간다
+    else if (w && cx && this.here(terminal)) this.bringIn(terminal, w, cx);
     else if (this.here(terminal)) run("terminal.peek", { terminal });
     // 다른 앱(Herdr와 Orca를 함께 쓸 때)의 터미널이다. 이 앱에서는 그리로 갈 수 없다
     else if (this.elsewhere(terminal)) notify({ title: "That session runs in another app", body: "Its terminal isn't in this window. Switch to the app it runs in.", level: "info" });
     // 누르는 사이에 터미널이 닫혔다. 앱의 오류(terminal.peek failed) 대신 무슨 일인지 알린다
     else notify({ title: "That session's terminal is closed", body: "You can pick it up from \"To continue\" in the details pane.", level: "info" });
+  }
+
+  /**
+   * 탭 없이 도는 세션에 탭을 주고 그리로 간다. 탭은 보고 있는 Space에 생기므로, 그 작업의 Space가 있으면 먼저 그리로 옮긴다
+   * (없으면 지금 Space에 둔다)
+   */
+  bringIn(terminal, w, cx) {
+    const space = this.spaceOf(w);
+    if (space) run("space.select", { id: space.id });
+    cx.spawn(async (cx) => {
+      if (space) await cx.sleep(200);
+      run("terminal.keep", { terminal });
+      await cx.sleep(600);
+      run("pane.focus", { terminal });
+    });
   }
 
   /**
@@ -2156,14 +2173,14 @@ export default class Muwi extends View {
   openWork(w, cx) {
     this.select(w.work, cx);
     const talk = this.talkOf(w, this.links());
-    if (talk) this.jump(talk.terminal);
+    if (talk) this.jump(talk.terminal, w, cx);
   }
 
   /** 그 터미널로 간다. 키보드를 따라가는 그래프 칸들이 그 대화의 다른 작업으로 바꾸지 않게 알린다 */
-  jump(terminal) {
+  jump(terminal, w = null, cx = null) {
     if (!terminal) return;
     if (!checking()) setShared(JUMP, { terminal, at: Date.now() });
-    this.go(terminal);
+    this.go(terminal, w, cx);
   }
 
   /**
@@ -2510,7 +2527,7 @@ export default class Muwi extends View {
   /** 봇이 넘겼는데 새 세션이 아직 계획을 적지 않은 작업 한 줄. 누르면 그 새 세션의 터미널로 간다 */
   startingRow(t, c, s, compact) {
     const mark = div().w(14).flex_none().text_size(11).text_color(c.doing).child(SPIN[Math.floor(Date.now() / 120) % SPIN.length]);
-    const go = (_e, cx) => { cx.stop_propagation(); this.jump(s.terminal); };
+    const go = (_e, cx) => { cx.stop_propagation(); this.jump(s.terminal, { work: s.work, project: s.project }, cx); };
     if (compact) {
       return h_flex().id(`starting-${s.work}`).h(26).flex_none().items_center().justify_center().rounded(6).bg(t.chrome).hover((st) => st.bg(t.hover)).cursor_pointer()
         .on_click(go).child(mark);
