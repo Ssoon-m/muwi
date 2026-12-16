@@ -166,6 +166,9 @@ muwi가 남기는 파일의 위치와 형식을 정리했습니다. 기록을 �
 | 파일 | 내용 |
 | --- | --- |
 | `config.json` | `layout` 설정 |
+| `projects.json` | `muwi project set`으로 정한 저장소별 이름표와 색 |
+| `.projects-picked.json` | 저장소마다 한 번 고른 기본 이름표 (나중에 바뀌지 않게) |
+| `.projects-seen.json` | 작업의 폴더 → 찾은 저장소. worktree를 지운 뒤에도 같은 프로젝트로 보이게 기억해 둡니다 |
 | `setup.json` | `muwi setup`이 설치한 항목과 위치, 터미널 연결의 경로(`terminals`), 보기의 경로와 그 보기가 넣은 것(`views`) |
 | `.spawns/<터미널>.json` | `muwi run`이 띄운 터미널마다 맡긴 작업과 노드. 환경 변수를 넘기지 못하는 터미널 연결을 위한 것이고, 맡은 세션이 붙으면 지웁니다 |
 | `.bots/<봇>/handed.jsonl` | 봇이 넘긴 작업. `muwi board`는 이것으로 작업마다 넘긴 봇(`bot`)을 붙이고 봇 목록(`bots`)을 줍니다. 같은 작업을 여러 봇이 넘겼으면 가장 나중에 넘긴 봇입니다 |
