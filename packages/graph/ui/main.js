@@ -2175,13 +2175,15 @@ export default class Muwi extends View {
     const keys = talksOf(w);
     if (!keys.length) return null;
     const running = agents();
+    // 탭에 놓인 에이전트(agents)와, 탭 없이 뒤에서 도는 에이전트 터미널(상태가 있다. 셸은 없다)
     const live = new Set(running.map((a) => a.address));
+    for (const x of terminals() ?? []) if (x.state === "live" && x.status) live.add(x.address);
     const open = (terminals() ?? []).filter((x) => live.has(x.address) && keys.includes(this.ownerOf(x.address)));
     if (!open.length) return null;
     const rank = (x) => (links.get(x.address) === w.work ? 0 : 1000) + keys.indexOf(this.ownerOf(x.address));
     const best = open.sort((a, b) => rank(a) - rank(b))[0];
     const a = running.find((y) => y.address === best.address);
-    return { terminal: best.address, name: a?.space_name || a?.tab_name || best.address };
+    return { terminal: best.address, name: a?.space_name || a?.tab_name || best.name || best.address };
   }
 
   /**
