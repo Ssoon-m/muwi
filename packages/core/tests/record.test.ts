@@ -330,8 +330,9 @@ test('결정 대기: 묻고 난 뒤 사람이 말을 걸어 세션이 이 작업
   // 묻는 그 차례에서 이어 일한다 (터미널은 working): 아직 답이 아니다
   waiting({ status: 'working', promptAt: iso(1) }, '같은 차례');
   waiting({ status: 'working' }, '차례를 모른다');
-  // 사람이 말을 걸었지만 세션은 다른 작업으로 갔다 ("B 먼저 해")
-  waiting({ status: 'working', promptAt: iso(3), work: 'other' }, '다른 작업으로 감');
+  // 사람이 말을 걸었지만 세션은 다른 작업으로 갔다 ("B 먼저 해"): 답한 것이 아니라 치워 둔 것이다
+  const away = view({ status: 'working', promptAt: iso(3), work: 'other' });
+  assert.deepEqual([away.state, api(away).answered, api(away).moved], ['aside', undefined, 'other']);
   // 말을 걸었는데 세션이 다시 입력을 기다린다
   waiting({ status: 'blocked', promptAt: iso(3) }, '다시 묻는다');
   // 묻고 난 뒤 사람이 말을 걸었고 이 작업에서 일한다: 답을 받았다

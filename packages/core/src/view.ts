@@ -127,7 +127,12 @@ export type NodeView = PlanNode & {
 /** 계획이 바뀐 한 번. shapes: 생긴 노드의 모양, edits: 바뀐 노드의 바뀐 필드 (전과 뒤) */
 export type Change = { at: string; by: 'ai' | 'human'; why?: string; first: boolean; added: string[]; removed: string[]; changed: string[]; shapes: NodeShape[]; edits: NodeEdit[] };
 /** stalled: 끝나지 않은 노드가 있는데 그 노드를 하던 세션이 모두 닫혔거나 다른 작업으로 갔다 */
-export type WorkState = 'waiting' | 'blocked' | 'doing' | 'stalled' | 'done';
+/**
+ * aside: 이 작업을 하던 대화가 끝내지 않은 채 다른 작업으로 넘어갔다 (같은 대화에서 다른 작업의 계획을 적었다). 아무도 이 작업을 하지 않는다.
+ * 사람이 대화를 돌린 것이라 끊긴 것(stalled: 세션이 닫혔다)과 다르다. 남긴 질문(결정 대기)이 있어도 지금 답할 대화가 없으니 Needs you로 세지 않는다.
+ * 다시 노드를 시작하면 풀리고, 보관할 수 있다
+ */
+export type WorkState = 'waiting' | 'blocked' | 'doing' | 'aside' | 'stalled' | 'done';
 /**
  * 하는 노드가 없는 작업(앞 노드를 끝내고 다음 노드를 아직 시작하지 않음)에서, 그 작업에 붙어 있는 세션이 하는 일.
  * working: 다음 노드를 준비하고 있다(작업 중), asking: 세션이 입력을 기다린다(응답 대기), stopped: 세션이 노드를 남긴 채 멈췄다(응답 대기),
@@ -495,6 +500,12 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
     const quiet = (n.bg || subLive) && said === 'stopped' ? undefined : said;
     if (quiet) view.quiet = quiet;
     if (n.status === 'waiting' && !view.closed && answeredAfter(n.id, plan.work, events, sessions)) view.answered = true;
+    // 묻고 나서 그 대화가 답을 받기 전에 다른 작업으로 갔다: 이 질문을 기다리는 대화가 없다 (작업은 aside)
+    if (n.status === 'waiting' && !view.closed && !view.answered) {
+      const asker = waitSession(n.id, events);
+      const there = asker ? sessions[asker]?.work : undefined;
+      if (there && there !== plan.work) view.moved = there;
+    }
     if (n.status === 'todo' && (n.attempt ?? 0) > 0) view.paused = true;
     if ((n.status === 'doing' || n.status === 'waiting') && (n.after ?? []).some(p => plan.nodes.find(x => x.id === p)?.status !== 'done')) view.early = true;
     if (mine.length) view.spawn = mine[mine.length - 1];
@@ -528,10 +539,11 @@ export function buildView(plan: Plan, events: Event[], sessions: Record<string, 
   const between: Between | undefined = handRuns ? 'working' : attached;
   // 그 작업에 붙어 있는 세션이 뒤에서 도는 서브에이전트를 기다린다: 보기가 세션 상태를 새로 볼 때(멈춤) 이것을 보고 작업 중으로 둔다
   const subLive = handRuns || (between ? Object.entries(sessions).some(([key, s]) => s.work === plan.work && !closed.has(key) && s.agents?.length) : false);
-  const state: WorkState = base ?? BETWEEN_STATE[between!];
   // 맡은 세션이 없다: 이 작업을 직접 한 세션(계획이나 노드를 서브에이전트 없이 적은 세션) 중 가장 늦게 적은, 살아 있는 세션이 다른 작업에 붙어 있으면 그리로 간 것이다.
   // 다른 작업의 세션이 서브에이전트로 노드 하나를 도운 것은 따르지 않는다
   const movedTo = between === 'gone' ? movedOf(plan.work, events, sessions, closed) : undefined;
+  // 대화가 다른 작업으로 넘어갔으면 끊긴 것(stalled)이 아니라 치워 둔 것(aside)이다
+  const state: WorkState = base ?? (movedTo ? 'aside' : BETWEEN_STATE[between!]);
 
   // 새 결과: 마지막 노드가 끝난 뒤로 사람이 보지 않았다. 이 기능이 생기기 전에 끝난 작업은 본 것으로 친다
   let unread = false;
@@ -622,14 +634,21 @@ export function unionMs(spans: [number, number][]): number {
  * - 지금 세션이 입력을 기다리거나(blocked) 멈췄으면 답을 받고 일하는 중이 아니다
  * 질문 창(AskUserQuestion)으로 받은 답은 새 차례가 아니라서 여기서 알 수 없다: AI가 다음 start를 적을 때까지 그대로 기다림으로 둔다 (보여 주는 쪽으로 틀린다)
  */
-function answeredAfter(node: string, work: string, events: Event[], sessions: Record<string, SessionInfo>): boolean {
-  let wait: Event | undefined;
+/** 노드의 마지막 기록이 기다림이면 그 기록 */
+function lastWait(node: string, events: Event[]): Event | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (e.type !== 'node' || e.node !== node) continue;
-    if (e.status === 'waiting') wait = e;
-    break;
+    return e.status === 'waiting' ? e : undefined;
   }
+  return undefined;
+}
+
+/** 기다림을 적은 세션 */
+const waitSession = (node: string, events: Event[]): string | undefined => lastWait(node, events)?.session;
+
+function answeredAfter(node: string, work: string, events: Event[], sessions: Record<string, SessionInfo>): boolean {
+  const wait = lastWait(node, events);
   const s = wait?.session ? sessions[wait.session] : undefined;
   if (!wait || !s?.promptAt || Date.parse(s.promptAt) <= Date.parse(wait.at)) return false;
   if (s.work && s.work !== work) return false;
@@ -736,7 +755,7 @@ export function loadView(dir: string, work: string, env: NodeJS.ProcessEnv = pro
   return buildView(plan, events, sessions, clock.now().getTime(), live.closed, resultsSince(dir));
 }
 
-const ORDER: Record<WorkState, number> = { waiting: 0, blocked: 1, doing: 2, stalled: 3, done: 4 };
+const ORDER: Record<WorkState, number> = { waiting: 0, blocked: 1, doing: 2, aside: 3, stalled: 4, done: 5 };
 /** 보관하고 꺼낸 사건 */
 const SHELF: ReadonlySet<string> = new Set(['archive', 'unarchive']);
 /** 사람이 남긴 표시: 작업에 일어난 일이 아니라서 보관한 작업을 목록으로 되돌리지 않는다 */
@@ -796,7 +815,7 @@ export function loadBoard(dir: string, env: NodeJS.ProcessEnv = process.env): { 
       if (!v) continue;
       // 살아 있는 세션이 하고 있는 작업은 오래돼도 접지 않는다
       // 세션이 무얼 하는지 모르는 작업도 오래 그대로면 접는다
-      const still = v.state === 'done' || v.state === 'stalled' || v.between === 'unknown';
+      const still = v.state === 'done' || v.state === 'stalled' || v.state === 'aside' || v.between === 'unknown';
       const terminal = terminalOf(v);
       works.push({
         work: v.work,

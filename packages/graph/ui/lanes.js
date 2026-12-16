@@ -8,7 +8,7 @@
 export const LANE = { w: 380, h: 260, gap: 6, pad: 6 };
 
 /** 자리를 다툴 때의 등급: 낮을수록 급하다. 끝은 이미 자리에 있던 것만 남는다 */
-const GRADE = { waiting: 0, blocked: 0, doing: 1, stalled: 2, done: 3 };
+const GRADE = { waiting: 0, blocked: 0, doing: 1, aside: 2, stalled: 2, done: 3 };
 // 상태를 모르면(값이 없거나 처음 보는 값) 목록처럼 작업 중으로 본다.
 // 지난 작업으로 접힌 끝나지 않은 작업(세션 상태를 모른 채 오래 소식이 없는 작업 등)은 멈춤과 같은 급이다
 const grade = (row) => (row?.past && row.state !== "done" ? GRADE.stalled : GRADE[row?.state] ?? 1);
