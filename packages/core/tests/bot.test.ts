@@ -40,17 +40,20 @@ test('muwi bot new: 기록 폴더의 .bots/<이름>에 봇 폴더와 맡은 일(
   assert.deepEqual(JSON.parse(muwi(['board']).out).works, []);
 });
 
-test('muwi bot start: 봇 폴더에서 첫 말 없이 봇 세션을 띄우고(기본 새 탭) 봇 이름을 환경 변수로 넘긴다. 떠 있으면 다시 띄우지 않는다', () => {
+test('muwi bot start: 봇 폴더에서 첫 말 없이 봇 세션을 띄우고(기본은 놓지 않고 뒤에서) 봇 이름을 환경 변수로 넘긴다. 떠 있으면 다시 띄우지 않는다', () => {
   const { dir, muwi, did } = bench();
   muwi(['bot', 'new', 'dispatch']);
   const r = muwi(['bot', 'start', 'dispatch']);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /봇을 띄웠어요: dispatch \(t7\) · tab/);
-  const [launch, arrange] = did();
+  assert.match(r.out, /봇을 띄웠어요: dispatch \(t7\)\n/);
+  const [launch, ...rest] = did();
+  assert.equal(rest.filter(c => c.do === 'arrange').length, 0);
   assert.deepEqual(launch.argv, ['claude']);
   assert.equal(launch.env.MUWI_BOT, 'dispatch');
   assert.equal(fs.realpathSync(launch.cwd), fs.realpathSync(path.join(dir, '.bots', 'dispatch')));
-  assert.equal(arrange.spot, 'tab');
+  muwi(['bot', 'new', 'tabbed']);
+  muwi(['bot', 'start', 'tabbed', '--show', 'tab']);
+  assert.equal(did().filter(c => c.do === 'arrange').at(-1)!.spot, 'tab');
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.bots', 'dispatch', 'bot.json'), 'utf8')).terminal, 't7');
   // 첫 말을 받는 옵션도 함께 뺀다
   muwi(['bot', 'new', 'other']);
