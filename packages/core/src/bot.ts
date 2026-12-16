@@ -302,6 +302,8 @@ function cmdHand(a: Args, dir: string) {
   const row: Handed = { at: nowIso(), work, task: task.trim().slice(0, 2000), terminal: r.terminal, cwd, session: sessionKey() };
   fs.appendFileSync(ledgerFile(dir, bot.name), JSON.stringify(row) + '\n');
   out(`넘겼어요: ${work} → ${r.name ?? work} (${r.terminal})${r.placed ? ` · ${r.placed}` : ''}`);
+  // 놓지 않은 세션은 탭에 없다. 어디서 보는지 사람에게 알려 주게 한다
+  if (!r.placed) out('탭에 놓지 않고 뒤에서 돌아요. 작업 목록에서 이 봇 아래의 그 작업 줄을 누르면 세션이 열려요.');
   if (!sent) {
     out(`맡길 일이 아직 전달되지 않았어요. 그 터미널(${r.terminal})에 폴더 신뢰 확인 같은 것이 떠 있을 수 있어요. 사람에게 풀어 달라고 한 뒤 아래 말을 그 세션에 붙여 넣어 달라고 해요.`);
     out(brief);
