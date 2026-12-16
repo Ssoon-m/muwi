@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, adoptSpawn, guideUpdate, handleHook, sessionInstructions } from './hook.ts';
 import { cmdBoard } from './board.ts';
+import { cmdBot } from './bot.ts';
 import { cmdPeek, cmdResume, cmdRun, cmdTell, cmdTidy, cmdWait } from './delegate.ts';
 import { Fail, dur, join, needPlan, out, parseArgs, resolveWork, str, type Args } from './kit.ts';
 import { hasTerminals, loadPlugins, pluginFailures, pluginPackages, terminals, views } from './plugins.ts';
@@ -65,6 +66,14 @@ const HELP = `사용법: muwi <명령>
   muwi tell <id> "<말>"                그 노드를 맡은 세션에 말을 보낸다
   muwi tidy [<작업>]                    끝난 노드를 맡았던 새 세션의 터미널을 닫는다 (사람이 정리하라고 할 때)
   muwi resume <id> [--new] [--show pane|tab]   닫힌 세션이 하던 노드를 이어 한다 (하던 대화를 다시 열거나 새 대화로)
+
+  봇 (받은 요청을 새 세션에 넘기는 오래 떠 있는 세션. 넘긴 작업은 작업 목록에서 봇 아래에 모인다)
+  muwi bot new <이름> [--about "<맡은 일>"]   봇 폴더를 만든다. 맡은 일과 나누는 기준은 그 폴더의 AGENTS.md에 적는다
+  muwi bot list                        봇들과 넘긴 작업 수
+  muwi bot ask <이름> "<말>"           봇에게 말한다. 꺼져 있으면 그 말로 봇을 띄운다 (그래프 칸의 봇 입력칸이 쓴다)
+  muwi bot start <이름> [--show pane|tab] [--agent "<도구나 명령>"] [--inline]   봇 폴더에서 봇 세션을 띄운다 (기본은 새 탭, --inline은 이 터미널에서)
+  muwi bot hand <작업 이름> "<맡길 일>" [--cwd <폴더>] [--show pane|tab] [--name <이름>] [--agent "<도구나 명령>"] [--bot <이름>]
+                                       (봇 세션에서) 요청을 새 세션에 넘긴다. 새 세션은 그 작업 이름으로 계획을 적는다
 
   보기
   muwi status [--all] [--json]         작업 목록 (응답 대기·막힘·새 결과가 위). 오래된 작업과 보관한 작업은 빼고, --all이면 다 보여 준다
@@ -1065,7 +1074,7 @@ const help = () => {
 /** 코어의 명령. 보기가 같은 이름의 명령을 더해도 코어가 먼저다 */
 const CORE = new Set([
   'plan', 'add', 'remove', 'move', 'node', 'flag', 'viewed', 'delete', 'restore', 'show', 'title', 'status', 'session', 'guide', 'board',
-  'run', 'wait', 'peek', 'tell', 'tidy', 'resume', 'hook', 'setup', 'config', 'version', '--version', '-v', 'help', '--help', '-h',
+  'run', 'wait', 'peek', 'tell', 'tidy', 'resume', 'bot', 'hook', 'setup', 'config', 'version', '--version', '-v', 'help', '--help', '-h',
 ]);
 
 /** 명령마다 받는 옵션. 여기 없는 옵션은 오류다 (오타가 조용히 무시되지 않게). 옵션을 더하면 여기에도 적는다 */
@@ -1091,6 +1100,7 @@ const FLAGS: Record<string, string[]> = {
   tell: ['work'],
   tidy: ['work'],
   resume: ['work', 'show', 'down', 'name', 'agent', 'new', 'force'],
+  bot: ['about', 'show', 'agent', 'cwd', 'name', 'bot', 'inline'],
   hook: ['event', 'from', 'tool'],
   setup: ['tool', 'tools', 'all', 'remove'],
   config: [],
@@ -1128,6 +1138,7 @@ async function run(cmd: string | undefined, a: Args, dir: string) {
     case 'tell': return cmdTell(a, dir);
     case 'tidy': return cmdTidy(a, dir);
     case 'resume': return cmdResume(a, dir);
+    case 'bot': return cmdBot(a, dir);
     case 'hook': return cmdHook(a, dir);
     case 'setup': return cmdSetup(a, dir);
     case 'config': return cmdConfig(a, dir);
