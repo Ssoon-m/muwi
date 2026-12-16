@@ -227,7 +227,8 @@ function cmdStart(a: Args, dir: string) {
     process.exitCode = r.status ?? 0;
     return;
   }
-  const show = showOf(a, 'tab');
+  // 기본은 놓지 않고 뒤에서 돌린다 (보기가 그 위에 띄워 대화한다). --show로 탭이나 옆 칸에 놓을 수 있다
+  const show = showOf(a);
   const r = launch({ cwd: botDir(dir, name), name, argv, env: { [BOT_ENV]: name }, show });
   writeJson(botFile(dir, name), { ...bot, ...(agent ? { agent } : {}), terminal: r.terminal, startedAt: nowIso() } satisfies Bot);
   out(`봇을 띄웠어요: ${name} (${r.terminal})${r.placed ? ` · ${r.placed}` : ''}`);
@@ -257,7 +258,7 @@ function cmdAsk(a: Args, dir: string) {
     return;
   }
   const p = programFor({ ...a, flags: bot.agent ? { agent: bot.agent } : {} }, dir, text);
-  const r = launch({ cwd: botDir(dir, name), name, argv: p.argv, env: { [BOT_ENV]: name }, show: 'tab' });
+  const r = launch({ cwd: botDir(dir, name), name, argv: p.argv, env: { [BOT_ENV]: name } });
   writeJson(botFile(dir, name), { ...bot, terminal: r.terminal, startedAt: nowIso() } satisfies Bot);
   if (!p.inArgs && !(t.send?.(r.terminal, text, process.env) ?? false)) {
     out(`봇을 띄웠는데 말을 아직 보내지 못했어요: ${name} (${r.terminal}). 그 탭에서 다시 말해 주세요.`);

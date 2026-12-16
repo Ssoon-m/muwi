@@ -5,6 +5,7 @@
 // 보기는 이것만 읽고 그린다. 기록을 바꾸지 않는다 (휴지통에서 30일 지난 작업과, 7일 넘게 남은 서브에이전트 표시만 치운다).
 import path from 'node:path';
 import { TOOLS } from './connectors/tools.ts';
+import { projectsOf } from './project.ts';
 import { boardBots, botOfWorks } from './bot.ts';
 import { ROOT } from './events.ts';
 import { str, type Args, out } from './kit.ts';
@@ -77,6 +78,15 @@ async function board(a: Args, dir: string) {
     if (bot) w.bot = bot;
   }
   const bots = boardBots(dir, owner, clock.now().getTime());
+  // 작업마다 어느 저장소의 일인지 붙인다 (보기가 작업 줄에 이름표로 그린다)
+  const found = projectsOf(dir, board.works.map(w => w.work));
+  for (const w of board.works) {
+    const p = found.of.get(w.work);
+    if (p) w.project = p;
+    const cwd = found.cwdOf.get(w.work);
+    if (cwd) w.cwd = cwd;
+  }
+  const projects = found.projects;
   // --work를 여러 번 주면 그 작업들을 모두 그린다. 첫 작업이 고른 작업이다.
   // 고른 작업이 없으면 맨 위 작업을 보여 준다. 접어 둔 지난 작업보다 지금 작업이 먼저이고, 보관한 작업은 고르지 않는다 (모두 보관했으면 고른 작업이 없다)
   const asked = [...new Set(a.multi.work ?? [])];
@@ -116,5 +126,5 @@ async function board(a: Args, dir: string) {
     // malformed setup.json shouldn't block board output
   }
   const tools = TOOLS.map(t => ({ id: t.id, name: t.name, command: t.command }));
-  out(JSON.stringify({ version: BOARD_VERSION, dir, now, ...board, ...(bots.length ? { bots } : {}), sessions, owners, ...(states ? { terminalStates: states } : {}), ...(setupTools ? { setupTools } : {}), tools, ...extra, ...(update ? { update } : {}), selected, ...(asked.length > 1 ? { graphs } : {}) }));
+  out(JSON.stringify({ version: BOARD_VERSION, dir, now, ...board, ...(bots.length ? { bots } : {}), ...(projects.length ? { projects } : {}), sessions, owners, ...(states ? { terminalStates: states } : {}), ...(setupTools ? { setupTools } : {}), tools, ...extra, ...(update ? { update } : {}), selected, ...(asked.length > 1 ? { graphs } : {}) }));
 }

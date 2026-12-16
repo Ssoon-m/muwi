@@ -720,6 +720,10 @@ export const PAST_DAYS = 7;
 export type WorkSummary = Pick<WorkView, 'work' | 'title' | 'request' | 'state' | 'between' | 'subLive' | 'movedTo' | 'quiet' | 'unread' | 'archived' | 'createdAt' | 'updatedAt' | 'counts' | 'spentMs'> & {
   /** 이 작업을 한 대화(세션)들: 계획을 낸 대화 먼저, 나머지는 최근에 본 순. 보기가 누를 때 그 대화로 간다 */
   talks?: string[];
+  /** 이 작업의 저장소 이름 (muwi board가 계획의 폴더로 찾아 붙인다) */
+  project?: string;
+  /** 계획을 적은 세션의 폴더 (muwi board가 붙인다. 보기가 멀티플렉서의 공간과 짝짓는 데 쓴다) */
+  cwd?: string;
   /**
    * 지금 눈여겨볼 노드들: 사람을 기다리는 것, 막힌 것, 하는 중인 것. closed: 그 노드를 하던 세션이 닫혔다.
    * quiet: 그 노드를 하던 세션이 일을 멈췄다. moved: 그 노드를 하던 세션이 간 다른 작업.
