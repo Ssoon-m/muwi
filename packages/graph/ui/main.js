@@ -305,7 +305,13 @@ const SAMPLE = (() => {
       { ...work, work: "old", title: "지난 작업", state: "done", past: true, active: [] },
       { ...work, work: "finished", title: "끝난 작업", state: "done", past: false, active: [] },
       { ...work, work: "shelved", title: "보관한 작업", state: "done", archived: true, past: false, active: [] },
+      // 봇이 넘긴 작업은 봇 아래에 모인다
+      { ...work, work: "handed-ask", title: "봇이 넘긴 작업 (응답 대기)", state: "waiting", bot: "dispatch", past: false, active: [{ id: "branch", title: "브랜치 정하기", status: "waiting", note: "어느 브랜치에서 딸까요?" }] },
+      { ...work, work: "handed-run", title: "봇이 넘긴 작업 (작업 중)", state: "doing", bot: "dispatch", past: false, active: [{ id: "impl", title: "구현", status: "doing" }] },
     ],
+    bots: [{ name: "dispatch", about: "요청을 나눠 새 세션에 넘긴다", terminal: "t1", works: ["handed-new", "handed-ask", "handed-run"],
+      starting: [{ work: "handed-new", at: "2026-01-01T00:00:00.000Z", task: "견본으로 넘긴 말", terminal: "t1" }] },
+      { name: "review", about: "PR 리뷰 요청을 받아 넘긴다", works: [] }],
     errors: [],
     // herdr-app check는 견본으로 새 판 배너까지 그려 본다
     update: { current: "0.9.0", latest: "0.10.0", url: "https://github.com/Ssoon-m/muwi/releases/tag/v0.10.0" },
@@ -1889,9 +1895,25 @@ export default class Muwi extends View {
       else if (solo) free.push(a);
     }
     const bucket = { need: [], blocked: [], fresh: [], doing: [], stalled: [], free: [], done: [] };
+    // 봇이 넘긴 작업(muwi bot hand)은 상태별 묶음이 아니라 그 봇 아래에 모은다. 봇 안에서도 사람이 볼 일이 위다.
+    // 다만 사람의 답을 기다리는 작업은 답할 곳이 한 곳이게 Needs you에 두고, 봇 머리줄에는 그 수만 보인다
+    const byBot = new Map();
+    const needOf = new Map();
+    const place = (item) => (item.kind === "starting" ? 3.5 : item.w.state === "waiting" || item.ask ? 0
+      : item.w.state === "blocked" ? 1 : item.w.unread ? 2 : item.w.state === "stalled" ? 4 : item.w.state === "done" ? 5 : 3);
     for (const w of current) {
       const mine = byWork.get(w.work) ?? [];
       const item = { kind: "work", w, agents: mine, ask: mine.some((a) => a.status === "blocked") };
+      if (w.bot && (w.state === "waiting" || item.ask)) {
+        needOf.set(w.bot, (needOf.get(w.bot) ?? 0) + 1);
+        bucket.need.push({ ...item, bot: w.bot });
+        continue;
+      }
+      if (w.bot) {
+        if (!byBot.has(w.bot)) byBot.set(w.bot, []);
+        byBot.get(w.bot).push(item);
+        continue;
+      }
       if (w.state === "waiting" || item.ask) bucket.need.push(item);
       else if (w.unread) bucket.fresh.push(item);
       else (bucket[w.state] ?? bucket.doing).push(item);
@@ -1900,7 +1922,26 @@ export default class Muwi extends View {
     for (const a of free.sort((x, y) => rank(y) - rank(x) || (y.seq ?? 0) - (x.seq ?? 0))) {
       (a.status === "blocked" ? bucket.need : bucket.free).push({ kind: "agent", a });
     }
+    // 넘겼는데 새 세션이 아직 계획을 적지 않은 작업은 "뜨는 중" 줄로 (board의 bots[].starting)
+    for (const b of this.data?.bots ?? []) {
+      for (const s of b.starting ?? []) {
+        if (!byBot.has(b.name)) byBot.set(b.name, []);
+        byBot.get(b.name).push({ kind: "starting", s, bot: b.name });
+      }
+    }
+    // 봇은 넘긴 작업이 없어도, 봇 세션이 꺼져 있어도 늘 머리줄을 그린다 (Open으로 가거나 Start로 띄운다)
+    for (const b of [...(this.data?.bots ?? []), ...[...needOf.keys()].map((name) => ({ name }))]) {
+      if (!byBot.has(b.name)) byBot.set(b.name, []);
+    }
+    const bots = [...byBot.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, items]) => {
+      items.sort((x, y) => place(x) - place(y));
+      const need = needOf.get(name) ?? 0;
+      const doing = items.filter((x) => place(x) === 3 || place(x) === 3.5).length;
+      const bot = (this.data?.bots ?? []).find((b) => b.name === name);
+      return { id: `bot-${name}`, bot: name, label: name, color: t.accent, items, need, doing, terminal: bot?.terminal, about: bot?.about };
+    });
     return [
+      ...bots,
       { id: "need", label: STATE_NAME.waiting, color: c.waiting, items: bucket.need },
       { id: "blocked", label: STATE_NAME.blocked, color: c.blocked, items: bucket.blocked },
       { id: "fresh", label: "New", color: t.accent, items: bucket.fresh },
@@ -1908,7 +1949,7 @@ export default class Muwi extends View {
       { id: "stalled", label: STATE_NAME.stalled, color: t.muted, items: bucket.stalled },
       { id: "free", label: "Open sessions", color: t.dim, items: bucket.free },
       { id: "done", label: STATE_NAME.done, color: c.done, items: bucket.done },
-    ].filter((g) => g.items.length > 0);
+    ].filter((g) => g.bot || g.items.length > 0);
   }
 
   /**
@@ -1920,7 +1961,8 @@ export default class Muwi extends View {
     const c = this.colors(t);
     const box = fill ? v_flex().flex_1().min_h(0) : v_flex().flex_none();
     const outer = fill ? v_flex().flex_1().min_h(0) : v_flex().flex_none();
-    const row = (item) => (item.kind === "work" ? this.workRow(t, c, item, selected, now, compact) : this.agentRow(t, item.a, compact));
+    const row = (item) => (item.kind === "work" ? this.workRow(t, c, item, selected, now, compact)
+      : item.kind === "starting" ? this.startingRow(t, c, item.s, compact) : this.agentRow(t, item.a, compact));
     const past = works.filter((w) => w.past);
     const shelf = works.filter((w) => w.archived);
     // 접어 둔 작업을 보고 있으면 펼쳐 둔다
@@ -1930,6 +1972,7 @@ export default class Muwi extends View {
     return outer.child(box.id("works").overflow_y_scrollbar().px(compact ? 4 : 8).pb(8).gap(1)
       .children(groups.flatMap((g) => [
         ...(compact ? [] : [this.groupHead(t, g)]),
+        ...(g.bot && !compact && !this.folded.has(g.id) ? [this.botAsk(t, g)] : []),
         ...(this.folded.has(g.id) && !compact ? [] : g.items.map(row)),
       ]))
       .when(past.length > 0 && !compact, (el) => el
@@ -2047,9 +2090,27 @@ export default class Muwi extends View {
     return h_flex().id(`sec-${g.id}`).px(8).pt(8).h(28).flex_none().gap(6).items_center().text_size(11).font_medium().cursor_pointer()
       .hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => { open ? this.folded.add(g.id) : this.folded.delete(g.id); cx.notify(); })
-      .child(div().truncate().text_color(g.color).child(g.label))
+      .when(Boolean(g.bot), (el) => el.child(div().flex_none().text_size(10).text_color(g.color).child("◆")))
+      .child(div().id(`sec-label-${g.id}`).flex_none().text_color(g.color).when(Boolean(g.about), (el) => el.tooltip(g.about)).child(g.label))
       .child(div().text_color(t.dim).child(String(g.items.length)))
+      // 봇 묶음: 사람을 기다리는 수와 돌고 있는 수 (접어 둬도 보인다)
+      .when(Boolean(g.bot) && g.need > 0, (el) => el.child(div().id(`bot-need-${g.bot}`).flex_none().text_color(this.colors(t).waiting).tooltip(`${g.need} needs you`).child(`● ${g.need}`)))
+      .when(Boolean(g.bot) && g.doing > 0, (el) => el.child(div().id(`bot-doing-${g.bot}`).flex_none().font_normal().text_color(this.colors(t).doing).tooltip(`${g.doing} in progress`).child(`● ${g.doing}`)))
       .child(div().flex_1())
+      // 봇 세션이 떠 있으면 그 터미널로 간다
+      .when(Boolean(g.bot) && this.alive(g.terminal), (el) => el.child(div().id(`bot-open-${g.bot}`).flex_none().px(7).py(2).rounded(5).text_size(10.5).font_normal().text_color(t.dim).cursor_pointer()
+        .hover((s) => s.text_color(t.foreground).bg(t.hover))
+        .tooltip("Go to the bot's session")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.jump(g.terminal); })
+        .child("Open")))
+      // 봇 세션이 꺼져 있으면 새 탭에서 띄운다
+      .when(Boolean(g.bot) && !this.alive(g.terminal), (el) => el.child(div().id(`bot-start-${g.bot}`).flex_none().px(7).py(2).rounded(5).text_size(10.5).font_normal().text_color(t.dim).cursor_pointer()
+        .hover((s) => s.text_color(t.foreground).bg(t.hover))
+        .tooltip("Start the bot's session in a new tab")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); const [program, argv] = muwiArgv(["bot", "start", g.bot, "--inline"]); this.openTerminal(`bot-${g.bot}`, [program, ...argv], null, g.bot); })
+        .child("Start")))
       // 끝난 작업을 한 번에 보관한다
       .when(g.id === "done", (el) => el.child(div().id("shelve-done").flex_none().px(7).py(2).rounded(5).text_size(10.5).font_normal().text_color(t.dim).cursor_pointer()
         .hover((s) => s.text_color(t.foreground).bg(t.hover))
@@ -2150,6 +2211,8 @@ export default class Muwi extends View {
             .text_color(edit || shelved ? t.dim : loud ? t.foreground : t.muted).when(loud, (el) => el.font_medium())
             .child(edit ? edit.next : this.shownTitle(w)))
         .child(h_flex().gap(6).items_center().text_size(10.5)
+          // 봇이 넘긴 작업이 Needs you에 올라왔으면 어느 봇의 일인지 앞에 붙인다
+          .when(Boolean(item.bot), (el) => el.child(div().flex_none().text_color(t.accent).child(`◆ ${item.bot}`)))
           // 실패 이유는 한 줄로 잘리므로 마우스를 올리면 다 보인다
           .child(div().id(`row-line-${w.work}`).flex_1().min_w(0).truncate().text_color(err ? t.blocked : shelved ? t.dim : item.ask ? c.waiting : c[w.state] ?? t.dim)
             .when(Boolean(err), (el) => el.tooltip(err)).child(err ?? line))
@@ -2159,6 +2222,95 @@ export default class Muwi extends View {
           // 오른쪽: 몇 단계째인지와 작업 시간 (노드들이 작업한 시간의 합. 작업 중이면 초마다 늘어난다). 끝난 작업은 작업 시간과 끝난 때.
           // 마우스를 올린 줄과 고른 줄에서는 그 자리에 보관 버튼
           .child(button ? this.shelveButton(t, w, on) : div().flex_none().text_color(t.dim).child(this.rowMeta(w, now)))));
+  }
+
+  /**
+   * 봇 머리줄 아래의 입력칸. 누르면 입력칸이 열리고(상태는 그릴 때가 아니라 누를 때 만든다), Enter로 그 봇에게 말한다
+   * (muwi bot ask: 떠 있으면 보내고, 꺼져 있으면 그 말로 띄운다). Esc나 바깥을 누르면 닫는다.
+   * 보낸 뒤 잠깐 "Sent"를 보인다. 실패하면 말을 둔 채 이유를 보인다
+   */
+  botAsk(t, g) {
+    const b = this.botAsking?.bot === g.bot ? this.botAsking : null;
+    const line = this.botNote?.bot === g.bot ? this.botNote : null;
+    const field = b
+      ? div().id(`bot-ask-field-${g.bot}`).w_full().min_w(0)
+        .on_mouse_down_out((_e, cx) => { if (this.botAsking === b && !b.busy) this.endBotAsk(cx); })
+        .on_key_down((e, cx) => { if (e.key !== "escape") return; cx.stop_propagation(); this.endBotAsk(cx); })
+        .child(Input.new(b.state).w_full().text_size(11.5).h(26))
+      : div().id(`bot-ask-open-${g.bot}`).h(26).px(8).flex().items_center().rounded(6).bg(t.raised).border_1().border_color(t.border)
+        .text_size(11.5).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.muted))
+        .on_click((_e, cx) => this.startBotAsk(g.bot, cx))
+        .child(`Ask ${g.bot}…`);
+    return v_flex().id(`bot-ask-${g.bot}`).px(8).pb(4).gap(2)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(field)
+      .when(Boolean(line), (el) => el.child(div().truncate().text_size(10.5).text_color(line.error ? this.colors(t).blocked : t.dim).child(line.text)));
+  }
+
+  startBotAsk(bot, cx) {
+    this.endBotAsk(cx);
+    const state = InputState.new({ value: "", placeholder: `Ask ${bot}…` });
+    const b = { bot, state, busy: false };
+    state.on("submit", (_e, cx) => this.sendToBot(b, cx));
+    this.botAsking = b;
+    state.focus();
+    cx.notify();
+  }
+
+  endBotAsk(cx) {
+    const b = this.botAsking;
+    if (!b) return;
+    this.botAsking = null;
+    cx.notify();
+    cx.spawn(async () => b.state.release());
+  }
+
+  sendToBot(b, cx) {
+    const text = b.state.value().trim();
+    if (!text || b.busy || checking()) return;
+    const name = b.bot;
+    if (appWindow()?.platform === "windows" && cmdUnsafe(text)) {
+      this.botNote = { bot: name, error: true, text: 'On Windows, this box can\'t send & | < > ^ % ! ". Say it in the bot\'s tab.' };
+      cx.notify();
+      return;
+    }
+    b.busy = true;
+    this.botNote = { bot: name, text: "Sending…" };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await runMuwi(["bot", "ask", name, "--", text], { timeout: 30000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+      b.busy = false;
+      let note;
+      if (r?.code === 0) {
+        note = { bot: name, text: (r.stdout || "").includes("띄우고") ? `Started ${name} with it` : `Sent to ${name}` };
+        if (this.botAsking === b) this.endBotAsk(cx);
+      } else {
+        note = { bot: name, error: true, text: `Couldn't send: ${(r?.stderr || r?.stdout || "").trim().split("\n")[0] || `muwi exited with code ${r?.code}`}` };
+      }
+      this.botNote = note;
+      cx.notify();
+      if (note.error) return;
+      await cx.sleep(4000);
+      if (this.botNote === note) { this.botNote = null; cx.notify(); }
+    });
+  }
+
+  /** 봇이 넘겼는데 새 세션이 아직 계획을 적지 않은 작업 한 줄. 누르면 그 새 세션의 터미널로 간다 */
+  startingRow(t, c, s, compact) {
+    const mark = div().w(14).flex_none().text_size(11).text_color(c.doing).child(SPIN[Math.floor(Date.now() / 120) % SPIN.length]);
+    const go = (_e, cx) => { cx.stop_propagation(); this.jump(s.terminal); };
+    if (compact) {
+      return h_flex().id(`starting-${s.work}`).h(26).flex_none().items_center().justify_center().rounded(6).bg(t.chrome).hover((st) => st.bg(t.hover)).cursor_pointer()
+        .on_click(go).child(mark);
+    }
+    return h_flex().id(`starting-${s.work}`).px(8).py(6).gap(8).items_center().rounded(7).bg(t.chrome).hover((st) => st.bg(t.hover)).cursor_pointer()
+      .tooltip(s.task)
+      .on_click(go)
+      .child(mark)
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().truncate().text_size(12).text_color(t.muted).child(s.work))
+        .child(div().truncate().text_size(10.5).text_color(t.dim).child(this.alive(s.terminal) ? "Starting · no plan yet" : "Session closed before writing a plan")));
   }
 
   /** 계획 없이 일하는 세션 한 줄 (Herdr의 Agents 칸과 같은 모양). 누르면 그 터미널로 간다 */
