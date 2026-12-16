@@ -10,6 +10,8 @@
 
 - **A summary strip under each graph's header.** One line shows `NOW` (the node in progress) and `NEXT` (up to three nodes left, in plan order), so you can read where a task stands without reading the graph. When the task asks you something, the strip turns into an `ASKS YOU` band with the whole question and an **Answer in terminal** button that goes to the session that asked. A blocked node shows `BLOCKED` with its reason in the same place.
 - **Herdr app: the Dock icon shows how many tasks need you.** The badge counts tasks in Needs you and clears when none are left. Web and Orca views don't set it.
+- **Bots: one session to ask, which hands requests to new sessions.** `muwi bot new | list | start | ask | hand`. A bot is a long-lived AI session with a name and a job (its folder's `AGENTS.md`, written by you; muwi never reads it). It starts in the background by default, and **Open**, **Start** and the `Ask <bot>…` input in the task list open it over the current tab (`--show tab|pane` places it instead). Work a bot handed off is grouped under the bot's card at the top of the task list, with a two-line header (name, then `1 needs you · 2 in progress`). See [docs/guides/bot.md](docs/guides/bot.md).
+- **Project badges on task rows.** Each row shows a short badge for the repository the task belongs to, found from the plan's folder with no setup (a worktree counts as its main repository, and is remembered after it's deleted). Rows in a Herdr Space show the Space's mark instead. Change a badge with `muwi project set <name> --short AD --color #e5737b`, list them with `muwi project list`.
 
 #### Changed
 

@@ -122,7 +122,7 @@ test('main.js가 요소에 부르는 GPUI 메서드는 모두 직접 흉내 낸�
   const code = fs.readFileSync(MAIN, 'utf8');
   const called = new Set([...code.matchAll(/\.([a-z][a-z0-9_]*)\(/g)].map((m) => m[1]));
   // 요소가 아닌 것에 부르는 snake_case: cx, InputState, PathBuilder, window
-  const notElement = new Set(['stop_propagation', 'write_to_clipboard', 'open_url', 'set_selected_range', 'paint_path', 'move_to', 'line_to', 'curve_to', 'add_polygon', 'dash_array']);
+  const notElement = new Set(['stop_propagation', 'write_to_clipboard', 'open_url', 'set_selected_range', 'set_value', 'paint_path', 'move_to', 'line_to', 'curve_to', 'add_polygon', 'dash_array']);
   const words = ['child', 'children', 'when', 'map', 'id', 'bg', 'gap', 'h', 'w', 'p', 'px', 'py', 'pt', 'pb', 'mx', 'mt', 'mb', 'ml', 'mr', 'size', 'rounded', 'border', 'flex', 'hover', 'tooltip', 'truncate', 'absolute', 'relative', 'left', 'top', 'right', 'bottom', 'spin', 'frames', 'loop'];
   const own = new Set(Object.getOwnPropertyNames(Object.getPrototypeOf(div())));
   const missing = [...called].filter((name) => ((name.includes('_') && !notElement.has(name)) || words.includes(name)) && !own.has(name));
