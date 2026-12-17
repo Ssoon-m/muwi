@@ -1039,12 +1039,17 @@ test('세션 잠금이 남아 있어도 훅이 오래 기다리지 않는다 (5�
   touchSession(dir, 's1', { cwd: '/b' }, ENV);
   assert.ok(Date.now() - t < 500, `${Date.now() - t}ms`);
   assert.equal(fs.existsSync(lock), false);
-  // 쥔 쪽을 모르는 막 잡힌 잠금
+  // 쥔 쪽을 모르는 막 잡힌 잠금: 3초 기다린 뒤 잠그지 않고 쓴다.
+  // 5초(stale)까지 기다려 넘겨받지 않았다는 것은 걸린 시간이 아니라 잠금이 그대로 남았는지로 본다 (Windows 러너는 1초쯤 멈출 때가 있다)
   fs.mkdirSync(lock);
+  const held = fs.statSync(lock);
   t = Date.now();
   touchSession(dir, 's1', { cwd: '/c' }, ENV);
   const took = Date.now() - t;
-  assert.ok(took >= 2900 && took < 3900, `${took}ms`);
+  assert.ok(took >= 2900, `${took}ms`);
+  assert.ok(took < 10_000, `${took}ms`);
+  assert.equal(fs.statSync(lock).ino, held.ino);
+  assert.equal(fs.statSync(lock).birthtimeMs, held.birthtimeMs);
   assert.equal(readSession(dir, 's1')?.cwd, '/c');
 });
 
